@@ -106,6 +106,5 @@ class DefaultBranchTest(unittest.TestCase):
                 sync_branch.default_branch(None)
 
 
-
 if __name__ == "__main__":
     unittest.main()
