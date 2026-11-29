@@ -87,15 +87,13 @@ fi
 # there and the build goes through a local folder. By default clone keeps new files
 # in a local folder that the commit uploads.
 storage=()
-# The folder of the files fdl commit --assets uploads, made below.
+# The folder of the files fdl commit --assets uploads, made below. It is removed
+# once fdl push has uploaded them: a push that fails reads it again when run again.
 assets=
-# However the build ends: give the storage key back, and remove the folder of assets.
+# However the build ends: give the storage key back.
 cleanup() {
     if [ -n "${storage[*]+x}" ]; then
         uv run python "$(dirname "$0")/storage_key.py" drop || true
-    fi
-    if [ -n "$assets" ]; then
-        rm -rf "$assets"
     fi
 }
 trap cleanup EXIT
@@ -287,6 +285,7 @@ author="${FDL_AUTHOR:-$(git config user.name || echo build)}"
 message="${FDL_MESSAGE:-$([ -n "$built" ] && echo "Update the description" || echo build)}"
 uv run fdl commit "$work" -m "$message${trailer:+$'\n\n'$trailer}" --author "$author" --assets "$assets"
 uv run fdl push "$work"
+rm -rf "$assets"
 
 # Bring apply into main, or stop. main is judged at the version its clone got,
 # so a push to main in between is not merged unseen; a push after the clone
