@@ -56,22 +56,22 @@ class DecideTest(unittest.TestCase):
         versions = {"a": (), "h": ("a",), "b": ("a",), "m": ("h", "b"), "c": ("b",)}
         self.assertEqual(decide(versions, {MAIN: "m", SYNC: "c"}), "auto")
 
-    def test_a_change_on_main_asks_for_a_request(self):
+    def test_a_change_on_main_leaves_main_diverged(self):
         versions = {"a": (), "h": ("a",), "b": ("a",)}
-        self.assertEqual(decide(versions, {MAIN: "h", SYNC: "b"}), "request")
+        self.assertEqual(decide(versions, {MAIN: "h", SYNC: "b"}), "diverged")
 
     def test_main_that_merged_an_earlier_build_is_merged_again(self):
         # a run pushed b2 to apply and stopped before merging it
         versions = {"a": (), "b": ("a",), "m": ("a", "b"), "b2": ("b",), "c": ("b2",)}
         self.assertEqual(decide(versions, {MAIN: "m", SYNC: "c"}), "auto")
 
-    def test_a_merge_of_another_branch_asks_for_a_request(self):
+    def test_a_merge_of_another_branch_leaves_main_diverged(self):
         versions = {"a": (), "x": ("a",), "b": ("a",), "m": ("a", "x"), "c": ("b",)}
-        self.assertEqual(decide(versions, {MAIN: "m", SYNC: "c"}), "request")
+        self.assertEqual(decide(versions, {MAIN: "m", SYNC: "c"}), "diverged")
 
-    def test_a_change_after_the_last_merge_asks_for_a_request(self):
+    def test_a_change_after_the_last_merge_leaves_main_diverged(self):
         versions = {"a": (), "b": ("a",), "m": ("a", "b"), "h": ("m",), "c": ("b",)}
-        self.assertEqual(decide(versions, {MAIN: "h", SYNC: "c"}), "request")
+        self.assertEqual(decide(versions, {MAIN: "h", SYNC: "c"}), "diverged")
 
 
 class CurrentTest(unittest.TestCase):
@@ -91,7 +91,7 @@ class DefaultBranchTest(unittest.TestCase):
         versions = {"a": (), "b": ("a",), "h": ("a",)}
         refs = {MAIN: "h", TRUNK: "a", SYNC: "b"}
         self.assertEqual(decide(versions, refs, default=TRUNK), "auto")
-        self.assertEqual(decide(versions, refs), "request")
+        self.assertEqual(decide(versions, refs), "diverged")
 
     def test_an_unborn_default_branch_is_new(self):
         self.assertEqual(decide({"a": ()}, {MAIN: "a"}, default=TRUNK), "new")
@@ -105,21 +105,6 @@ class DefaultBranchTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 sync_branch.default_branch(None)
 
-
-class TargetTest(unittest.TestCase):
-    def test_data_queria_io(self):
-        with mock.patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(
-                sync_branch.target("https://data.queria.io/datasets/queria/towns/"),
-                ("https://queria.io", "queria/towns"),
-            )
-
-    def test_another_host_needs_queria_api_url(self):
-        remote = "https://data-stg.queria.io/datasets/queria/towns/"
-        with mock.patch.dict("os.environ", {}, clear=True), self.assertRaises(SystemExit):
-            sync_branch.target(remote)
-        with mock.patch.dict("os.environ", {"QUERIA_API_URL": "https://stg.queria.io"}):
-            self.assertEqual(sync_branch.target(remote), ("https://stg.queria.io", "queria/towns"))
 
 
 if __name__ == "__main__":
