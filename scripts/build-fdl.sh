@@ -19,7 +19,7 @@
 # would conflict with every later build; errors in the data go to the publisher of
 # the source data. When main holds nothing but what earlier builds brought, apply is
 # merged into main here (scripts/sync_branch.py). When someone changed main since,
-# a change request from apply is opened instead, so nobody's change is merged unseen.
+# the build stops with main left as it is, so nobody's change is merged unseen.
 #
 # Environment:
 #   FDL_TOKEN    a Queria API token that may write the dataset (or `queria login`, which lets fdl ask queria for it).
@@ -288,9 +288,9 @@ message="${FDL_MESSAGE:-$([ -n "$built" ] && echo "Update the description" || ec
 uv run fdl commit "$work" -m "$message${trailer:+$'\n\n'$trailer}" --author "$author" --assets "$assets"
 uv run fdl push "$work"
 
-# Bring apply into main, or ask people to. main is judged at the version its
-# clone got, so a push to main in between is not merged unseen; a push after the
-# clone makes the push below fail, which opens a change request.
+# Bring apply into main, or stop. main is judged at the version its clone got,
+# so a push to main in between is not merged unseen; a push after the clone
+# makes the push below fail, which stops the build.
 main=".fdl/main.sqlite"
 # The default branch, named to fdl clone and fdl branch: without it they take
 # refs/heads/main whatever HEAD names.
@@ -301,7 +301,7 @@ if [ "$decision" != new ]; then
     base="$(fdl_status "$main" base)"
     decision="$(uv run python "$(dirname "$0")/sync_branch.py" "$remote" "$base")"
 fi
-request=
+diverged="fdl merge refs/heads/apply into a clone of main, then fdl push it"
 case "$decision" in
 new)
     uv run fdl branch "$remote" "${default#refs/heads/}" refs/heads/apply
@@ -311,30 +311,16 @@ current)
     ;;
 auto)
     if ! { uv run fdl merge refs/heads/apply "$main" --author "$author" -m "Merge apply" && uv run fdl push "$main"; }; then
-        echo "apply could not be merged into main: opening a change request" >&2
-        request=1
+        echo "apply could not be merged into main: main is left as it is ($diverged)" >&2
+        exit 1
     fi
     ;;
-request)
-    echo "main has changes of its own since the last build: opening a change request" >&2
-    request=1
+diverged)
+    echo "main has changes of its own since the last build: main is left as it is ($diverged)" >&2
+    exit 1
     ;;
 *)
     echo "sync_branch.py answered ${decision:-nothing}: main is left as it is" >&2
     exit 1
     ;;
 esac
-if [ -n "$request" ]; then
-    target="$(uv run python "$(dirname "$0")/sync_branch.py" --target "$remote")"
-    read -r api slug <<<"$target"
-    # An empty QUERIA_TOKEN asks queria for anonymous access, so set it only when
-    # there is a token; otherwise queria uses its own login.
-    if token="$(uv run python "$(dirname "$0")/queria_token.py")"; then
-        export QUERIA_TOKEN="$token"
-    fi
-    # queria prints the server's message ("apply already has open request #N"), not its code.
-    out="$(QUERIA_API_URL="$api" uvx queria@latest dataset request create "$slug" --branch apply \
-        --title "$message" --body "Built from ${GITHUB_REPOSITORY:-this repository}${GITHUB_SHA:+ at $GITHUB_SHA}" 2>&1)" \
-        || case "$out" in *request_exists* | *"already has open request"*) echo "the open change request from apply now shows this build" >&2 ;; *) echo "$out" >&2; exit 1 ;; esac
-    echo "$out"
-fi
