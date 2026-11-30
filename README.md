@@ -28,7 +28,7 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared の ma
 
 公開先は選ばない。データセットは `tabledoc.yml` の `name`、アカウントはトークンが決める（手元では `FDL_TOKEN` か `queria login`、GitHub Actions では OIDC で取るトークン）。
 公開せずに 1 回転させたいときは queria-cli の `tools/rotate.py` をスタンドインに向けて回す
-（fdl の `local` ターゲットに相当するものは無い。書き込みは必ず data.queria.io への push を経由する）。
+（fdl の `local` ターゲットに相当するものは無い。書き込みは必ず `fdl push` でリモートを経由する）。
 
 ## データファイルの書き込み先（fdl のデータセット）
 
