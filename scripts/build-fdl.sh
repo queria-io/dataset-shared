@@ -32,8 +32,6 @@
 #   FDL_FREE_DISK  1 to remove tools the runner has and the build does not use, before
 #                running the build (the Apply passes it with free_disk). Only in GitHub Actions;
 #                not done when the build is skipped
-#   FDL_DIRECT   1 to write new data files straight to storage when Queria gives a key
-#                to them, instead of keeping them in a local folder until the commit (default: 0)
 #   QUERIA_USER_AGENT  the name the build reads data.queria.io under (default: queria-build/fdl-<version>)
 set -euo pipefail
 
@@ -67,8 +65,8 @@ TABLEDOC_VERSION=0.10.0
 uv lock --quiet --upgrade-package "fdl-cli==$FDL_CLI_VERSION"
 
 # In a GitHub Actions job that may ask for an OIDC token (`permissions: id-token:
-# write`), fdl and the storage key take an hour's token from Queria whenever they
-# need one (scripts/queria_token.py), so FDL_TOKEN is not used. If Queria does not
+# write`), fdl takes an hour's token from Queria whenever it
+# needs one (scripts/queria_token.py), so FDL_TOKEN is not used. If Queria does not
 # exchange, the build stops.
 if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
     export FDL_CONFIG="${RUNNER_TEMP:-$(mktemp -d)}/fdl-config.toml"
@@ -77,31 +75,9 @@ if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
     unset FDL_TOKEN
 fi
 
-# With FDL_DIRECT=1, new data files go straight to the dataset's storage when Queria
-# gives a key to its data files (the data_dir in fdl.json; write and read, no
-# delete): nothing stays on this machine, so a small disk can build a large
-# dataset. The key lasts minutes; DuckDB is meant to take a new one whenever
-# storage refuses the old (scripts/storage_key.py). It is off by default: dbt
-# runs tens of times slower against storage than against a local folder. DuckDB
-# before 1.5.5 cannot take a new key for the secret, so storage_key.py gives no key
-# there and the build goes through a local folder. By default clone keeps new files
-# in a local folder that the commit uploads.
-storage=()
 # The folder of the files fdl commit --assets uploads, made below. It is removed
 # once fdl push has uploaded them: a push that fails reads it again when run again.
 assets=
-# However the build ends: give the storage key back.
-cleanup() {
-    if [ -n "${storage[*]+x}" ]; then
-        uv run python "$(dirname "$0")/storage_key.py" drop || true
-    fi
-}
-trap cleanup EXIT
-if [ "${FDL_DIRECT:-0}" = 1 ] \
-    && keys="$(uv run python "$(dirname "$0")/storage_key.py" issue "$remote")"; then
-    eval "$keys"
-    storage=(--storage "$FDL_STORAGE")
-fi
 
 # What fdl status --json says of a working catalog: $2 of $1. fdl-cli before 0.35
 # does not give remote, base and data_path there, so the build stops with that said.
@@ -117,9 +93,8 @@ print(status[sys.argv[1]] or "")
 }
 
 # Where the build writes new data files (fdl status's data_path). Over HTTP clone
-# keeps them in a local folder until commit uploads them; with --storage they go
-# to the repository's data_dir in its storage; otherwise they go where the catalog
-# says.
+# keeps them in a local folder until commit uploads them; otherwise they go where
+# the catalog says.
 data_path() {
     fdl_status "$work" data_path
 }
@@ -134,19 +109,8 @@ decision="$(uv run python "$(dirname "$0")/sync_branch.py" "$remote")"
 if [ "$decision" = start ]; then
     uv run fdl branch "$remote" apply HEAD >/dev/null
 fi
-uv run fdl clone "$remote" "$work" --branch apply ${storage[@]+"${storage[@]}"}
+uv run fdl clone "$remote" "$work" --branch apply
 FDL_DATA_PATH="$(data_path)"
-# Queria's key reaches the data files alone (FDL_STORAGE_DATA). If they are
-# somewhere else, the key cannot write them: build through a local folder.
-if [ -n "${storage[*]+x}" ] && [ "$FDL_DATA_PATH" != "${FDL_STORAGE_DATA:-}" ]; then
-    echo "storage key: not used (data files are in $FDL_DATA_PATH, the key reaches ${FDL_STORAGE_DATA:-nothing}); building through a local folder" >&2
-    uv run python "$(dirname "$0")/storage_key.py" drop || true
-    unset FDL_STORAGE FDL_STORAGE_DATA FDL_STORAGE_SECRET AWS_CONFIG_FILE
-    storage=()
-    rm -rf .fdl
-    uv run fdl clone "$remote" "$work" --branch apply
-    FDL_DATA_PATH="$(data_path)"
-fi
 export FDL_WORKING="$PWD/$work"
 export FDL_DATA_PATH
 # The repository the working catalog came from: fdl_read.py sends the token to it.
