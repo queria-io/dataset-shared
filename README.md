@@ -28,16 +28,11 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared の ma
 
 公開先は選ばない。データセットは `tabledoc.yml` の `name`、アカウントはトークンが決める（手元では `FDL_TOKEN` か `queria login`、GitHub Actions では OIDC で取るトークン）。
 公開せずに 1 回転させたいときは queria-cli の `tools/rotate.py` をスタンドインに向けて回す
-（fdl の `local` ターゲットに相当するものは無い。書き込みは Queria が発行する
-一時認証情報を必ず経由する）。
+（fdl の `local` ターゲットに相当するものは無い。書き込みは必ず data.queria.io への push を経由する）。
 
 ## データファイルの書き込み先（fdl のデータセット）
 
 `scripts/build-fdl.sh` は、新しいデータファイルを手元のフォルダに書き、コミットでアップロードします。
-
-`FDL_DIRECT=1` を付けると、Queria のトークン（下の「Queria のトークン」）があれば Queria にデータセットのデータファイルの置き場（`fdl.json` の `data_dir`）だけに書ける鍵（削除はできない）を頼みます（`scripts/storage_key.py`）。鍵が出れば `fdl clone --storage` で、ビルドは新しいデータファイルを R2 に直接書きます。手元にファイルを置かないので、ディスクの小さいマシンでも大きいデータセットを作れます。鍵の有効期限は数分です。DuckDB の永続 secret を `PROVIDER credential_chain`（`REFRESH auto`）で作るので、期限が切れてストレージに断られると、DuckDB が `storage_key.py credential-process` で新しい鍵を取り直して続けます。鍵の値は環境変数にもログにも出ません。secret と AWS の設定ファイルは、ビルドが終わると消します。
-
-既定で使わないのは、R2 に直接書くと dbt が数十倍遅くなり（geocoder の main.parcel は 918 秒から 3,310 秒）、1 時間を超えるビルドでは前の鍵で書いたファイルを読むときに 403 SignatureDoesNotMatch で落ちるためです（e_stat）。鍵が出ないとき（トークンが無い、Queria が断った）も手元のフォルダに書きます。
 
 ## 提供マクロ
 
@@ -130,7 +125,7 @@ build_plans_parquet(user_agent=USER_AGENT, pdf_dir=Path("data/plans"), parquet_d
 
 ## Queria のトークン（fdl のデータセット）
 
-GitHub Actions のジョブに `id-token: write` があると、`scripts/build-fdl.sh` はリポジトリのシークレットを使わず、ジョブの OIDC トークンを Queria で 1 時間の API トークンに交換して書きます（`scripts/queria_token.py`）。fdl は credential helper として、`storage_key.py` は鍵を頼む前に、トークンが要るたびにこれを呼びます。残りが 10 分を切ると交換し直すので、1 時間を超えるビルドも止まりません。交換できるのは Queria に登録したリポジトリ・ワークフロー・ブランチ（dataset-shared の main の Apply を呼ぶ、各リポの main のジョブ）だけです。
+GitHub Actions のジョブに `id-token: write` があると、`scripts/build-fdl.sh` はリポジトリのシークレットを使わず、ジョブの OIDC トークンを Queria で 1 時間の API トークンに交換して書きます（`scripts/queria_token.py`）。fdl は credential helper として、トークンが要るたびにこれを呼びます。残りが 10 分を切ると交換し直すので、1 時間を超えるビルドも止まりません。交換できるのは Queria に登録したリポジトリ・ワークフロー・ブランチ（dataset-shared の main の Apply を呼ぶ、各リポの main のジョブ）だけです。
 
 呼び出し側の Apply に `permissions` を書きます。Queria のトークンはシークレットで渡しません。Queria が交換を断ったときは、ビルドが止まります。
 
