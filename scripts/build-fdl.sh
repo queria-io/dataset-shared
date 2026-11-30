@@ -27,6 +27,9 @@
 #   FDL_REMOTE   the repository (default: https://data.queria.io/datasets/queria/<name>/)
 #   FDL_MESSAGE  the version's message (default: build, or "Update the description" when the build is skipped)
 #   FDL_AUTHOR   who made it (default: git's user.name)
+#   FDL_ALLOW_EMPTY  1 to make a version even when the tables hold the same rows as the last one
+#                (fdl commit --allow-empty). For a change that only rewrites the files, such as
+#                the row group size or the compression (the Apply passes it with allow_empty)
 #   FDL_ASSETS   a folder with the files the asset columns point at (linked into the folder fdl commit --assets takes)
 #   FDL_UNDESCRIBED  hidden: tables with no description (no table file) are hidden from lists and search on Queria
 #   FDL_FREE_DISK  1 to remove tools the runner has and the build does not use, before
@@ -247,7 +250,9 @@ PY
 
 author="${FDL_AUTHOR:-$(git config user.name || echo build)}"
 message="${FDL_MESSAGE:-$([ -n "$built" ] && echo "Update the description" || echo build)}"
-uv run fdl commit "$work" -m "$message${trailer:+$'\n\n'$trailer}" --author "$author" --assets "$assets"
+commit=(uv run fdl commit "$work" -m "$message${trailer:+$'\n\n'$trailer}" --author "$author" --assets "$assets")
+[ "${FDL_ALLOW_EMPTY:-}" = 1 ] && commit+=(--allow-empty)
+"${commit[@]}"
 uv run fdl push "$work"
 rm -rf "$assets"
 

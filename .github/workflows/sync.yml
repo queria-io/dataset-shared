@@ -38,6 +38,13 @@ on:
         required: false
         type: string
         default: ""
+      allow_empty:
+        # 行グループの大きさや圧縮だけを変えたときは、テーブルの行が前のバージョンと同じなので
+        # fdl commit がバージョンを作らず、書き直したファイルが本番に出ない。そのときに手動の実行で渡す
+        description: テーブルの行が前のバージョンと同じでもバージョンを作る (fdl commit --allow-empty)
+        required: false
+        type: boolean
+        default: false
       free_disk:
         # fdl は data.queria.io に上げる前にデータファイルを手元に書くので、ビルドが
         # 書く量だけディスクが要る。書く量がランナーの空きに近い
@@ -148,6 +155,7 @@ jobs:
           # 消すのはビルドを実行するときだけ (scripts/build-fdl.sh)。説明だけの変更では
           # データを書かないので、消すのにかかる 2 分ほどを省く
           FDL_FREE_DISK: ${{ inputs.free_disk && '1' || '' }}
+          FDL_ALLOW_EMPTY: ${{ inputs.allow_empty && '1' || '' }}
         run: scripts/build.sh
 
   notify-failure:
