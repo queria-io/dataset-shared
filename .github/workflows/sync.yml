@@ -61,7 +61,7 @@ on:
       # 明示的に渡せるように宣言する。org のリポジトリも inherit は使わず、使うものだけを渡す
       # (inherit は宣言の有無にかかわらず、そのリポジトリのシークレットを全部渡す)。
       DISCORD_WEBHOOK_URL:
-        description: 失敗の通知先。空なら通知しない
+        description: 失敗の通知先 (Slack の incoming webhook)。空なら通知しない
         required: false
       ESTAT_API_KEY:
         description: e-Stat API のアプリケーション ID
@@ -171,21 +171,24 @@ jobs:
     # 打ち切られたときは run にキャンセルが来ていないので、この job は走る
     if: ${{ !cancelled() && needs.sync.result != 'success' && needs.sync.result != 'skipped' }}
     steps:
-      - name: Notify Discord
+      - name: Notify Slack
         # **通知先が無いときは黙って終わる。** 空の URL を curl に渡すと exit 3 で
         # この job まで失敗し、Actions の一覧で本当の失敗理由が隠れる
+        # 宛先は Slack の incoming webhook。secret の名前は呼び出し側が渡す名前のまま
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
           RESULT: ${{ needs.sync.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
         run: |
           [ -n "$WEBHOOK" ] || exit 0
-          # 打ち切りと失敗はどちらもここに来る。どちらだったかは題と Result に出す。
+          # 打ち切りと失敗はどちらもここに来る。どちらだったかを先頭に出す。
           # 打ち切りは取得元が応答を返さなくなったことを、失敗はビルドが落ちたことを指す
           if [ "$RESULT" = cancelled ]; then
-            TITLE="Apply Timed Out"
+            TITLE=":hourglass: Sync が時間切れ"
           else
-            TITLE="Apply Failed"
+            TITLE=":x: Sync が失敗"
           fi
-          curl -s -H "Content-Type: application/json" \
-            -d "{\"embeds\": [{\"title\": \"$TITLE\", \"url\": \"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\", \"color\": 15158332, \"fields\": [{\"name\": \"Repository\", \"value\": \"${{ github.repository }}\"}, {\"name\": \"Branch\", \"value\": \"${{ github.ref_name }}\"}, {\"name\": \"Commit\", \"value\": \"${{ github.sha }}\"}, {\"name\": \"Result\", \"value\": \"$RESULT\"}]}]}" \
-            "$WEBHOOK"
+          payload=$(jq -n --arg text "$TITLE: <$RUN_URL|$REPO> ($REF)" '{text: $text}')
+          curl -s -H "Content-Type: application/json" -d "$payload" "$WEBHOOK"
