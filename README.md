@@ -189,6 +189,22 @@ fdl で上げるデータセットは、新しいデータファイルを手元�
 書き直したファイルが上がらないので、`allow_empty: true` を渡して実行する（`fdl commit --allow-empty`）。
 手動の実行で渡せるように、呼び出し側の `workflow_dispatch` に同じ名前の入力を置いて `allow_empty: ${{ inputs.allow_empty == true }}` で渡す。
 
+1 つのリポジトリに複数のデータセットを置くリポは、データセットのディレクトリを `directory` で渡す。
+そのディレクトリで `shared/scripts/build-fdl.sh` を実行するので、ディレクトリには tabledoc.yml・dbt の設定・main.py を置く。
+データセットごとに呼ぶときは matrix にする。
+
+```yaml
+jobs:
+  build:
+    strategy:
+      max-parallel: 1
+      matrix:
+        dataset: [a, b]
+    uses: queria-io/dataset-shared/.github/workflows/sync.yml@main
+    with:
+      directory: datasets/${{ matrix.dataset }}
+```
+
 月次は全件、日次は差分のように、同じデータセットをモードを変えて作るリポは、日次のワークフローからも
 共通の Apply を呼び、`mode` を渡す。値は `SYNC_MODE` としてビルドに渡り、意味は各リポの `main.py` が決める。
 

@@ -45,6 +45,14 @@ on:
         required: false
         type: boolean
         default: false
+      directory:
+        # 1 つのリポジトリに複数のデータセットを置くリポが、
+        # データセットのディレクトリを渡す。そのディレクトリで shared の build-fdl.sh を実行する。
+        # 省略時はリポジトリ直下で scripts/build.sh を実行する
+        description: ビルドするデータセットのディレクトリ
+        required: false
+        type: string
+        default: ""
       free_disk:
         # fdl は data.queria.io に上げる前にデータファイルを手元に書くので、ビルドが
         # 書く量だけディスクが要る。書く量がランナーの空きに近い
@@ -160,7 +168,8 @@ jobs:
           # データを書かないので、消すのにかかる 2 分ほどを省く
           FDL_FREE_DISK: ${{ inputs.free_disk && '1' || '' }}
           FDL_ALLOW_EMPTY: ${{ inputs.allow_empty && '1' || '' }}
-        run: scripts/build.sh
+        working-directory: ${{ inputs.directory || '.' }}
+        run: ${{ inputs.directory && '"$GITHUB_WORKSPACE/shared/scripts/build-fdl.sh"' || 'scripts/build.sh' }}
 
   notify-failure:
     runs-on: ubuntu-latest
