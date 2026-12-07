@@ -3,10 +3,11 @@
 README.md「層の切り方」「冪等に作る」. Run from the dataset's repository; build-fdl.sh
 runs it before the build, so a model that breaks a rule makes no version.
 
-- every model sits in a raw, stg or mart folder (models/<schema>/<layer>/...)
+- every model sits in a raw, stg, intermediate or mart folder (models/<schema>/<layer>/...)
 - only raw reads files (read_parquet, read_csv, st_read, ...), except the tables kept
   by hand under reference/
-- stg refs raw only, mart refs stg or mart only, raw refs no stg or mart
+- stg refs raw only, intermediate refs stg or intermediate only, mart refs stg, intermediate
+  or mart only, raw refs no other layer. Refs in Python models (dbt.ref("x")) are checked too
 - an incremental model has a unique_key or an is_incremental() block, so building
   the same input again adds no row twice; incremental is set in the model's own
   config(), not in dbt_project.yml or a .yml file, so this check can see it
@@ -27,7 +28,7 @@ import re
 import sys
 from pathlib import Path
 
-LAYERS = ("raw", "stg", "mart")
+LAYERS = ("raw", "stg", "intermediate", "mart")
 # A read whose first argument is a path under reference/ (tables kept by hand) is allowed anywhere.
 # FROM 'data/x.parquet' (DuckDB's replacement scan) reads a file too.
 READS = re.compile(
@@ -51,7 +52,12 @@ COMMENT = re.compile(r"('(?:[^']|'')*')|\{#.*?#\}|--[^\n]*|/\*.*?\*/", re.S)
 DBT_PROPERTIES = re.compile(r"^(?:models|sources|seeds|snapshots|exposures)\s*:", re.M)
 DESCRIPTION_KEY = re.compile(r"^\s*(?:-\s*)?(description|meta)\s*:", re.M)
 COMMENT_YML = re.compile(r"^\s*#[^\n]*", re.M)
-MAY_REF = {"raw": {"raw"}, "stg": {"raw"}, "mart": {"stg", "mart"}}
+MAY_REF = {
+    "raw": {"raw"},
+    "stg": {"raw"},
+    "intermediate": {"stg", "intermediate"},
+    "mart": {"stg", "intermediate", "mart"},
+}
 
 
 def layer(path: Path) -> str | None:
@@ -59,17 +65,18 @@ def layer(path: Path) -> str | None:
 
 
 def problems(models: Path) -> list[str]:
-    files = sorted(models.rglob("*.sql"))
+    files = sorted([*models.rglob("*.sql"), *models.rglob("*.py")])
     layers = {f.stem: layer(f.relative_to(models)) for f in files}
     found = []
     for f in files:
         rel = f.relative_to(models)
         own = layers[f.stem]
-        sql = COMMENT.sub(lambda m: m.group(1) or "", f.read_text())
+        python = f.suffix == ".py"
+        sql = f.read_text() if python else COMMENT.sub(lambda m: m.group(1) or "", f.read_text())
         if own is None:
-            found.append(f"{rel}: not in a raw, stg or mart folder")
+            found.append(f"{rel}: not in a raw, stg, intermediate or mart folder")
             continue
-        if own != "raw" and READS.search(sql):
+        if not python and own != "raw" and READS.search(sql):
             found.append(f"{rel}: reads files outside raw")
         for name in REF.findall(sql):
             # A ref to anything but a model (a seed from reference/) is allowed.

@@ -38,7 +38,7 @@ class CheckModelsTest(unittest.TestCase):
 
     def test_model_outside_the_layers(self):
         found = check_models.problems(models({**GOOD, "a/z.sql": "select 1"}))
-        self.assertEqual(found, ["a/z.sql: not in a raw, stg or mart folder"])
+        self.assertEqual(found, ["a/z.sql: not in a raw, stg, intermediate or mart folder"])
 
     def test_file_read_outside_raw(self):
         found = check_models.problems(models({**GOOD, "a/stg/stg_x.sql": "select * from read_csv('data/x.csv')"}))
@@ -53,6 +53,22 @@ class CheckModelsTest(unittest.TestCase):
             models({**GOOD, "a/stg/stg_x.sql": "select * from {{ ref('x') }}", "a/mart/y.sql": "select * from {{ ref('raw_x') }}"})
         )
         self.assertEqual(found, ["a/mart/y.sql: mart refs raw model raw_x", "a/stg/stg_x.sql: stg refs mart model x"])
+
+    def test_intermediate_sits_between_stg_and_mart(self):
+        layered = {
+            **GOOD,
+            "a/intermediate/int_x.sql": "select * from {{ ref('stg_x') }}",
+            "a/intermediate/int_y.py": "def model(dbt, session):\n    return dbt.ref('int_x')",
+            "a/mart/z.sql": "select * from {{ ref('int_y') }} join {{ ref('stg_x') }} using (id)",
+        }
+        self.assertEqual(check_models.problems(models(layered)), [])
+        found = check_models.problems(
+            models({**layered, "a/intermediate/int_x.sql": "select * from {{ ref('x') }}", "a/stg/stg_x.sql": "select * from {{ ref('int_x') }}"})
+        )
+        self.assertEqual(
+            found,
+            ["a/intermediate/int_x.sql: intermediate refs mart model x", "a/stg/stg_x.sql: stg refs intermediate model int_x"],
+        )
 
     def test_incremental_needs_a_key_or_a_filter(self):
         bare = "{{ config(materialized='incremental') }}\nselect * from {{ ref('stg_x') }}"
