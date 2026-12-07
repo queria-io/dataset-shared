@@ -89,6 +89,9 @@ on:
       FOURSQUARE_TOKEN:
         description: Foursquare Places Portal のアクセストークン
         required: false
+      QUERIA_API_KEY:
+        description: Queria の API キー（geocoder など Queria の API を呼ぶデータセットが使う）
+        required: false
 
 jobs:
   sync:
@@ -163,6 +166,7 @@ jobs:
           GBIZINFO_API_TOKEN: ${{ secrets.GBIZINFO_API_TOKEN }}
           HOUJIN_BANGOU_APP_ID: ${{ secrets.HOUJIN_BANGOU_APP_ID }}
           FOURSQUARE_TOKEN: ${{ secrets.FOURSQUARE_TOKEN }}
+          QUERIA_API_KEY: ${{ secrets.QUERIA_API_KEY }}
           SYNC_MODE: ${{ inputs.mode }}
           # 消すのはビルドを実行するときだけ (scripts/build-fdl.sh)。説明だけの変更では
           # データを書かないので、消すのにかかる 2 分ほどを省く
