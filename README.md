@@ -248,12 +248,17 @@ jobs:
 
 出荷物の本体は Silver に置く。型が揃い名寄せ済みで、用途に依存しない粒度のもの。
 どのデータセットも、出荷する表を `raw` → `stg` → `mart` の 3 層で作る。変換が薄くても層を省かない。
+突き合わせや名寄せのように途中の段が多いデータセットは、`stg` と `mart` の間に `intermediate` を足す
+（dbt の [How we structure our dbt projects](https://docs.getdbt.com/best-practices/how-we-structure/3-intermediate) の intermediate と同じ役割）。
 
 - `models/*/raw`: 取得したままの形を保つ Bronze。列名と値を変えず、型は文字列のままでよい。
   提供元から取り直さずに作り直せることだけを担い、出荷しない。取得ファイルを読むのはこの層だけ
 - `models/*/stg`: raw を 1 つ読んで、型付け・列名の付け替え・コードや表記の正規化・名寄せをする。
   raw のほかは読まない
-- `models/*/mart`: stg だけを読み、結合・縦持ちと横持ちの変換・粒度の決定をする。出荷する表はここに置く
+- `models/*/intermediate`（任意）: stg と intermediate を読み、mart の準備をする。複数の表の結合・粒度の変換・
+  複雑な処理の切り出しを、1 つの目的ごとに 1 つのモデルにする。名前は `int_` で始め、利用者に見せる表にしない
+  （テーブルの `<model>.tabledoc.yml` に `hidden: true`）。途中の段の少ないデータセットでは作らない
+- `models/*/mart`: stg と intermediate を読み、結合・縦持ちと横持ちの変換・粒度の決定をする。出荷する表はここに置く
 
 `pipelines/` の Python は取得と、Excel・PDF・GML などを表に読める形へ変えるところまでを担う。
 縦持ちへの変換、列名の付け替え、コードの変換など中身の加工は dbt の stg・mart で行う。
@@ -272,9 +277,10 @@ Gold にあたる層をデータセット側に持つと、用途の数だけテ
 
 `scripts/build-fdl.sh` はビルドの前に `scripts/check_models.py` を実行し、次のどれかに当たるモデルがあると止まる。
 
-- `raw`・`stg`・`mart` のどのディレクトリにも無い
+- `raw`・`stg`・`intermediate`・`mart` のどのディレクトリにも無い
 - `raw` 以外でファイルを読む（`read_parquet`・`read_csv`・`st_read` など）。`reference/` の下のファイルは除く
-- `stg` が `raw` 以外を、`mart` が `stg`・`mart` 以外を、`raw` が `stg`・`mart` を `ref` で読む
+- `stg` が `raw` 以外を、`intermediate` が `stg`・`intermediate` 以外を、`mart` が `stg`・`intermediate`・`mart` 以外を、
+  `raw` が `raw` 以外を `ref` で読む。dbt の Python モデル（`.py`）の `dbt.ref("...")` も同じく調べる
 - dbt の yml（`models:`・`sources:` などを持つ yml）に `description` か `meta` がある
 
 ### モデルを消したとき
@@ -293,7 +299,7 @@ dbt の `target/manifest.json` にあるモデル・seed・snapshot（`ephemeral
 同じものの別名ではなく、直交する枠組み。メダリオンはストレージとデータフローの区切りで
 各層が実体を持ち、dbt のレイヤはモデル責務の区切りで ephemeral にすれば実体を持たない。
 層を数えるとき、前者は保管と再処理の単位を、後者はコードの保守単位を数えている。
-上の `raw` / `stg` / `mart` はディレクトリの区切りであって、materialization は
+上の `raw` / `stg` / `intermediate` / `mart` はディレクトリの区切りであって、materialization は
 データセットごとに違ってよい。
 
 ## 冪等に作る
