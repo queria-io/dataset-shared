@@ -48,8 +48,11 @@ on:
       directory:
         # 1 つのリポジトリに複数のデータセットを置くリポが、
         # データセットのディレクトリを渡す。そのディレクトリで shared の build-fdl.sh を実行する。
+        # 空白か改行で区切って複数渡すと、1 つの job の中で順に実行する。1 つが失敗しても
+        # 残りを実行し、最後に失敗したディレクトリを出して job を失敗にする。
+        # データセットが多く、1 つずつ job にすると matrix の上限 (256) を超えるリポが使う。
         # 省略時はリポジトリ直下で scripts/build.sh を実行する
-        description: ビルドするデータセットのディレクトリ
+        description: ビルドするデータセットのディレクトリ (空白・改行区切りで複数)
         required: false
         type: string
         default: ""
@@ -172,8 +175,19 @@ jobs:
           # データを書かないので、消すのにかかる 2 分ほどを省く
           FDL_FREE_DISK: ${{ inputs.free_disk && '1' || '' }}
           FDL_ALLOW_EMPTY: ${{ inputs.allow_empty && '1' || '' }}
-        working-directory: ${{ inputs.directory || '.' }}
-        run: ${{ inputs.directory && '"$GITHUB_WORKSPACE/shared/scripts/build-fdl.sh"' || 'scripts/build.sh' }}
+          DIRECTORIES: ${{ inputs.directory }}
+        run: |
+          [ -n "$DIRECTORIES" ] || exec scripts/build.sh
+          failed=""
+          for d in $DIRECTORIES; do
+            echo "::group::$d"
+            (cd "$d" && "$GITHUB_WORKSPACE/shared/scripts/build-fdl.sh") || failed="$failed $d"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::failed:$failed"
+            exit 1
+          fi
 
   notify-failure:
     runs-on: ubuntu-latest
