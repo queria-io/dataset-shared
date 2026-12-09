@@ -102,6 +102,21 @@ data_path() {
     fdl_status "$work" data_path
 }
 
+# A newer run of this workflow builds the branch (its head moved on and the new head
+# has a run waiting, running or done): this run stops without building or pushing.
+# The Apply does not cancel the run in progress, as cutting a push short leaves the
+# catalog half matched to its files; the runs that wait meanwhile stop here instead.
+# Asked before building and again before committing (scripts/superseded.py).
+stop_if_superseded() {
+    local newer
+    newer="$(uv run python "$(dirname "$0")/superseded.py")" || newer=
+    if [[ "$newer" =~ ^[0-9a-f]{40}$ ]]; then
+        echo "::notice::$GITHUB_REF moved on to $newer, whose run builds it: not $1"
+        exit 0
+    fi
+}
+stop_if_superseded building
+
 # Every build starts from the last build, on the apply branch. Before the first,
 # the branch starts where main is. "main" in this script is the dataset's default
 # branch, the branch HEAD names (refs/heads/main unless it was changed).
@@ -247,6 +262,8 @@ for schema in ("_meta", "_queria"):
         con.execute(f"DROP SCHEMA lake.{schema} CASCADE")
         print(f"dropped the {schema} schema of earlier versions")
 PY
+
+stop_if_superseded pushing
 
 author="${FDL_AUTHOR:-$(git config user.name || echo build)}"
 message="${FDL_MESSAGE:-$([ -n "$built" ] && echo "Update the description" || echo build)}"
