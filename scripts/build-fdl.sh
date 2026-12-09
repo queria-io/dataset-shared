@@ -167,6 +167,8 @@ build() {
     # (a model removed, renamed or made ephemeral), or it stays in every later version.
     if [ -f target/manifest.json ]; then
         uv run python "$(dirname "$0")/drop_stale.py" target/manifest.json "$name"
+        # Names that break README.md「名前」 are printed; NAMES_STRICT=1 stops the build on them.
+        uv run python "$(dirname "$0")/check_names.py" target/manifest.json "$name" ${NAMES_STRICT:+--strict}
     fi
     trailer="$(uv run python "$(dirname "$0")/built_from.py" trailer)"
 }
