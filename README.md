@@ -44,6 +44,7 @@ macro-paths: ["macros", "shared/macros"]
 
 - `macros/catalog.sql`: dbt-duckdb の `duckdb__get_catalog` オーバーライド。全アタッチ DB を対象にする修正
 - `macros/generate_schema_name.sql`: サブディレクトリ名をスキーマ名として使用
+- `macros/generate_alias_name.sql`: `vars: {public_names: true}` のデータセットで、mart のテーブルの公開名から層（`mart_`）・スキーマ名・データセット名を外す（`models/plans/mart/plans_documents.sql` は `plans.documents`）。モデルのファイル名はプロジェクトの中で一意のままでよい。`alias` を書いたモデルはそれが優先される
 - `macros/local_government_code.sql`: 5 桁の市区町村コードに検査数字を付けて 6 桁の全国地方公共団体コードにする（`{{ local_government_code('city_code') }}`）
 
 ## 雛形
@@ -255,7 +256,8 @@ jobs:
 （dbt の [How we structure our dbt projects](https://docs.getdbt.com/best-practices/how-we-structure/3-intermediate) の intermediate と同じ役割）。
 
 - `models/*/raw`: 取得したままの形を保つ Bronze。列名と値を変えず、型は文字列のままでよい。
-  提供元から取り直さずに作り直せることだけを担い、出荷しない。取得ファイルを読むのはこの層だけ
+  提供元から取り直さずに作り直せることだけを担い、出荷しない。取得ファイルを読むのはこの層だけ。
+  raw と stg は `ephemeral` にする。取り直しが重くて raw をテーブルに残すときだけ、テーブルの `<model>.tabledoc.yml` に `hidden: true` を書く
 - `models/*/stg`: raw を 1 つ読んで、型付け・列名の付け替え・コードや表記の正規化・名寄せをする。
   raw のほかは読まない
 - `models/*/intermediate`（任意）: stg と intermediate を読み、mart の準備をする。複数の表の結合・粒度の変換・
@@ -338,7 +340,7 @@ dbt の `target/manifest.json` にあるモデル・seed・snapshot（`ephemeral
 その行を元のサイトで開く URL の列を持たせる。利用者や AI がその行の値を元の文書で
 確認できるようにするため。
 
-- 列名は `url`、1 行に複数あるときは `speech_url`・`text_url` のように `*_url` にする
+- 列名は `source_url`、ほかの URL は `speech_url`・`text_url` のように何の URL かを付けて `*_url` にする
 - ページの中の位置が分かるときはアンカーまで付ける（例 e-Gov 法令検索の条の id）
 - 元のサイトに行ごとのページが無いときは、その行だけに絞った検索結果の URL にする
 - URL を推測で組み立てない。元のサイトで開けることを確かめた形だけを使う。
@@ -371,11 +373,28 @@ Excel・CSV・PDF・ZIP など、配布元がファイルで配るデータは�
   そのファイルが手元か（アセットなら）リポジトリにあるときだけダウンロードをスキップする。
   `ETag` と `Last-Modified` がどちらも無い応答は比較せずに取得する
 
-## 列名の語彙
+## 名前
 
-列名は一般のデータなら schema.org、日本の公的データなら GIF に揃える。列名は
-データ項目の語彙に、列の `entity:` に書くコード体系の名前は実体の語彙に揃える。
-語彙と決め方は [queria-io/vocabulary](https://github.com/queria-io/vocabulary) にある。
+データセット・スキーマ・テーブル・列の名前は、利用者の SQL に残る。公開した後は変えない。
+
+- データセットは配布元の短い名前（`e_stat`・`mlit`）。複数の配布元を集めたものと Queria が作るものは用途の名前（`sanitation`・`area_profile`）。配信システムの製品名は使わない
+- スキーマは話題の英語の名前。`main` は使わない
+- テーブルは 1 行が表すものの複数形（`minutes.speeches`）。スキーマ名・データセット名・層を重ねない。
+  `dbt_project.yml` に `vars: {public_names: true}` を書くと `macros/generate_alias_name.sql` が外す
+- 名前は英語の一般名詞の `snake_case`。ローマ字（`kaigo`）や制度・システムの固有名は使わない
+- 列名は [queria-io/vocabulary](https://github.com/queria-io/vocabulary) の `data_elements.csv` の正式名にする
+  （`local_government_code`・`prefecture_code`・`latitude`・`longitude`・`legal_entity_number`）。別名（`lg_code`・`lat`・`corporate_number`）は使わない。
+  一般のデータは schema.org、日本の公的データは GIF に揃え、列の `entity:` に書くコード体系の名前は実体の語彙に揃える
+- vocabulary に無いもの: 形は `geometry`、その行のメッシュは `mesh_code`、上位のメッシュは大きさで `mesh_80km_code`・`mesh_10km_code`・`mesh_1km_code`・`mesh_500m_code`・`mesh_250m_code`、
+  都道府県と市区町村が混ざる地域コードは `area_code`、取得した時刻は `retrieved_at`、日付と日時は `<何の>_date`・`<何の>_at`、
+  年と年度は `year`・`fiscal_year`、真偽は `is_<形容>`・`has_<名詞>`、単位のある数は単位を末尾に（`_m`・`_m2`・`_yen`・`_count`）
+- 配布の標準形式を写す表（GTFS の `stops`、Overture の型、自治体標準オープンデータセットの定義書の列）は標準の名前のまま。
+  `dbt_project.yml` の `vars: {standard_tables: ["main.stops", "ods.*"]}`（スキーマ.テーブル、`*` は任意）に書く
+
+`scripts/build-fdl.sh` はビルドのあとに `scripts/check_names.py` を実行し、この決まりに合わない名前をログに出す。
+`NAMES_STRICT=1` のときは止まる。検査するのはスキーマ `main`、テーブル名の接頭辞、公開された raw・stg のテーブル（「層の切り方」のとおり出荷しない）、
+`snake_case` でない名前、vocabulary の別名とここで決めた名前の別名（`fetched_at`・`mesh1` など、`office_lat` のような末尾も）。
+複数形かどうかとローマ字かどうかは検査しない。
 
 ## 記述の規約
 
