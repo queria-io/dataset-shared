@@ -10,7 +10,8 @@ meanwhile wait in turn, and each builds the commit that started it. A run whose
 branch has moved on since, and whose newer commit has its own run of this workflow,
 stops before building or before pushing: that run builds the newer code.
 
-It answers nothing (and the build goes on) when it cannot tell: outside GitHub
+Only a run started by a push stops: a scheduled or manual run always builds. It
+answers nothing (and the build goes on) when it cannot tell: outside GitHub
 Actions, for a tag or a pull request, when the branch has not moved, when the newer
 commit started no run of this workflow (a change the workflow's paths-ignore leaves
 out) or its run was cancelled or failed, and when GitHub cannot be read (a private
@@ -71,7 +72,12 @@ def builds(run: dict, workflow_path: str) -> bool:
 
 def superseded(env: dict[str, str], head=branch_head, runs=runs_of) -> str | None:
     """The newer commit whose run builds this branch, or None to go on building."""
+    # Only a push run stops. A scheduled or manual run builds for itself (the source's
+    # update, or --allow-empty), which a later push run may not do: one that changed
+    # only the description makes a version without building.
     if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REF_TYPE") != "branch":
+        return None
+    if env.get("GITHUB_EVENT_NAME") != "push":
         return None
     repository, ref, sha = env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_REF", ""), env.get("GITHUB_SHA", "")
     # GITHUB_WORKFLOW_REF names the calling workflow: owner/repo/.github/workflows/x.yml@refs/heads/main

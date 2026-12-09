@@ -18,6 +18,7 @@ ENV = {
     "GITHUB_REF_TYPE": "branch",
     "GITHUB_REPOSITORY": "queria-io/dataset-x",
     "GITHUB_REF": "refs/heads/main",
+    "GITHUB_EVENT_NAME": "push",
     "GITHUB_SHA": OLD,
     "GITHUB_WORKFLOW_REF": "queria-io/dataset-x/.github/workflows/sync.yml@refs/heads/main",
 }
@@ -57,6 +58,14 @@ class SupersededTest(unittest.TestCase):
         for change in ({"GITHUB_ACTIONS": ""}, {"GITHUB_REF_TYPE": "tag"}, {"GITHUB_SHA": "HEAD"}):
             with self.subTest(change=change):
                 self.assertIsNone(ask([{"path": APPLY, "status": "in_progress"}], env={**ENV, **change}))
+
+    def test_scheduled_or_manual_run_does_not(self):
+        # 取得元の更新を取り込む run と --allow-empty の手動実行は、後の push の run が代わりにビルドするとは限らない
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertIsNone(
+                    ask([{"path": APPLY, "status": "in_progress"}], env={**ENV, "GITHUB_EVENT_NAME": event})
+                )
 
     def test_github_that_cannot_be_read_does_not(self):
         def fails(_repo, _sha):

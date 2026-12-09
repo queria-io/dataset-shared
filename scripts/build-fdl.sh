@@ -102,8 +102,9 @@ data_path() {
     fdl_status "$work" data_path
 }
 
-# A newer run of this workflow builds the branch (its head moved on and the new head
-# has a run waiting, running or done): this run stops without building or pushing.
+# A push run whose branch a newer run of this workflow builds (the head moved on and
+# the new head has a run waiting, running or done) stops without building or pushing.
+# Scheduled and manual runs always build.
 # The Apply does not cancel the run in progress, as cutting a push short leaves the
 # catalog half matched to its files; the runs that wait meanwhile stop here instead.
 # Asked before building and again before committing (scripts/superseded.py).
