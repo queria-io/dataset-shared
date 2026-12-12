@@ -3,13 +3,14 @@
 実行: uv run --no-project --with duckdb --with dbt-duckdb python -m unittest tests.test_replace_partitions
 """
 
+import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
 
 import duckdb
-from dbt.cli.main import dbtRunner
 
 PACKAGE = Path(__file__).resolve().parents[1] / "packages" / "replace_partitions"
 
@@ -69,10 +70,15 @@ class ReplacePartitionsTest(unittest.TestCase):
         self.dbt("deps")
 
     def dbt(self, *args, ok=True):
-        result = dbtRunner().invoke([*args, "--project-dir", str(self.dir), "--profiles-dir", str(self.dir)])
+        # 別のプロセスで回す。同じプロセスの dbt はカタログを開いたままにし、テストから ATTACH できない
+        done = subprocess.run(
+            [sys.executable, "-c", "from dbt.cli.main import cli; cli()", *args,
+             "--project-dir", str(self.dir), "--profiles-dir", str(self.dir)],
+            capture_output=True, text=True,
+        )
         if ok:
-            self.assertTrue(result.success, result.exception)
-        return result
+            self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-3000:])
+        return done
 
     def run_model(self, rows, *flags, extra="", ok=True):
         values = ", ".join(f"({p}, '{v}')" for p, v in rows)
@@ -110,8 +116,9 @@ class ReplacePartitionsTest(unittest.TestCase):
 
     def test_changed_columns_ask_for_a_full_refresh(self):
         self.run_model([(1, "a")])
-        result = self.run_model([(1, "a")], extra=", 1 as w", ok=False)
-        self.assertFalse(result.success)
+        done = self.run_model([(1, "a")], extra=", 1 as w", ok=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--full-refresh", done.stdout)
         self.run_model([(1, "a")], "--full-refresh", extra=", 1 as w")
         self.assertEqual(self.read()[0], [(1, "a")])
 
