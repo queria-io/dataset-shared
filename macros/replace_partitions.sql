@@ -16,7 +16,7 @@
   {%- if replace_partitions_shape(arg_dict['dest_columns']) != replace_partitions_shape(adapter.get_columns_in_relation(source)) -%}
     {%- set rebuild -%}
       drop table {{ target }};
-      {{ create_table_as(False, target, 'select * from ' ~ source, partitioned_by=parts) }}
+      {{ create_table_as(False, target, 'select * from ' ~ source, partitioned_by=parts | join(', ')) }}
     {%- endset -%}
     {{ return(rebuild) }}
   {%- endif -%}
