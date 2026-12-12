@@ -2,7 +2,8 @@
 repository changed nothing but the description and the GitHub Actions settings.
 
 Usage:
-  python built_from.py trailer               print the trailer that records this checkout (in GitHub Actions only)
+  python built_from.py trailer               print the trailers that record this checkout (in GitHub Actions only)
+  python built_from.py carry <remote>        print the trailers apply's head records (for a version of the description alone)
   python built_from.py check <remote>        when only the description changed since apply was last built,
                                             print the commit it was built from
                                             (also when only .github/ changed besides)
@@ -14,6 +15,10 @@ which code its data came from. When the repository changed only description file
 and .github/ since that commit, the data would come out the same: the build commits
 the new description on the data it already has (or nothing, when the description is
 the same).
+
+Each version also records the commit of dataset-shared it was built with
+(`Shared-From: <sha>`), whose macros reach the models: changed_models.py runs only the
+models that changed when those macros are the same.
 """
 
 from __future__ import annotations
@@ -27,6 +32,10 @@ from pathlib import PurePosixPath
 
 TRAILER = "Built-From"
 _TRAILER = re.compile(rf"^{TRAILER}: ([0-9a-f]{{40}})$", re.MULTILINE)
+SHARED_TRAILER = "Shared-From"
+_SHARED_TRAILER = re.compile(rf"^{SHARED_TRAILER}: ([0-9a-f]{{40}})$", re.MULTILINE)
+#: Where the Apply checks out dataset-shared, beside the dataset's code.
+SHARED_DIR = "shared"
 
 #: The file tabledoc reads the dataset's description from. Anything else may change the data.
 DESCRIPTION_FILES = ("tabledoc.yml",)
@@ -101,8 +110,33 @@ def built_from(message: str) -> str | None:
     return found[-1] if found else None
 
 
-def _git(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], capture_output=True, text=True)
+def shared_from(message: str) -> str | None:
+    """The commit of dataset-shared a version's message records, if any."""
+    found = _SHARED_TRAILER.findall(message)
+    return found[-1] if found else None
+
+
+def _git(*args: str, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd)
+
+
+def shared_commit() -> str | None:
+    """The commit of dataset-shared a GitHub Actions run checked out into shared/."""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return None
+    head = _git("rev-parse", "HEAD", cwd=SHARED_DIR) if os.path.isdir(SHARED_DIR) else None
+    sha = head.stdout.strip() if head is not None and head.returncode == 0 else ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+
+def trailers(message: str) -> list[str]:
+    """The Built-From and Shared-From lines a version's message records."""
+    lines = []
+    for name, pattern in ((TRAILER, _TRAILER), (SHARED_TRAILER, _SHARED_TRAILER)):
+        found = pattern.findall(message)
+        if found:
+            lines.append(f"{name}: {found[-1]}")
+    return lines
 
 
 def checkout_commit() -> str | None:
@@ -164,6 +198,17 @@ def main(argv: list[str]) -> int:
         sha = checkout_commit()
         if sha:
             print(f"{TRAILER}: {sha}")
+            shared = shared_commit()
+            if shared:
+                print(f"{SHARED_TRAILER}: {shared}")
+        return 0
+    if argv[:1] == ["carry"] and len(argv) == 2:
+        from fdl import repo
+        from fdl.stores import open_store
+
+        head = repo.head(open_store(argv[1]), "refs/heads/apply")
+        for line in trailers(head.message) if head else []:
+            print(line)
         return 0
     if argv[:1] == ["check"] and len(argv) == 2:
         from fdl.stores import open_store

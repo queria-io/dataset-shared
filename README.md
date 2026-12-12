@@ -220,6 +220,55 @@ jobs:
       mode: incremental
 ```
 
+### 変えた表だけ作り直す
+
+dbt で作るデータセットは、`changed_only: true` を渡すと、main への push で起きた run が
+前回のビルドからコードが変わったモデルと、それを読むモデルだけを作り直す
+（`scripts/changed_models.py`）。他の表は apply の先頭のバージョンのファイルをそのまま持ち越す。
+新しいデータファイルが変えた表の分だけになるので、アップロードの時間も、`fdl push` のときに
+data.queria.io がデータファイルの有無を確かめる時間も短くなる。
+
+```yaml
+jobs:
+  sync:
+    uses: queria-io/dataset-shared/.github/workflows/sync.yml@main
+    with:
+      changed_only: true
+```
+
+作り直すモデルは、dbt の `state:modified+` で選ぶ。比べる相手は、apply の先頭のバージョンが
+`Built-From` に記録したコミットのプロジェクトである。作業カタログにテーブルが無い親のモデル
+（post-hook で消されたものなど）も一緒に作る。選んだモデルの名前は `FDL_SELECT` に空白区切りで入るので、
+データセットの main.py が `dbt run --select` に渡す。
+
+```python
+select = os.environ.get("FDL_SELECT", "").split()
+dbt.invoke(["run", *(["--select", *select] if select else [])])
+```
+
+次のときは、これまでどおり全部のモデルを作る。
+
+- スケジュールと手動の実行
+- apply の先頭が `Built-From` と `Shared-From`（そのとき使った dataset-shared のコミット）を記録していない
+- dbt のプロジェクト（`dbt_project.yml` とモデル・マクロ・シード・テストのフォルダ）と説明のファイル以外が変わった（main.py・profiles.yml・uv.lock・上流の版を決めるスクリプトなど）。呼び出し側のワークフローが `on.push.paths-ignore` に書いたパス（Worker のコードなど）は、データを作らないものとして数えない
+- dataset-shared の `macros/` が `Shared-From` から変わった
+- 変わったモデルを選べなかった（dbt が失敗したなど）
+
+モデルのコードが変わっていなければ、ビルドを実行せずにバージョンを作る（説明だけが変わったときと同じ）。
+選んだモデルだけを作ると、他の表は前に作ったときの上流データのまま残る。上流のデータセットの版を
+リポジトリのコードで固定していないデータセットは渡さない。
+
+### 保存だけやり直す
+
+`fdl push` は 3 回まで試す。2 回目以降は、前の試行で上がったデータファイルを送り直さないので、
+apply を進めるところだけをやり直す。3 回とも失敗したときは、ログの `::error::` にバージョン ID が出る。
+そのバージョンはデータごと上がっているので、`push_version` にその ID を渡して Apply を手動で実行すると、
+ビルドをせずに apply をそのバージョンへ進め、main に取り込む（`scripts/push_version.py`）。
+apply がそのバージョンの作られた後に動いていたときは、何もせずに失敗する。そのときは Apply をやり直す。
+
+手動の実行で渡せるように、呼び出し側の `workflow_dispatch` に同じ名前の入力を置いて
+`push_version: ${{ inputs.push_version }}` で渡す。
+
 ### 手元で流す作業を Issue に残す
 
 `.github/workflows/local-run.yml` は、GitHub ホステッドのランナーでは取り込めない更新
