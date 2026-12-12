@@ -204,7 +204,7 @@ class ModifiedTest(unittest.TestCase):
             ["config", "commit.gpgsign", "false"],
         ):
             subprocess.run(["git", *args], check=True)
-        Path("dbt_project.yml").write_text("name: t\nversion: '1'\nprofile: t\nconfig-version: 2\n")
+        Path("dbt_project.yml").write_text("name: t\nversion: '1.0.0'\nprofile: t\nconfig-version: 2\n")
         Path("profiles.yml").write_text(
             "t:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: ':memory:'\n"
         )
