@@ -174,6 +174,9 @@ stop_if_superseded() {
     newer="$(uv run python "$(dirname "$0")/superseded.py")" || newer=
     if [[ "$newer" =~ ^[0-9a-f]{40}$ ]]; then
         echo "::notice::$GITHUB_REF moved on to $newer, whose run builds it: not $1"
+        if [ -n "${FDL_SUPERSEDED_MARKER:-}" ]; then
+            printf '%s\n' "$newer" > "$FDL_SUPERSEDED_MARKER"
+        fi
         exit 0
     fi
 }

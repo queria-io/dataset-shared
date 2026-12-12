@@ -199,10 +199,17 @@ jobs:
         run: |
           [ -n "$DIRECTORIES" ] || exec scripts/build.sh
           failed=""
+          superseded_marker="$(mktemp)"
+          trap 'rm -f "$superseded_marker"' EXIT
           for d in $DIRECTORIES; do
             echo "::group::$d"
-            (cd "$d" && "$GITHUB_WORKSPACE/shared/scripts/build-fdl.sh") || failed="$failed $d"
+            (cd "$d" && FDL_SUPERSEDED_MARKER="$superseded_marker" "$GITHUB_WORKSPACE/shared/scripts/build-fdl.sh") || failed="$failed $d"
             echo "::endgroup::"
+            # The same successor builds this batch. Stop querying it for each remaining directory.
+            if [ -s "$superseded_marker" ]; then
+              echo "::notice::Skipping the remaining directories in this job"
+              break
+            fi
           done
           if [ -n "$failed" ]; then
             echo "::error::failed:$failed"
