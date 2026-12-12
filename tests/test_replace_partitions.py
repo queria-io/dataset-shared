@@ -108,13 +108,21 @@ class ReplacePartitionsTest(unittest.TestCase):
         self.run_model([(1, "a"), (1, "b"), (2, "x"), (4, "e")])
         self.assertEqual(self.read()[1], after)
 
-    def test_changed_columns_ask_for_a_full_refresh(self):
-        self.run_model([(1, "a")])
-        done = self.run_model([(1, "a")], extra=", 1 as w", ok=False)
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("--full-refresh", done.stdout)
-        self.run_model([(1, "a")], "--full-refresh", extra=", 1 as w")
-        self.assertEqual(self.read()[0], [(1, "a")])
+    def test_changed_columns_rewrite_every_partition(self):
+        self.run_model([(1, "a"), (2, "b")])
+        before = self.read()[1]
+        self.run_model([(1, "a"), (2, "b")], extra=", 1 as w")
+        con = duckdb.connect()
+        con.execute(f"ATTACH 'ducklake:{self.meta}' AS lake (DATA_PATH '{self.data}/', READ_ONLY)")
+        self.assertEqual(con.execute("SELECT p, v, w FROM lake.main.parts ORDER BY p").fetchall(), [(1, "a", 1), (2, "b", 1)])
+        con.close()
+        after = self.read()[1]
+        self.assertEqual(sorted(after), ["p=1", "p=2"])
+        self.assertTrue(all(after[part] != before[part] for part in after))
+
+        # 作り直した後も分割ごとに入れ直す
+        self.run_model([(1, "a"), (2, "c")], extra=", 1 as w")
+        self.assertEqual(self.read()[1]["p=1"], after["p=1"])
 
 
 if __name__ == "__main__":

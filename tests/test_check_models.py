@@ -74,12 +74,14 @@ class CheckModelsTest(unittest.TestCase):
         bare = "{{ config(materialized='incremental') }}\nselect * from {{ ref('stg_x') }}"
         keyed = "{{ config(materialized='incremental', unique_key='id') }}\nselect * from {{ ref('stg_x') }}"
         filtered = bare + "\n{% if is_incremental() %} where id not in (select id from {{ this }}) {% endif %}"
+        replaced = "{{ config(materialized='incremental', incremental_strategy='replace_partitions') }}\nselect * from {{ ref('stg_x') }}"
         self.assertEqual(
             check_models.problems(models({**GOOD, "a/mart/x.sql": bare})),
             ["a/mart/x.sql: incremental with no unique_key or is_incremental() filter"],
         )
         self.assertEqual(check_models.problems(models({**GOOD, "a/mart/x.sql": keyed})), [])
         self.assertEqual(check_models.problems(models({**GOOD, "a/mart/x.sql": filtered})), [])
+        self.assertEqual(check_models.problems(models({**GOOD, "a/mart/x.sql": replaced})), [])
 
     def test_a_glob_or_dashes_in_a_string_hide_nothing(self):
         sql = "select '--' as a, * from {{ ref('raw_x') }} where p like 'a/*' union select * from {{ ref('x') }} where q like 'b*/'"
