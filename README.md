@@ -46,7 +46,7 @@ macro-paths: ["macros", "shared/macros"]
 - `macros/generate_schema_name.sql`: サブディレクトリ名をスキーマ名として使用
 - `macros/generate_alias_name.sql`: `vars: {public_names: true}` のデータセットで、mart のテーブルの公開名から層（`mart_`）・スキーマ名・データセット名を外す（`models/plans/mart/plans_documents.sql` は `plans.documents`）。モデルのファイル名はプロジェクトの中で一意のままでよい。`alias` を書いたモデルはそれが優先される
 - `macros/local_government_code.sql`: 5 桁の市区町村コードに検査数字を付けて 6 桁の全国地方公共団体コードにする（`{{ local_government_code('city_code') }}`）
-- `macros/replace_partitions.sql`: incremental の作り方 `replace_partitions`。モデルは毎回すべての行を作り、前の版と分割（`partitioned_by` の値）ごとに行数と行のハッシュの合計を比べて、違う分割だけを消して入れ直す。変わらない分割は前の版のデータファイルをそのまま使うので、新しいファイルは変わった分割の分だけになる。無くなった分割は消え、増えた分割は加わる。モデルに `materialized='incremental'`・`incremental_strategy='replace_partitions'`・`partitioned_by` を付けて使う。列の名前・並び・型が前の版と違うときは、すべての分割を書き直す（`--full-refresh` と同じ）。`partitioned_by` を変えたときは `--full-refresh` で作り直す。入れ直す行の並びはモデルの `order by` のまま
+- `macros/replace_partitions.sql`: incremental の作り方 `replace_partitions`。モデルは毎回すべての行を作り、前の版と分割（`partitioned_by` の値）ごとに行数と行のハッシュの合計を比べて、違う分割だけを消して入れ直す。変わらない分割は前の版のデータファイルをそのまま使うので、新しいファイルは変わった分割の分だけになる。無くなった分割は消え、増えた分割は加わる。モデルの `config()` に `materialized='incremental'`・`incremental_strategy='replace_partitions'` を書き（`scripts/check_models.py` は `config()` だけを読む）、`partitioned_by` を付けて使う。列の名前・並び・型が前の版と違うときは、すべての分割を書き直す（`--full-refresh` と同じ）。`partitioned_by` を変えたときは `--full-refresh` で作り直す。入れ直す行の並びはモデルの `order by` のまま
 
 ## 雛形
 
@@ -377,7 +377,8 @@ dbt の `target/manifest.json` にあるモデル・seed・snapshot（`ephemeral
 差分更新も冪等に作る。
 
 - `incremental` のモデルには `unique_key` を付けて `delete+insert` にするか、`append` なら `is_incremental()` の中で既にある行を除く。
-  同じ期間を流し直しても、行が重複したり欠けたりしないようにする。`scripts/check_models.py` はどちらも無いモデルで止まる。
+  毎回すべての行を作るモデルで、変わった分割だけを書き直したいときは `incremental_strategy='replace_partitions'` にする（`macros/replace_partitions.sql`）。
+  同じ期間を流し直しても、行が重複したり欠けたりしないようにする。`scripts/check_models.py` はどれも無いモデルで止まる。
   `materialized='incremental'` はモデルの `config()` に書く。`dbt_project.yml` や `.yml` に書くと検査が読めないので、`scripts/check_models.py` が止まる
 - 遅れて登録される行や訂正を拾うために直近の期間を取り直すときは、`delete+insert` で置き換える。
   行の中身が後から変わらない前提で `append` にするときは、その前提をモデルのコメントに書く
