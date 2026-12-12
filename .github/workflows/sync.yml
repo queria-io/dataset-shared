@@ -64,6 +64,24 @@ on:
         required: false
         type: boolean
         default: false
+      changed_only:
+        # main への push では、前のビルドからコードが変わった dbt モデルと、それを読む
+        # モデルだけを作り直す (scripts/changed_models.py、README「変えた表だけ作り直す」)。
+        # 他の表は前のバージョンのファイルをそのまま持ち越すので、アップロードも
+        # data.queria.io の確認も変えた表の分で済む。上流データセットの版をコードに
+        # 固定しているリポだけが渡す。スケジュールと手動の実行は全部を作る
+        description: main への push で、コードが変わった dbt モデルだけを作り直す
+        required: false
+        type: boolean
+        default: false
+      push_version:
+        # fdl push がアップロードを終えて apply を動かすところで落ちたとき、ログの
+        # ::error:: に出るバージョン ID を手動の実行で渡す。ビルドせずに apply を
+        # そのバージョンへ進め、main に入れる (scripts/push_version.py、README「保存だけやり直す」)
+        description: ビルドせずに apply を進めるバージョン ID (fdl push が落ちたときのログに出る)
+        required: false
+        type: string
+        default: ""
     secrets:
       # **`secrets: inherit` は所有者をまたがない。** GitHub の仕様で、inherit が効くのは
       # 呼び出し側と同じ organization / enterprise の reusable workflow を呼ぶときだけ。
@@ -175,6 +193,8 @@ jobs:
           # データを書かないので、消すのにかかる 2 分ほどを省く
           FDL_FREE_DISK: ${{ inputs.free_disk && '1' || '' }}
           FDL_ALLOW_EMPTY: ${{ inputs.allow_empty && '1' || '' }}
+          FDL_CHANGED_ONLY: ${{ inputs.changed_only && '1' || '' }}
+          FDL_PUSH_VERSION: ${{ inputs.push_version }}
           DIRECTORIES: ${{ inputs.directory }}
         run: |
           [ -n "$DIRECTORIES" ] || exec scripts/build.sh

@@ -32,6 +32,12 @@
 #                the row group size or the compression (the Apply passes it with allow_empty)
 #   FDL_ASSETS   a folder with the files the asset columns point at (linked into the folder fdl commit --assets takes)
 #   FDL_UNDESCRIBED  hidden: tables with no description (no table file) are hidden from lists and search on Queria
+#   FDL_CHANGED_ONLY  1 to run, on a push to main, only the dbt models whose code changed since apply
+#                was built and what reads them (scripts/changed_models.py; the Apply passes it with
+#                changed_only). The build gets their names as FDL_SELECT (empty: every model) and
+#                hands them to `dbt run --select`. For a dataset that pins the upstream datasets in its code
+#   FDL_PUSH_VERSION  a version a build committed and uploaded whose push did not move apply (the
+#                Apply passes it with push_version): move apply to it and bring it into main, without building
 #   FDL_FREE_DISK  1 to remove tools the runner has and the build does not use, before
 #                running the build (the Apply passes it with free_disk). Only in GitHub Actions;
 #                not done when the build is skipped
@@ -102,6 +108,61 @@ data_path() {
     fdl_status "$work" data_path
 }
 
+# fdl push, tried again when it fails. The files a try uploaded are not sent again (the
+# host answers which it holds) and the profiles are kept beside the working catalog, so
+# another try costs little more than moving the ref. When the host moved the ref but its
+# answer was lost, the next try finds the ref there and only rewrites the refs list.
+PUSH_TRIES=3
+push_with_retry() {
+    local try
+    for try in $(seq "$PUSH_TRIES"); do
+        uv run fdl push "$1" && return 0
+        [ "$try" -lt "$PUSH_TRIES" ] || break
+        echo "fdl push $1 failed (try $try of $PUSH_TRIES): trying again in $((try * 60)) s" >&2
+        sleep $((try * 60))
+    done
+    return 1
+}
+
+# Bring apply into main, or stop. main is judged at the version its clone got,
+# so a push to main in between is not merged unseen; a push after the clone
+# makes the push below fail, which stops the build.
+bring_into_main() {
+    main=".fdl/main.sqlite"
+    # The default branch, named to fdl clone and fdl branch: without it they take
+    # refs/heads/main whatever HEAD names.
+    default="$(uv run python "$(dirname "$0")/sync_branch.py" --default-branch "$remote")"
+    decision="$(uv run python "$(dirname "$0")/sync_branch.py" "$remote")"
+    if [ "$decision" != new ]; then
+        uv run fdl clone "$remote" "$main" --branch "$default" >/dev/null
+        base="$(fdl_status "$main" base)"
+        decision="$(uv run python "$(dirname "$0")/sync_branch.py" "$remote" "$base")"
+    fi
+    diverged="fdl merge refs/heads/apply into a clone of main, then fdl push it"
+    case "$decision" in
+    new)
+        uv run fdl branch "$remote" "${default#refs/heads/}" refs/heads/apply
+        ;;
+    current)
+        echo "main already holds what apply holds"
+        ;;
+    auto)
+        if ! { uv run fdl merge refs/heads/apply "$main" --author "$author" -m "Merge apply" && uv run fdl push "$main"; }; then
+            echo "apply could not be merged into main: main is left as it is ($diverged)" >&2
+            exit 1
+        fi
+        ;;
+    diverged)
+        echo "main has changes of its own since the last build: main is left as it is ($diverged)" >&2
+        exit 1
+        ;;
+    *)
+        echo "sync_branch.py answered ${decision:-nothing}: main is left as it is" >&2
+        exit 1
+        ;;
+    esac
+}
+
 # A push run whose branch a newer run of this workflow builds (the head moved on and
 # the new head has a run waiting, running or done) stops without building or pushing.
 # Scheduled and manual runs always build.
@@ -139,6 +200,29 @@ export FDL_REMOTE="$remote"
 QUERIA_USER_AGENT="${QUERIA_USER_AGENT:-queria-build/fdl-$(uv run python -c 'import importlib.metadata as m; print(m.version("fdl-cli"))')}"
 export QUERIA_USER_AGENT
 
+author="${FDL_AUTHOR:-$(git config user.name || echo build)}"
+
+# The Apply run by hand with push_version: the version a build committed and uploaded but
+# whose push did not move apply goes to apply as it is, and then into main. Nothing is
+# built, so the hours of the build are not spent again. scripts/push_version.py checks
+# that the version was committed on apply's head, so moving apply loses nothing.
+if [ -n "${FDL_PUSH_VERSION:-}" ]; then
+    case "$(uv run python "$(dirname "$0")/push_version.py" "$remote" "$FDL_PUSH_VERSION")" in
+    forward)
+        uv run fdl merge "$FDL_PUSH_VERSION" "$work"
+        push_with_retry "$work"
+        ;;
+    current)
+        echo "apply already holds $FDL_PUSH_VERSION"
+        ;;
+    *)
+        exit 1
+        ;;
+    esac
+    bring_into_main
+    exit 0
+fi
+
 # A push to main that changed only the description and .github/ (a workflow only in
 # its time limit) since apply's last build makes a version of the new description on
 # the data apply holds, without running the dataset's code: the data would come out the same (scripts/built_from.py).
@@ -153,6 +237,14 @@ if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
     [[ "$built" =~ ^[0-9a-f]{40}$ ]] || built=
 fi
 
+# FDL_CHANGED_ONLY: on a push that changed more than the description, the models to run
+# (scripts/changed_models.py): nothing printed builds every model, "none" runs no model.
+selected=
+if [ -z "$built" ] && [ "${FDL_CHANGED_ONLY:-}" = 1 ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+    selected="$(uv run python "$(dirname "$0")/changed_models.py" "$remote" "$name")" || selected=
+    [[ "$selected" =~ ^[A-Za-z0-9_\ ]*$ ]] || selected=
+fi
+
 build() {
     # Only on a GitHub Actions runner: on any other machine these are someone's tools.
     if [ "${FDL_FREE_DISK:-}" = 1 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
@@ -162,7 +254,28 @@ build() {
     fi
     # 前に手元で回した dbt の manifest を読まないように、ビルドの前に消す
     rm -f target/manifest.json
-    uv run "$@"
+    if [ -n "$selected" ] && [ "$selected" != none ]; then
+        echo "running only these dbt models: $selected"
+        FDL_SELECT="$selected" uv run "$@"
+        # tabledoc keeps no SQL of apply's when dbt compiled some models, so every model is compiled.
+        if [ -f target/manifest.json ] && ! uv run python - target/manifest.json <<'PY'
+import json
+import sys
+
+nodes = json.load(open(sys.argv[1])).get("nodes", {}).values()
+sys.exit(any(
+    node.get("resource_type") == "model"
+    and node.get("config", {}).get("materialized") != "ephemeral"
+    and not node.get("compiled_code")
+    for node in nodes
+))
+PY
+        then
+            uv run dbt compile --quiet
+        fi
+    else
+        uv run "$@"
+    fi
     # Each build starts from the last version: drop what no dbt model makes any more
     # (a model removed, renamed or made ephemeral), or it stays in every later version.
     if [ -f target/manifest.json ]; then
@@ -173,19 +286,32 @@ build() {
     trailer="$(uv run python "$(dirname "$0")/built_from.py" trailer)"
 }
 
+# Not running the build: only the description changed ($built), or no model did ("none").
+skipped=
 if [ -n "$built" ]; then
     echo "only the description or .github/ changed since the build from $built: not running the build"
+    skipped=1
+elif [ "$selected" = none ]; then
+    echo "no dbt model changed since apply was built: not running the build"
+    skipped=1
+fi
+if [ -n "$skipped" ]; then
     rm -f target/manifest.json
     # tabledoc finds the table of each <model>.tabledoc.yml in dbt's manifest. dbt parse
     # writes it without running a model (no compiled SQL: that stays as apply's _tabledoc holds it).
     # When dbt cannot parse the project here, the build runs instead.
     if [ -f dbt_project.yml ] && ! { uv run dbt deps --quiet && uv run dbt parse --quiet; }; then
         echo "dbt could not parse the project: running the build" >&2
-        built=
+        built= selected= skipped=
     fi
 fi
 if [ -n "$built" ]; then
-    trailer="Built-From: $built"
+    # The data is apply's: the version records the commits apply's head was built from.
+    trailer="$(uv run python "$(dirname "$0")/built_from.py" carry "$remote")"
+    [ -n "$trailer" ] || trailer="Built-From: $built"
+elif [ -n "$skipped" ]; then
+    # The data is what this code makes, as no model it runs changed.
+    trailer="$(uv run python "$(dirname "$0")/built_from.py" trailer)"
 else
     build "$@"
 fi
@@ -241,9 +367,9 @@ run_load || status=$?
 # _tabledoc may be unreadable here (2), or the tables dbt parse names may differ from
 # the ones apply holds (1, such as a schema macro changed in dataset-shared, which
 # built_from.py does not see). An error of the description itself fails again after the build.
-if [ "$status" != 0 ] && [ -n "$built" ]; then
+if [ "$status" != 0 ] && [ -n "$skipped" ]; then
     echo "tabledoc load failed on the data apply holds: running the build" >&2
-    built=
+    built= selected= skipped=
     build "$@"
     status=0
     run_load || status=$?
@@ -268,47 +394,14 @@ PY
 
 stop_if_superseded pushing
 
-author="${FDL_AUTHOR:-$(git config user.name || echo build)}"
 message="${FDL_MESSAGE:-$([ -n "$built" ] && echo "Update the description" || echo build)}"
 commit=(uv run fdl commit "$work" -m "$message${trailer:+$'\n\n'$trailer}" --author "$author" --assets "$assets")
 [ "${FDL_ALLOW_EMPTY:-}" = 1 ] && commit+=(--allow-empty)
 "${commit[@]}"
-uv run fdl push "$work"
-rm -rf "$assets"
-
-# Bring apply into main, or stop. main is judged at the version its clone got,
-# so a push to main in between is not merged unseen; a push after the clone
-# makes the push below fail, which stops the build.
-main=".fdl/main.sqlite"
-# The default branch, named to fdl clone and fdl branch: without it they take
-# refs/heads/main whatever HEAD names.
-default="$(uv run python "$(dirname "$0")/sync_branch.py" --default-branch "$remote")"
-decision="$(uv run python "$(dirname "$0")/sync_branch.py" "$remote")"
-if [ "$decision" != new ]; then
-    uv run fdl clone "$remote" "$main" --branch "$default" >/dev/null
-    base="$(fdl_status "$main" base)"
-    decision="$(uv run python "$(dirname "$0")/sync_branch.py" "$remote" "$base")"
+if ! push_with_retry "$work"; then
+    pending="$(fdl_status "$work" pending)" || pending=
+    echo "::error::fdl push failed $PUSH_TRIES times: apply is left as it was.${pending:+ To move apply to the version $pending without building again, run the Apply by hand with push_version $pending (it stops if the push did not upload the version).}"
+    exit 1
 fi
-diverged="fdl merge refs/heads/apply into a clone of main, then fdl push it"
-case "$decision" in
-new)
-    uv run fdl branch "$remote" "${default#refs/heads/}" refs/heads/apply
-    ;;
-current)
-    echo "main already holds what apply holds"
-    ;;
-auto)
-    if ! { uv run fdl merge refs/heads/apply "$main" --author "$author" -m "Merge apply" && uv run fdl push "$main"; }; then
-        echo "apply could not be merged into main: main is left as it is ($diverged)" >&2
-        exit 1
-    fi
-    ;;
-diverged)
-    echo "main has changes of its own since the last build: main is left as it is ($diverged)" >&2
-    exit 1
-    ;;
-*)
-    echo "sync_branch.py answered ${decision:-nothing}: main is left as it is" >&2
-    exit 1
-    ;;
-esac
+rm -rf "$assets"
+bring_into_main

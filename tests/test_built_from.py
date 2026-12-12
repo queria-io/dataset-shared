@@ -93,6 +93,19 @@ class TrailerTest(unittest.TestCase):
         self.assertIsNone(built_from.built_from("build"))
         self.assertIsNone(built_from.built_from("Built-From: abc"))
 
+    def test_shared_from(self):
+        shared = "a" * 40
+        message = f"build\n\nBuilt-From: {SHA}\nShared-From: {shared}"
+        self.assertEqual(built_from.shared_from(message), shared)
+        self.assertIsNone(built_from.shared_from(f"build\n\nBuilt-From: {SHA}"))
+
+    def test_trailers_carry_both(self):
+        shared = "a" * 40
+        message = f"Update the description\n\nBuilt-From: {SHA}\nShared-From: {shared}"
+        self.assertEqual(built_from.trailers(message), [f"Built-From: {SHA}", f"Shared-From: {shared}"])
+        self.assertEqual(built_from.trailers(f"build\n\nBuilt-From: {SHA}"), [f"Built-From: {SHA}"])
+        self.assertEqual(built_from.trailers("build"), [])
+
 
 class ChangedSinceTest(unittest.TestCase):
     """A real repository: the commit recorded, then a change to the description or the code."""
