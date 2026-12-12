@@ -250,7 +250,7 @@ dbt.invoke(["run", *(["--select", *select] if select else [])])
 
 - スケジュールと手動の実行
 - apply の先頭が `Built-From` と `Shared-From`（そのとき使った dataset-shared のコミット）を記録していない
-- dbt のプロジェクト（`dbt_project.yml` とモデル・マクロ・シード・テストのフォルダ）と説明のファイル以外が変わった（main.py・profiles.yml・uv.lock・上流の版を決めるスクリプトなど）
+- dbt のプロジェクト（`dbt_project.yml` とモデル・マクロ・シード・テストのフォルダ）と説明のファイル以外が変わった（main.py・profiles.yml・uv.lock・上流の版を決めるスクリプトなど）。呼び出し側のワークフローが `on.push.paths-ignore` に書いたパス（Worker のコードなど）は、データを作らないものとして数えない
 - dataset-shared の `macros/` が `Shared-From` から変わった
 - 変わったモデルを選べなかった（dbt が失敗したなど）
 

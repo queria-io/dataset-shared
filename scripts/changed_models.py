@@ -18,8 +18,10 @@ what the code apply was built from makes:
 - the repository is a dbt project, and apply's head records the commit it was built from
   (Built-From) and the commit of dataset-shared it was built with (Shared-From)
 - since then the repository changed only the dbt project (dbt_project.yml and the model,
-  macro, seed, snapshot, test and analysis folders) and what built_from.py leaves out
-  (the description, .github/ but a workflow's jobs). A change anywhere else (main.py,
+  macro, seed, snapshot, test and analysis folders), what built_from.py leaves out
+  (the description, .github/ but a workflow's jobs) and the paths the calling workflow's
+  push trigger ignores (paths-ignore: the repository says they do not make the data).
+  A change anywhere else (main.py,
   profiles.yml, uv.lock, a script that pins the upstream datasets) builds every model
 - dataset-shared's macros/ is the same as at Shared-From
 
@@ -35,6 +37,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -71,10 +74,50 @@ def project_folders(project: dict) -> list[str]:
     return folders
 
 
-def only_project(changed: list[str], folders: list[str], before: str, after: str) -> str | None:
+def ignores(pattern: str, path: str) -> bool:
+    """Whether a paths-ignore pattern of a GitHub workflow takes ``path``.
+
+    `**` takes any part of a path and `*` any part of one name, as GitHub reads them.
+    Negated patterns (`!...`) take nothing: the path is then counted as code.
+    """
+    if pattern.startswith("!"):
+        return False
+    parts = re.split(r"(\*\*/?|\*|\?)", pattern)
+    regex = "".join(
+        ".*" if part.startswith("**") else "[^/]*" if part == "*" else "[^/]" if part == "?" else re.escape(part)
+        for part in parts
+    )
+    return re.fullmatch(regex, path) is not None
+
+
+def workflow_ignores() -> list[str]:
+    """The push trigger's paths-ignore of the workflow that started this run (GITHUB_WORKFLOW_REF)."""
+    import yaml
+
+    ref = os.environ.get("GITHUB_WORKFLOW_REF", "") if os.environ.get("GITHUB_ACTIONS") else ""
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if not ref.startswith(repository + "/") or "@" not in ref:
+        return []
+    path = ref[len(repository) + 1:].rsplit("@", 1)[0]
+    try:
+        workflow = yaml.safe_load(Path(path).read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return []
+    # PyYAML reads the key `on` as True.
+    trigger = workflow.get("on", workflow.get(True)) if isinstance(workflow, dict) else None
+    push = trigger.get("push") if isinstance(trigger, dict) else None
+    patterns = push.get("paths-ignore") if isinstance(push, dict) else None
+    return [p for p in patterns if isinstance(p, str)] if isinstance(patterns, list) else []
+
+
+def only_project(
+    changed: list[str], folders: list[str], before: str, after: str, ignored: list[str] = ()
+) -> str | None:
     """None when every path in ``changed`` is the dbt project's code or keeps the data, else the first that is not."""
     for path in changed:
         if path == "dbt_project.yml" or any(path.startswith(folder) for folder in folders):
+            continue
+        if any(ignores(pattern, path) for pattern in ignored):
             continue
         if built_from.keeps_data(path, before, after):
             continue
@@ -221,7 +264,7 @@ def select(store, catalog: str) -> tuple[str | None, str]:
     if checkout is None or changed is None:
         return None, f"git cannot tell what changed since {sha}"
     project = yaml.safe_load(Path("dbt_project.yml").read_text()) or {}
-    other = only_project(changed, project_folders(project), sha, checkout)
+    other = only_project(changed, project_folders(project), sha, checkout, workflow_ignores())
     if other is not None:
         return None, f"{other} changed since {sha[:7]}, and it is not the dbt project's models"
     if not shared_macros_same(shared_sha, Path("shared")):

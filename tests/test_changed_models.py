@@ -64,6 +64,55 @@ class OnlyProjectTest(unittest.TestCase):
     def test_workflow_inputs_changed(self):
         self.assertEqual(self._other([".github/workflows/sync.yml"]), ".github/workflows/sync.yml")
 
+    def test_paths_the_workflow_ignores(self):
+        ignored = ["worker/**", "coverage/**", ".github/workflows/coverage.yml"]
+        with mock.patch("built_from._jobs", side_effect=lambda sha, path: {"sync": sha == SHA}):
+            other = changed_models.only_project(
+                ["models/a.sql", "worker/src/index.ts", ".github/workflows/coverage.yml"], self.FOLDERS, SHA, "f" * 40, ignored
+            )
+            self.assertIsNone(other)
+            self.assertEqual(
+                changed_models.only_project(["workers/x.py"], self.FOLDERS, SHA, "f" * 40, ignored), "workers/x.py"
+            )
+
+
+class IgnoresTest(unittest.TestCase):
+    def test_patterns(self):
+        self.assertTrue(changed_models.ignores("worker/**", "worker/src/a/index.ts"))
+        self.assertTrue(changed_models.ignores("**.md", "docs/a/b.md"))
+        self.assertTrue(changed_models.ignores("docs/*.md", "docs/b.md"))
+        self.assertFalse(changed_models.ignores("docs/*.md", "docs/a/b.md"))
+        self.assertFalse(changed_models.ignores("worker/**", "workers/a.ts"))
+        self.assertFalse(changed_models.ignores("!worker/keep.ts", "worker/keep.ts"))
+
+
+class WorkflowIgnoresTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.cwd = os.getcwd()
+        os.chdir(self.dir.name)
+        Path(".github/workflows").mkdir(parents=True)
+        Path(".github/workflows/sync.yml").write_text(
+            "on:\n  push:\n    branches: [main]\n    paths-ignore:\n      - \"worker/**\"\n  workflow_dispatch:\n"
+        )
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.dir.cleanup()
+
+    def test_reads_the_calling_workflow(self):
+        env = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": "queria-io/geocoder",
+            "GITHUB_WORKFLOW_REF": "queria-io/geocoder/.github/workflows/sync.yml@refs/heads/main",
+        }
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(changed_models.workflow_ignores(), ["worker/**"])
+
+    def test_outside_actions(self):
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+            self.assertEqual(changed_models.workflow_ignores(), [])
+
 
 class WithMissingTest(unittest.TestCase):
     NODES = {
@@ -119,6 +168,7 @@ class SelectTest(unittest.TestCase):
                 mock.patch("built_from.changed_since", return_value=list(changed)), \
                 mock.patch("built_from.checkout_commit", return_value="f" * 40), \
                 mock.patch.object(changed_models, "shared_macros_same", return_value=shared_same), \
+                mock.patch.object(changed_models, "workflow_ignores", return_value=[]), \
                 mock.patch.object(changed_models, "previous_state", side_effect=AssertionError("ran dbt")):
             return changed_models.select(object(), "d")[0]
 
