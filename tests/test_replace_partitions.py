@@ -1,4 +1,4 @@
-"""packages/replace_partitions のテスト。手元の DuckLake に dbt で 2 回書き、変わった分割だけが書き直されるかを見る。
+"""macros/replace_partitions.sql のテスト。手元の DuckLake に dbt で 2 回書き、変わった分割だけが書き直されるかを見る。
 
 実行: uv run --no-project --with duckdb --with dbt-duckdb python -m unittest tests.test_replace_partitions
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import duckdb
 
-PACKAGE = Path(__file__).resolve().parents[1] / "packages" / "replace_partitions"
+SHARED = Path(__file__).resolve().parents[1]
 
 MODEL = """\
 {{ config(materialized='incremental', incremental_strategy='replace_partitions', partitioned_by='p') }}
@@ -34,12 +34,13 @@ class ReplacePartitionsTest(unittest.TestCase):
             config-version: 2
             profile: replace_partitions_test
             model-paths: ["models"]
-            macro-paths: ["macros"]
+            macro-paths: ["shared/macros"]
             models:
               replace_partitions_test:
                 +database: lake
             """))
-        (self.dir / "packages.yml").write_text(f"packages:\n  - local: {PACKAGE}\n")
+        # データセットと同じく、shared/ に取り出したこのリポジトリのマクロを読む
+        (self.dir / "shared").symlink_to(SHARED)
         (self.dir / "profiles.yml").write_text(textwrap.dedent(f"""\
             replace_partitions_test:
               target: default
@@ -59,15 +60,8 @@ class ReplacePartitionsTest(unittest.TestCase):
                         DATA_PATH: "{self.data}/"
                         DATA_INLINING_ROW_LIMIT: 0
             """))
-        (self.dir / "macros").mkdir()
-        (self.dir / "macros" / "replace_partitions.sql").write_text(textwrap.dedent("""\
-            {% macro get_incremental_replace_partitions_sql(arg_dict) %}
-              {{ return(replace_partitions.get_incremental_replace_partitions_sql(arg_dict)) }}
-            {% endmacro %}
-            """))
         (self.dir / "models").mkdir()
         (self.dir / "models" / "parts.sql").write_text(MODEL)
-        self.dbt("deps")
 
     def dbt(self, *args, ok=True):
         # 別のプロセスで回す。同じプロセスの dbt はカタログを開いたままにし、テストから ATTACH できない

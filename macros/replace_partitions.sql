@@ -3,17 +3,12 @@
   (partitioned_by の値) ごとに行数と行のハッシュの合計を比べ、違う分割だけを消して入れ直す。
   変わらない分割のデータファイルは前の版のものをそのまま使う。
 
-  使う側のプロジェクトには、dbt が strategy を探す名前のマクロを置く
-  (dbt はパッケージのマクロを strategy として直接は探さない):
-
-    {% macro get_incremental_replace_partitions_sql(arg_dict) %}
-      {{ return(replace_partitions.get_incremental_replace_partitions_sql(arg_dict)) }}
-    {% endmacro %}
+  モデルに materialized='incremental'・incremental_strategy='replace_partitions'・partitioned_by を付ける。
 #}
 {% macro get_incremental_replace_partitions_sql(arg_dict) %}
   {%- set target = arg_dict['target_relation'] -%}
   {%- set source = arg_dict['temp_relation'] -%}
-  {%- set parts = replace_partitions.partition_expressions() -%}
+  {%- set parts = replace_partitions_expressions() -%}
   {%- set columns = arg_dict['dest_columns'] | map(attribute='name') | list -%}
   {%- set source_columns = adapter.get_columns_in_relation(source) | map(attribute='name') | list -%}
   {%- if columns | map('lower') | list != source_columns | map('lower') | list -%}
@@ -60,7 +55,7 @@
 
 
 {#- partitioned_by (無ければ partition_by) の式の並び。dbt-duckdb と同じく文字列か並びを受ける -#}
-{% macro partition_expressions() %}
+{% macro replace_partitions_expressions() %}
   {%- set raw = config.get('partitioned_by') or config.get('partition_by') -%}
   {%- if raw is string -%}
     {%- set raw = raw.split(',') -%}
