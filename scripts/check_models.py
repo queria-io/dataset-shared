@@ -8,8 +8,9 @@ runs it before the build, so a model that breaks a rule makes no version.
   by hand under reference/
 - stg refs raw only, intermediate refs stg or intermediate only, mart refs stg, intermediate
   or mart only, raw refs no other layer. Refs in Python models (dbt.ref("x")) are checked too
-- an incremental model has a unique_key or an is_incremental() block, so building
-  the same input again adds no row twice; incremental is set in the model's own
+- an incremental model has a unique_key, an is_incremental() block or the
+  replace_partitions strategy (macros/replace_partitions.sql), so building the same
+  input again adds no row twice; incremental is set in the model's own
   config(), not in dbt_project.yml or a .yml file, so this check can see it
 - dbt's yml holds no description: no `description` and no `meta` (README.md「メタデータ」).
   The description of a table goes in its own tabledoc table file, so each table's
@@ -42,6 +43,9 @@ READS = re.compile(
 # render time (ref('raw_' ~ y)) cannot be read here.
 REF = re.compile(r"\bref\(\s*['\"]([^'\"]+)['\"]\s*\)")
 INCREMENTAL = re.compile(r"materialized\s*=\s*['\"]incremental['\"]")
+# What keeps an incremental model from adding a row twice: a key, a filter on what is
+# there already, or replacing whole partitions (macros/replace_partitions.sql).
+KEPT_IDEMPOTENT = re.compile(r"unique_key|is_incremental\(\)|incremental_strategy\s*=\s*['\"]replace_partitions['\"]")
 # Set in dbt_project.yml or a properties file, where the SQL check cannot see the key.
 INCREMENTAL_YML = re.compile(r"^\s*\+?materialized\s*:\s*['\"]?incremental\b", re.M)
 # String literals are kept, so a glob such as 'data/*/x' or '--' in a string is not
@@ -83,7 +87,7 @@ def problems(models: Path) -> list[str]:
             other = layers.get(name)
             if other and other not in MAY_REF[own]:
                 found.append(f"{rel}: {own} refs {other} model {name}")
-        if INCREMENTAL.search(sql) and "unique_key" not in sql and "is_incremental()" not in sql:
+        if INCREMENTAL.search(sql) and not KEPT_IDEMPOTENT.search(sql):
             found.append(f"{rel}: incremental with no unique_key or is_incremental() filter")
     for f in [models.parent / "dbt_project.yml", *sorted(models.rglob("*.yml"))]:
         if f.is_file() and INCREMENTAL_YML.search(f.read_text()):

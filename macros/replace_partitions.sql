@@ -3,6 +3,8 @@
   (partitioned_by の値) ごとに行数と行のハッシュの合計を比べ、違う分割だけを消して入れ直す。
   変わらない分割のデータファイルは前の版のものをそのまま使う。
 
+  列の名前・並び・型が前の版と違うときは、すべての分割を書き直す (dbt の --full-refresh と同じ)。
+
   モデルに materialized='incremental'・incremental_strategy='replace_partitions'・partitioned_by を付ける。
 #}
 {% macro get_incremental_replace_partitions_sql(arg_dict) %}
@@ -10,12 +12,13 @@
   {%- set source = arg_dict['temp_relation'] -%}
   {%- set parts = replace_partitions_expressions() -%}
   {%- set columns = arg_dict['dest_columns'] | map(attribute='name') | list -%}
-  {%- set source_columns = adapter.get_columns_in_relation(source) | map(attribute='name') | list -%}
-  {%- if columns | map('lower') | list != source_columns | map('lower') | list -%}
-    {% do exceptions.raise_compiler_error(
-      "replace_partitions: the columns of " ~ target ~ " (" ~ columns | join(', ') ~ ") differ from what the model makes ("
-      ~ source_columns | join(', ') ~ "). Rebuild it with --full-refresh."
-    ) %}
+  {#- 列の名前・並び・型が前の版と違うときは、分割ごとに比べられないので、テーブルを作り直す -#}
+  {%- if replace_partitions_shape(arg_dict['dest_columns']) != replace_partitions_shape(adapter.get_columns_in_relation(source)) -%}
+    {%- set rebuild -%}
+      drop table {{ target }};
+      {{ create_table_as(False, target, 'select * from ' ~ source, partitioned_by=parts | join(', ')) }}
+    {%- endset -%}
+    {{ return(rebuild) }}
   {%- endif -%}
   {%- set quoted = columns | map('replace', '"', '""') | list -%}
   {%- set cols_csv = '"' ~ quoted | join('", "') ~ '"' -%}
@@ -67,4 +70,14 @@
     ) %}
   {%- endif -%}
   {{ return(parts) }}
+{% endmacro %}
+
+
+{#- 列の名前 (小文字) と型の並び。前の版とモデルの作るテーブルを比べる -#}
+{% macro replace_partitions_shape(columns) %}
+  {%- set shape = [] -%}
+  {%- for column in columns -%}
+    {%- do shape.append((column.name | lower, column.data_type | lower)) -%}
+  {%- endfor -%}
+  {{ return(shape) }}
 {% endmacro %}
