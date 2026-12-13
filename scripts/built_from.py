@@ -150,8 +150,44 @@ def checkout_commit() -> str | None:
     return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
+#: The folder the Apply's working_directory names (sync.yml). Unset, the paths stay as they are from
+#: the repository's root, also for a build the Apply's directory runs in a folder: the repository's
+#: root holds that dataset's dependencies (pyproject.toml, uv.lock) and may hold its code.
+WORKING_DIRECTORY = "FDL_WORKING_DIRECTORY"
+
+
+def dataset_prefix() -> str:
+    """The dataset's folder from the repository's root, ending in / ("" when the Apply passes no working_directory)."""
+    folder = os.environ.get(WORKING_DIRECTORY, "").strip().strip("/")
+    return f"{PurePosixPath(folder).as_posix()}/" if folder else ""
+
+
+def as_dataset_sees(paths: list[str], prefix: str) -> list[str]:
+    """``paths`` (from the repository's root) as a dataset in the folder ``prefix`` sees them.
+
+    A path in the folder is taken from the folder. The repository's .github/ stays as it is:
+    its workflows run the build. Anything else in the repository (another dataset, an API's
+    code) does not make this dataset's data and is left out, and so is a .github/ inside the
+    folder, which GitHub does not run.
+    """
+    if not prefix:
+        return list(paths)
+    seen = []
+    for path in paths:
+        if path.startswith(prefix):
+            inside = path[len(prefix):]
+            if not inside.startswith(CI_DIR):
+                seen.append(inside)
+        elif path.startswith(CI_DIR):
+            seen.append(path)
+    return seen
+
+
 def changed_since(sha: str) -> list[str] | None:
-    """The paths that differ between ``sha`` and the checkout, or None when git cannot tell."""
+    """The paths that differ between ``sha`` and the checkout, or None when git cannot tell.
+
+    Paths are from the dataset's folder (``as_dataset_sees``); the repository's .github/ from its root.
+    """
     if _git("cat-file", "-e", f"{sha}^{{commit}}").returncode:
         # A shallow checkout (actions/checkout fetches one commit) lacks it.
         if _git("fetch", "--quiet", "--depth=1", "origin", sha).returncode:
@@ -165,7 +201,7 @@ def changed_since(sha: str) -> list[str] | None:
     diff = _git("diff", "--name-only", "--no-renames", "-z", sha, head)
     if diff.returncode:
         return None
-    return [path for path in diff.stdout.split("\0") if path]
+    return as_dataset_sees([path for path in diff.stdout.split("\0") if path], dataset_prefix())
 
 
 def description_only(store) -> str | None:

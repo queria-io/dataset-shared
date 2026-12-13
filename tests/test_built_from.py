@@ -166,6 +166,92 @@ class ChangedSinceTest(unittest.TestCase):
             self.assertIsNone(built_from.changed_since(self.first))
 
 
+class DatasetInFolderTest(unittest.TestCase):
+    """A dataset in a folder of a repository that holds other code too."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.cwd = os.getcwd()
+        os.chdir(self.dir.name)
+        for args in (
+            ["init", "-q"],
+            ["config", "user.email", "t@example.org"],
+            ["config", "user.name", "t"],
+            ["config", "commit.gpgsign", "false"],
+        ):
+            subprocess.run(["git", *args], check=True)
+        Path("apis/geocoder/models").mkdir(parents=True)
+        Path("apis/geocoder/models/a.sql").write_text("select 1\n")
+        Path("apis/geocoder/main.py").write_text("print(1)\n")
+        Path("apis/places").mkdir(parents=True)
+        Path("apis/places/main.py").write_text("print(1)\n")
+        Path(".github/workflows").mkdir(parents=True)
+        Path(".github/workflows/geocoder-sync.yml").write_text("jobs: {}\n")
+        self.first = self._commit()
+        os.chdir("apis/geocoder")
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.dir.cleanup()
+
+    def _commit(self):
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "commit", "-qm", "c"], check=True)
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    def _changed(self, head, folder="apis/geocoder"):
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_SHA": head, built_from.WORKING_DIRECTORY: folder}
+        with mock.patch.dict(os.environ, env):
+            return built_from.changed_since(self.first)
+
+    def test_prefix(self):
+        with mock.patch.dict(os.environ, {built_from.WORKING_DIRECTORY: "apis/geocoder/"}):
+            self.assertEqual(built_from.dataset_prefix(), "apis/geocoder/")
+        with mock.patch.dict(os.environ, {built_from.WORKING_DIRECTORY: ""}):
+            self.assertEqual(built_from.dataset_prefix(), "")
+
+    def test_without_working_directory(self):
+        """A build the Apply's directory runs in a folder sees the whole repository, as before."""
+        Path("../places/main.py").write_text("print(2)\n")
+        Path("README.md").write_text("x\n")
+        head = self._commit()
+        self.assertEqual(sorted(self._changed(head, "")), ["apis/geocoder/README.md", "apis/places/main.py"])
+
+    def test_paths_from_the_folder(self):
+        Path("models/a.sql").write_text("select 2\n")
+        Path("README.md").write_text("x\n")
+        head = self._commit()
+        self.assertEqual(sorted(self._changed(head)), ["README.md", "models/a.sql"])
+
+    def test_other_folders_left_out(self):
+        Path("../places/main.py").write_text("print(2)\n")
+        head = self._commit()
+        self.assertEqual(self._changed(head), [])
+
+    def test_root_workflows_kept(self):
+        Path("../../.github/workflows/geocoder-sync.yml").write_text("jobs: {a: 1}\n")
+        head = self._commit()
+        self.assertEqual(self._changed(head), [".github/workflows/geocoder-sync.yml"])
+
+    def test_github_folder_inside_left_out(self):
+        Path(".github/workflows").mkdir(parents=True)
+        Path(".github/workflows/sync.yml").write_text("jobs: {}\n")
+        head = self._commit()
+        self.assertEqual(self._changed(head), [])
+
+
+class AsDatasetSeesTest(unittest.TestCase):
+    def test_whole_repository(self):
+        paths = ["main.py", ".github/workflows/sync.yml", "worker/x.ts"]
+        self.assertEqual(built_from.as_dataset_sees(paths, ""), paths)
+
+    def test_folder(self):
+        paths = ["apis/geocoder/main.py", "apis/geocoder/.github/x.yml", "apis/places/main.py", ".github/workflows/s.yml"]
+        self.assertEqual(
+            built_from.as_dataset_sees(paths, "apis/geocoder/"), ["main.py", ".github/workflows/s.yml"]
+        )
+
+
 class DescriptionOnlyTest(unittest.TestCase):
     """Whether to skip, given the paths changed since the commit apply records."""
 

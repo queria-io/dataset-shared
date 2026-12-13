@@ -91,7 +91,10 @@ def ignores(pattern: str, path: str) -> bool:
 
 
 def workflow_ignores() -> list[str]:
-    """The push trigger's paths-ignore of the workflow that started this run (GITHUB_WORKFLOW_REF)."""
+    """The paths the push trigger of the workflow that started this run (GITHUB_WORKFLOW_REF) leaves out.
+
+    Those are its paths-ignore, or the negated patterns of its paths (`!worker/**`).
+    """
     import yaml
 
     ref = os.environ.get("GITHUB_WORKFLOW_REF", "") if os.environ.get("GITHUB_ACTIONS") else ""
@@ -99,25 +102,40 @@ def workflow_ignores() -> list[str]:
     if not ref.startswith(repository + "/") or "@" not in ref:
         return []
     path = ref[len(repository) + 1:].rsplit("@", 1)[0]
+    # The path is from the repository's root; the build runs in the dataset's folder.
+    top = _git("rev-parse", "--show-toplevel")
+    root = Path(top.stdout.strip()) if top.returncode == 0 else Path(".")
     try:
-        workflow = yaml.safe_load(Path(path).read_text()) or {}
+        workflow = yaml.safe_load((root / path).read_text()) or {}
     except (OSError, yaml.YAMLError):
         return []
     # PyYAML reads the key `on` as True.
     trigger = workflow.get("on", workflow.get(True)) if isinstance(workflow, dict) else None
     push = trigger.get("push") if isinstance(trigger, dict) else None
-    patterns = push.get("paths-ignore") if isinstance(push, dict) else None
-    return [p for p in patterns if isinstance(p, str)] if isinstance(patterns, list) else []
+    if not isinstance(push, dict):
+        return []
+    ignored = push.get("paths-ignore")
+    if isinstance(ignored, list):
+        return [p for p in ignored if isinstance(p, str)]
+    paths = push.get("paths")
+    if isinstance(paths, list):
+        return [p[1:] for p in paths if isinstance(p, str) and p.startswith("!")]
+    return []
 
 
 def only_project(
-    changed: list[str], folders: list[str], before: str, after: str, ignored: list[str] = ()
+    changed: list[str], folders: list[str], before: str, after: str, ignored: list[str] = (), prefix: str = ""
 ) -> str | None:
-    """None when every path in ``changed`` is the dbt project's code or keeps the data, else the first that is not."""
+    """None when every path in ``changed`` is the dbt project's code or keeps the data, else the first that is not.
+
+    ``changed`` is as the dataset in the folder ``prefix`` sees it (built_from.changed_since).
+    paths-ignore patterns are from the repository's root.
+    """
     for path in changed:
         if path == "dbt_project.yml" or any(path.startswith(folder) for folder in folders):
             continue
-        if any(ignores(pattern, path) for pattern in ignored):
+        from_root = path if path.startswith(built_from.CI_DIR) else prefix + path
+        if any(ignores(pattern, from_root) for pattern in ignored):
             continue
         if built_from.keeps_data(path, before, after):
             continue
@@ -188,11 +206,15 @@ def _dbt(*args: str, cwd: str) -> str:
     return done.stdout
 
 
-def previous_state(sha: str, into: Path, profiles_dir: str) -> Path:
-    """The manifest of the project at ``sha``: its target folder, for `--state`."""
-    tree = into / "previous"
-    if _git("worktree", "add", "--quiet", "--detach", str(tree), sha).returncode:
+def previous_state(sha: str, into: Path, profiles_dir: str, prefix: str = "") -> Path:
+    """The manifest of the project at ``sha``: its target folder, for `--state`.
+
+    ``prefix`` is the dataset's folder from the repository's root (built_from.dataset_prefix).
+    """
+    worktree = into / "previous"
+    if _git("worktree", "add", "--quiet", "--detach", str(worktree), sha).returncode:
         raise RuntimeError(f"git could not check out {sha}")
+    tree = worktree / prefix if prefix else worktree
     if Path("shared").exists():
         link = tree / "shared"
         # A commit from when dataset-shared was a submodule checks it out as an empty folder.
@@ -206,7 +228,7 @@ def previous_state(sha: str, into: Path, profiles_dir: str) -> Path:
             _dbt("deps", "--quiet", cwd=str(tree))
         _dbt("parse", "--quiet", "--profiles-dir", profiles_dir, "--target-path", str(target), cwd=str(tree))
     finally:
-        _git("worktree", "remove", "--force", str(tree))
+        _git("worktree", "remove", "--force", str(worktree))
     return target
 
 
@@ -261,17 +283,18 @@ def select(store, catalog: str) -> tuple[str | None, str]:
         return None, "apply's head does not record the commits it was built from"
     checkout = built_from.checkout_commit()
     changed = built_from.changed_since(sha)
+    prefix = built_from.dataset_prefix()
     if checkout is None or changed is None:
         return None, f"git cannot tell what changed since {sha}"
     project = yaml.safe_load(Path("dbt_project.yml").read_text()) or {}
-    other = only_project(changed, project_folders(project), sha, checkout, workflow_ignores())
+    other = only_project(changed, project_folders(project), sha, checkout, workflow_ignores(), prefix)
     if other is not None:
         return None, f"{other} changed since {sha[:7]}, and it is not the dbt project's models"
     if not shared_macros_same(shared_sha, Path("shared")):
         return None, f"dataset-shared's macros changed since {shared_sha[:7]}"
     profiles_dir = os.environ.get("DBT_PROFILES_DIR") or "."
     with tempfile.TemporaryDirectory() as work:
-        state = previous_state(sha, Path(work), profiles_dir)
+        state = previous_state(sha, Path(work), profiles_dir, prefix)
         ids, nodes = modified(state, Path(work), profiles_dir)
     root = project.get("name")
     ids = {uid for uid in ids if nodes.get(uid, {}).get("package_name") == root}
