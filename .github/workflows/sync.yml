@@ -56,6 +56,17 @@ on:
         required: false
         type: string
         default: ""
+      working_directory:
+        # データセットをリポジトリのサブディレクトリに置くリポ (API のコードと同じリポジトリに
+        # データセットを置くものなど) が、そのディレクトリを渡す。依存の install と scripts/build.sh を
+        # そのディレクトリで実行し、dataset-shared をその下の shared/ に置く。データセットの
+        # 置き方 (pyproject.toml・uv.lock・scripts/build.sh・dbt_project.yml) は直下に置くリポと同じ。
+        # changed_only は、そのディレクトリの中と、リポジトリ直下の .github/ の変更だけを見る。
+        # 省略時はリポジトリ直下。directory とは一緒に渡さない
+        description: データセットを置いたサブディレクトリ (リポジトリ直下からのパス)
+        required: false
+        type: string
+        default: ""
       free_disk:
         # fdl は data.queria.io に上げる前にデータファイルを手元に書くので、ビルドが
         # 書く量だけディスクが要る。書く量がランナーの空きに近い
@@ -160,7 +171,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: queria-io/dataset-shared
-          path: shared
+          path: ${{ inputs.working_directory != '' && format('{0}/shared', inputs.working_directory) || 'shared' }}
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@v7
@@ -176,6 +187,7 @@ jobs:
       # queria はベータ開発中なので、常に最新版を使用する (依存に無ければ uv が無視する)。
       # fdl-cli と tabledoc のバージョンは scripts/build-fdl.sh が固定する
       - name: Install dependencies
+        working-directory: ${{ inputs.working_directory || '.' }}
         run: |
           uv lock --upgrade-package queria
           uv sync
@@ -183,6 +195,7 @@ jobs:
       # 取得元の API キーはこの手順にだけ渡す。job の env に置くと、checkout・setup-uv・
       # 依存のインストールの手順からも読める
       - name: Build and push
+        working-directory: ${{ inputs.working_directory || '.' }}
         env:
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}
           REINFOLIB_API_KEY: ${{ secrets.REINFOLIB_API_KEY }}
@@ -200,6 +213,9 @@ jobs:
           FDL_CHANGED_ONLY: ${{ inputs.changed_only && '1' || '' }}
           FDL_PUSH_VERSION: ${{ inputs.push_version }}
           DIRECTORIES: ${{ inputs.directory }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          # built_from.py と changed_models.py が、変わったパスをこのディレクトリから見る
+          FDL_WORKING_DIRECTORY: ${{ inputs.working_directory }}
         run: |
           # DATASET_ENV の各行 KEY=VALUE を環境変数にする。値はログで伏せる
           while IFS='=' read -r key value; do
@@ -208,6 +224,10 @@ jobs:
             export "$key=$value"
           done <<< "$DATASET_ENV"
           unset DATASET_ENV
+          if [ -n "$DIRECTORIES" ] && [ -n "$WORKING_DIRECTORY" ]; then
+            echo "::error::directory and working_directory cannot be passed together"
+            exit 1
+          fi
           [ -n "$DIRECTORIES" ] || exec scripts/build.sh
           failed=""
           superseded_marker="$(mktemp)"

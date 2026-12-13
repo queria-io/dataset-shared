@@ -210,6 +210,31 @@ jobs:
 データセットが多く、1 つずつ job にすると matrix の上限（256）を超えるときは、`directory` に空白か改行で区切って
 複数のディレクトリを渡す。1 つの job の中で順に実行し、失敗したディレクトリがあっても残りを実行してから job を失敗にする。
 
+API のコードなど、データセット以外のものと同じリポジトリにデータセットを 1 つずつ置くリポは、データセットのディレクトリを
+`working_directory` で渡す。ディレクトリの中は、データセットをリポジトリ直下に置くリポと同じ置き方にする
+（`pyproject.toml`・`uv.lock`・`scripts/build.sh`・`dbt_project.yml`）。依存の install と `scripts/build.sh` をそのディレクトリで
+実行し、dataset-shared をその下の `shared/` に置く。ワークフローはリポジトリ直下の `.github/workflows/` に置き、
+push の `paths` でそのディレクトリに絞る。
+
+```yaml
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apis/geocoder/**"
+      - "!apis/geocoder/worker/**"
+jobs:
+  sync:
+    uses: queria-io/dataset-shared/.github/workflows/sync.yml@main
+    with:
+      working_directory: apis/geocoder
+```
+
+`changed_only` は、push の `paths` の否定（`!apis/geocoder/worker/**`）を `paths-ignore` と同じく、データを変えないパスとして扱う。
+`changed_only` と、説明だけの変更でビルドを省く判定（`scripts/built_from.py`）は、そのディレクトリの中の変更と、
+リポジトリ直下の `.github/` の変更だけを見る。他のディレクトリの変更と、ディレクトリの中の `.github/`（GitHub は動かさない）は
+データを変えないものとして扱う。`directory` とは一緒に渡さない。
+
 月次は全件、日次は差分のように、同じデータセットをモードを変えて作るリポは、日次のワークフローからも
 共通の Apply を呼び、`mode` を渡す。値は `SYNC_MODE` としてビルドに渡り、意味は各リポの `main.py` が決める。
 

@@ -76,6 +76,23 @@ class OnlyProjectTest(unittest.TestCase):
             )
 
 
+class OnlyProjectInFolderTest(unittest.TestCase):
+    """paths-ignore patterns are from the repository's root; the changed paths from the dataset's folder."""
+
+    def test_patterns_from_the_root(self):
+        ignored = ["apis/geocoder/worker/**"]
+        with mock.patch("built_from._jobs", side_effect=lambda sha, path: {"sync": sha == SHA}):
+            self.assertIsNone(
+                changed_models.only_project(
+                    ["models/a.sql", "worker/src/index.ts"], ["models/"], SHA, "f" * 40, ignored, "apis/geocoder/"
+                )
+            )
+            self.assertEqual(
+                changed_models.only_project(["main.py"], ["models/"], SHA, "f" * 40, ignored, "apis/geocoder/"),
+                "main.py",
+            )
+
+
 class IgnoresTest(unittest.TestCase):
     def test_patterns(self):
         self.assertTrue(changed_models.ignores("worker/**", "worker/src/a/index.ts"))
@@ -112,6 +129,30 @@ class WorkflowIgnoresTest(unittest.TestCase):
     def test_outside_actions(self):
         with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
             self.assertEqual(changed_models.workflow_ignores(), [])
+
+    def test_negated_paths(self):
+        Path(".github/workflows/sync.yml").write_text(
+            "on:\n  push:\n    paths:\n      - \"apis/geocoder/**\"\n      - \"!apis/geocoder/worker/**\"\n"
+        )
+        env = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": "queria-io/apis",
+            "GITHUB_WORKFLOW_REF": "queria-io/apis/.github/workflows/sync.yml@refs/heads/main",
+        }
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(changed_models.workflow_ignores(), ["apis/geocoder/worker/**"])
+
+    def test_from_the_dataset_folder(self):
+        subprocess.run(["git", "init", "-q"], check=True)
+        Path("apis/geocoder").mkdir(parents=True)
+        os.chdir("apis/geocoder")
+        env = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": "queria-io/apis",
+            "GITHUB_WORKFLOW_REF": "queria-io/apis/.github/workflows/sync.yml@refs/heads/main",
+        }
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(changed_models.workflow_ignores(), ["worker/**"])
 
 
 class WithMissingTest(unittest.TestCase):
@@ -238,6 +279,45 @@ class ModifiedTest(unittest.TestCase):
 
     def test_nothing_changed(self):
         self.assertEqual(self._modified()[0], set())
+
+
+@unittest.skipUnless(shutil.which("dbt"), "dbt is not installed")
+class ModifiedInFolderTest(unittest.TestCase):
+    """The same, with the dbt project in a folder of the repository."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.cwd = os.getcwd()
+        os.chdir(self.dir.name)
+        for args in (
+            ["init", "-q"],
+            ["config", "user.email", "t@example.org"],
+            ["config", "user.name", "t"],
+            ["config", "commit.gpgsign", "false"],
+        ):
+            subprocess.run(["git", *args], check=True)
+        Path("apis/geocoder/models").mkdir(parents=True)
+        os.chdir("apis/geocoder")
+        Path("dbt_project.yml").write_text("name: t\nversion: '1.0.0'\nprofile: t\nconfig-version: 2\n")
+        Path("profiles.yml").write_text(
+            "t:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n      path: ':memory:'\n"
+        )
+        Path("models/a.sql").write_text("select 1 as x\n")
+        Path("models/b.sql").write_text("select 2 as y\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "first"], check=True)
+        self.sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.dir.cleanup()
+
+    def test_changed_model(self):
+        Path("models/a.sql").write_text("select 3 as x\n")
+        with tempfile.TemporaryDirectory() as work:
+            state = changed_models.previous_state(self.sha, Path(work), ".", "apis/geocoder/")
+            ids, _ = changed_models.modified(state, Path(work), ".")
+        self.assertEqual(ids, {"model.t.a"})
 
 
 if __name__ == "__main__":
