@@ -113,6 +113,12 @@ on:
       QUERIA_API_KEY:
         description: Queria の API キー（geocoder など Queria の API を呼ぶデータセットが使う）
         required: false
+      ODPT_TOKEN:
+        description: ODPT（公共交通オープンデータセンター）のアクセストークン
+        required: false
+      ODPT_CHALLENGE_TOKEN:
+        description: 公共交通オープンデータチャレンジのアクセストークン
+        required: false
 
 jobs:
   sync:
@@ -188,6 +194,8 @@ jobs:
           HOUJIN_BANGOU_APP_ID: ${{ secrets.HOUJIN_BANGOU_APP_ID }}
           FOURSQUARE_TOKEN: ${{ secrets.FOURSQUARE_TOKEN }}
           QUERIA_API_KEY: ${{ secrets.QUERIA_API_KEY }}
+          ODPT_TOKEN: ${{ secrets.ODPT_TOKEN }}
+          ODPT_CHALLENGE_TOKEN: ${{ secrets.ODPT_CHALLENGE_TOKEN }}
           SYNC_MODE: ${{ inputs.mode }}
           # 消すのはビルドを実行するときだけ (scripts/build-fdl.sh)。説明だけの変更では
           # データを書かないので、消すのにかかる 2 分ほどを省く
