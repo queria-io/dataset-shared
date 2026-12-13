@@ -30,7 +30,8 @@
 #   FDL_ALLOW_EMPTY  1 to make a version even when the tables hold the same rows as the last one
 #                (fdl commit --allow-empty). For a change that only rewrites the files, such as
 #                the row group size or the compression (the Apply passes it with allow_empty)
-#   FDL_ASSETS   a folder with the files the asset columns point at (linked into the folder fdl commit --assets takes)
+#   FDL_ASSETS   a folder with the files the asset columns point at (linked into the folder fdl commit --assets takes).
+#                Default: data/assets of the dataset's folder, when the build made it
 #   FDL_UNDESCRIBED  hidden: tables with no description (no table file) are hidden from lists and search on Queria
 #   FDL_CHANGED_ONLY  1 to run, on a push to main, only the dbt models whose code changed since apply
 #                was built and what reads them (scripts/changed_models.py; the Apply passes it with
@@ -340,6 +341,7 @@ tabledoc=(uvx --isolated --refresh-package tabledoc --from "tabledoc==$TABLEDOC_
 assets="$(mktemp -d)"
 load=(--quiet --profiles "${DBT_PROFILES_DIR:-.}/profiles.yml" --out "$assets")
 [ "${FDL_UNDESCRIBED:-}" = hidden ] && load+=(--hide-undescribed)
+[ -z "${FDL_ASSETS:-}" ] && [ -d data/assets ] && FDL_ASSETS="$PWD/data/assets"
 [ -n "${FDL_ASSETS:-}" ] && load+=(--assets "$FDL_ASSETS")
 fdl_token() {
     uv run python "$(dirname "$0")/queria_token.py" 2>/dev/null && return 0
