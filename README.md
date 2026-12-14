@@ -323,6 +323,27 @@ jobs:
       LOCAL_RUN_ISSUE_TOKEN: ${{ secrets.LOCAL_RUN_ISSUE_TOKEN }}
 ```
 
+### PR で Apply の前の検査を流す
+
+`.github/workflows/check.yml` は、Apply の `scripts/build-fdl.sh` がビルドの前に止まる検査を PR で流す。
+`scripts/check_models.py`（層と冪等の決まり）と `tabledoc validate`（`build-fdl.sh` と同じ版）を流し、
+`tests` にパスを渡すとその pytest も流す。データの取得・dbt のビルド・Queria への書き込みはせず、
+シークレットも使わない。PR に検査が無いと、決まりに当たるモデルがマージされてから Apply で初めて分かり、
+その日の定期の更新が出ない。
+
+```yaml
+name: Check
+
+on:
+  pull_request:
+
+jobs:
+  check:
+    uses: queria-io/dataset-shared/.github/workflows/check.yml@main
+    with:
+      tests: tests_py  # 取得や変換の単体テストを置いたパス。無ければ省く
+```
+
 ## 層の切り方
 
 出荷物の本体は Silver に置く。型が揃い名寄せ済みで、用途に依存しない粒度のもの。
