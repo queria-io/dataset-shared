@@ -54,16 +54,17 @@ Fetch = Callable[[str, Path], dict | None]
 
 
 def fetch_plan(user_agent: str) -> Fetch:
-    """shared/fetch.py の fetch_file で取得する。4xx と送れない URL は None、5xx はそのまま止める。"""
+    """shared/fetch.py の fetch_file で取得する。429 以外の 4xx と送れない URL は None、429 と 5xx は止める。"""
 
     def fetch(url: str, path: Path) -> dict | None:
         try:
             return fetch_file(url, path, user_agent=user_agent)
         except HTTPError as error:
             # 404 以外のクライアントエラー（403・410 など）もリンク切れとして扱う。
-            # 5xx は再試行しても失敗したときにそのまま止める
-            if error.code >= 500:
+            # 429 と 5xx は再試行しても失敗したときにそのまま止める
+            if error.code >= 500 or error.code == 429:
                 raise
+            logger.info("plans: HTTP %d (%s)", error.code, urlsplit(url).hostname)
             return None
         except InvalidURL:
             # シートの URL に空白などが入っていて、要求を送れない
@@ -189,6 +190,8 @@ def download_plans(
             pdf_dir / "index.json",
             json.dumps(index, ensure_ascii=False, indent=1).encode(),
         )
+    if not index:
+        raise RuntimeError(f"plans: {len(urls)} URL から PDF を 1 件も取得できませんでした")
     logger.info("plans: %d URL のうち %d 件の PDF", len(urls), len(index))
 
 
@@ -221,6 +224,8 @@ def build_plans_parquet(*, user_agent: str, pdf_dir: Path, parquet_dir: Path) ->
             )
         )
 
+    if not documents or not any(pages.values()):
+        raise RuntimeError(f"plans: {len(index)} 件の PDF から読み取れたページがありません")
     parquet_dir.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect()
     con.execute(
