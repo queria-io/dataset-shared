@@ -210,6 +210,12 @@ jobs:
 データセットが多く、1 つずつ job にすると matrix の上限（256）を超えるときは、`directory` に空白か改行で区切って
 複数のディレクトリを渡す。1 つの job の中で順に実行し、失敗したディレクトリがあっても残りを実行してから job を失敗にする。
 
+自治体の main の `sync.yml` で `city_steps: true` を渡すと、1〜10 件の `cities/`・`prefectures/` の
+ディレクトリを入力順に `Apply target 1` から `Apply target 10` までのステップで処理する。
+指定する入力は `directory` と `timeout_minutes: 180`、`city_steps` に限る。ビルドには
+`QUERIA_API_KEY` のみを渡せる。通常の失敗では残りを続け、取消や後続への引き継ぎでは残りを実行しない。
+番号だけでは対象は決まらないため、元の組の順序と対応させる。既定は一括実行のまま。
+
 API のコードなど、データセット以外のものと同じリポジトリにデータセットを 1 つずつ置くリポは、データセットのディレクトリを
 `working_directory` で渡す。ディレクトリの中は、データセットをリポジトリ直下に置くリポと同じ置き方にする
 （`pyproject.toml`・`uv.lock`・`scripts/build.sh`・`dbt_project.yml`）。依存の install と `scripts/build.sh` をそのディレクトリで
