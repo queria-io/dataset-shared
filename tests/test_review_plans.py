@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError
 
 # データセットリポと同じく shared パッケージとして読む
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,6 +108,34 @@ class PlanUrlsTest(unittest.TestCase):
 
 
 class DownloadPlansTest(unittest.TestCase):
+    def test_all_downloads_failed(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(review_plans, "plan_urls", return_value={"https://example.org/a.pdf": "通知"}),
+            mock.patch.object(review_plans, "INTERVAL", 0),
+            self.assertRaisesRegex(RuntimeError, "1 URL"),
+        ):
+            review_plans.download_plans(HOSTS, user_agent="test", pdf_dir=Path(tmp), fetch=lambda *_: None)
+
+    def test_exhausted_rate_limit_is_not_a_missing_document(self):
+        url = "https://example.org/a.pdf"
+        with (
+            mock.patch.object(review_plans, "fetch_file", side_effect=HTTPError(url, 429, "", {}, None)),
+            self.assertRaises(HTTPError),
+        ):
+            review_plans.fetch_plan("test")(url, Path("unused"))
+
+    def test_no_pages_keeps_previous_output(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(review_plans, "load_cid_map", return_value={}):
+            root = Path(tmp)
+            previous = root / "plans_pages.parquet"
+            previous.write_bytes(b"previous")
+            (root / "index.json").write_text('{"a": {"sha256": "abc"}}')
+            (root / "abc.pdf").write_bytes(b"%PDF-broken")
+            with self.assertRaisesRegex(RuntimeError, "ページ"):
+                review_plans.build_plans_parquet(user_agent="test", pdf_dir=root, parquet_dir=root)
+            self.assertEqual(previous.read_bytes(), b"previous")
+
     def test_fetch(self):
         def fetch(url: str, path: Path) -> dict | None:
             if url.endswith("gone.pdf"):
