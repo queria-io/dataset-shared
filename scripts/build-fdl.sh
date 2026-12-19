@@ -45,6 +45,20 @@
 #   QUERIA_USER_AGENT  the name the build reads data.queria.io under (default: queria-build/fdl-<version>)
 set -euo pipefail
 
+# An early successful exit (superseded or push_version) did not build this target.
+if [ "${FDL_OBSERVE:-}" = 1 ]; then
+    observe() {
+        timeout 6s python3 "$(dirname "$0")/dataset_event.py" "$1" "$event_path" || echo "::warning::Dataset observation interrupted"
+    }
+    event_path=.
+    if [ "$PWD" != "$GITHUB_WORKSPACE" ]; then
+        event_path="${PWD#"$GITHUB_WORKSPACE"/}"
+    fi
+    observation=skipped
+    trap 'if [ "$?" -eq 0 ]; then observe "$observation"; else observe failed; fi' EXIT
+    observe started
+fi
+
 if [ "$#" -eq 0 ]; then
     set -- python main.py
 fi
@@ -410,3 +424,6 @@ if ! push_with_retry "$work"; then
 fi
 rm -rf "$assets"
 bring_into_main
+if [ -z "$skipped" ]; then
+    observation=built
+fi

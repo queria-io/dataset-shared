@@ -528,3 +528,14 @@ dbt の yml にはテストなどビルドに要るものだけを書き、`desc
 dbt はモデルのフォルダの yml をすべて構文解析するので、`.dbtignore` に `*.tabledoc.yml` を書く（無いと `tabledoc load` が止める）。
 配布されるのは `tabledoc load` がカタログの `_tabledoc` スキーマに書くテーブルで、その入力はこれらのファイルだけ。
 ビルドと保守の手順は README.md ではなく CONTRIBUTING.md に書く（README.md はデータセットの概要として Queria に表示される）。
+
+## Apply の実行記録
+
+dataset-municipalities、dataset-e-stat、dataset-houjin-bangou の main で共通の Apply を使うと、ジョブの対象一覧と各ディレクトリの開始、失敗、スキップ、ビルド完了を記録します。説明だけの反映や既存バージョンの再送はスキップです。ビルド完了だけでは、提供元の確認やデータの対象期間を判定しません。
+
+取得処理からは、確認できた範囲を次の形で送れます。パスはリポジトリのルートからの相対パスです。
+
+- 自治体の取得は `python3 "$GITHUB_WORKSPACE/shared/scripts/dataset_event.py" checked cities/<name>` を使います。一部しか確認できなかった場合は `partial` にします。
+- 法人番号の取得は `python3 shared/scripts/dataset_event.py fetched . YYYY-MM-DD YYYY-MM-DD diff` で開始日と終了日を伝えます。全量を取得した場合は `full` にします。
+
+送信には GitHub Actions の専用の OIDC トークンを使います。呼び出し側では送信時間を6秒以内に制限し、送信に失敗してもビルドを続けます。
