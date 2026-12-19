@@ -45,6 +45,10 @@ on:
         required: false
         type: boolean
         default: false
+      city_steps:
+        description: 自治体の組の処理を対象ごとのステップに分ける
+        type: boolean
+        default: false
       directory:
         # 1 つのリポジトリに複数のデータセットを置くリポが、
         # データセットのディレクトリを渡す。そのディレクトリで shared の build-fdl.sh を実行する。
@@ -206,9 +210,103 @@ jobs:
           uv lock --upgrade-package queria
           uv sync
 
+      # 各ステップの番号は入力順。タイムアウト後にも完了した対象を判別できるようにする。
+      - name: Plan city targets
+        id: cities
+        if: inputs.city_steps
+        env:
+          DIRECTORIES: ${{ inputs.directory }}
+          SUPPORTED: >-
+            ${{ inputs.timeout_minutes == 180 && inputs.runs-on == 'ubuntu-latest' &&
+                !inputs.dataset_name && !inputs.node_version && !inputs.mode &&
+                !inputs.allow_empty && !inputs.working_directory && !inputs.free_disk &&
+                !inputs.changed_only && !inputs.push_version }}
+        run: |
+          [[ "$SUPPORTED" == true ]]
+          [[ "$GITHUB_WORKFLOW_REF" == 'queria-io/dataset-municipalities/.github/workflows/sync.yml@refs/heads/main' ]]
+          python3 shared/scripts/city_steps.py >> "$GITHUB_OUTPUT"
+
+      - name: Apply target 1
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target1 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target1 }}
+        env: &city-env
+          QUERIA_API_KEY: ${{ secrets.QUERIA_API_KEY }}
+          FDL_SUPERSEDED_MARKER: ${{ runner.temp }}/city-superseded
+        run: &city-build |
+          "$GITHUB_WORKSPACE/shared/scripts/build-fdl.sh"
+          if [ -s "$FDL_SUPERSEDED_MARKER" ]; then
+            echo "CITY_SUPERSEDED=1" >> "$GITHUB_ENV"
+          fi
+      - name: Apply target 2
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target2 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target2 }}
+        env: *city-env
+        run: *city-build
+      - name: Apply target 3
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target3 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target3 }}
+        env: *city-env
+        run: *city-build
+      - name: Apply target 4
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target4 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target4 }}
+        env: *city-env
+        run: *city-build
+      - name: Apply target 5
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target5 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target5 }}
+        env: *city-env
+        run: *city-build
+      - name: Apply target 6
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target6 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target6 }}
+        env: *city-env
+        run: *city-build
+      - name: Apply target 7
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target7 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target7 }}
+        env: *city-env
+        run: *city-build
+      - name: Apply target 8
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target8 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target8 }}
+        env: *city-env
+        run: *city-build
+      - name: Apply target 9
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target9 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target9 }}
+        env: *city-env
+        run: *city-build
+      - name: Apply target 10
+        if: >-
+          inputs.city_steps && !cancelled() && steps.cities.outcome == 'success' &&
+          steps.cities.outputs.target10 != '' && env.CITY_SUPERSEDED != '1'
+        working-directory: ${{ steps.cities.outputs.target10 }}
+        env: *city-env
+        run: *city-build
+
       # 取得元の API キーはこの手順にだけ渡す。job の env に置くと、checkout・setup-uv・
       # 依存のインストールの手順からも読める
       - name: Build and push
+        if: inputs.city_steps == false
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}
