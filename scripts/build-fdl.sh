@@ -148,8 +148,8 @@ bring_into_main() {
         echo "main already holds what apply holds"
         ;;
     auto)
-        if ! { uv run fdl merge refs/heads/apply "$main" --author "$author" -m "Merge apply" && uv run fdl push "$main"; }; then
-            echo "apply could not be merged into main: main is left as it is ($diverged)" >&2
+        if ! { uv run fdl merge refs/heads/apply "$main" --author "$author" -m "Merge apply" && uv run python "$(dirname "$0")/push_main.py" "$main" "$default"; }; then
+            echo "could not confirm the merge of apply into main: check the remote head first ($diverged)" >&2
             exit 1
         fi
         ;;
