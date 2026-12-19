@@ -1,0 +1,66 @@
+name: Check (reusable)
+
+# データセットのリポジトリの PR で呼び、Apply が最初に止まる検査をマージ前に流す。
+#
+# Apply (sync.yml) の scripts/build-fdl.sh は、ビルドの前に scripts/check_models.py で
+# モデルの層と冪等の決まりを確かめ、当たるとその場で止まる。PR に検査が無いリポでは、
+# 決まりに当たるモデルがマージされてから Apply で初めて分かり、その日の定期の更新が
+# 出ない (dataset-edinet の run 47610082827・47726045006・49086016569 は 10 秒で
+# 「stg refs mart model」で落ちた)。同じ検査をここで先に流す。
+#
+# 流すもの:
+# - scripts/check_models.py models (build-fdl.sh と同じ)
+# - tabledoc validate (build-fdl.sh と同じ版。dbt の manifest は無いので、表との対応は見ない)
+# - tests に渡したパスの pytest (リポジトリ直下を PYTHONPATH に入れる)
+#
+# データの取得・dbt のビルド・Queria への書き込みはしない。シークレットも使わない。
+
+on:
+  workflow_call:
+    inputs:
+      tests:
+        # 取得や変換の Python の単体テストを置いたパス (空白区切りで複数)。空なら流さない。
+        # dbt のテスト (tests/*.sql) は pytest が集めないので、同じフォルダでもよい
+        description: pytest に渡すパス
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # dbt のマクロと取得の部品 (dataset-shared の main)。Apply と同じく shared/ に置く
+      - uses: actions/checkout@v5
+        with:
+          repository: queria-io/dataset-shared
+          path: shared
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv python install 3.13
+
+      - name: Models follow the layers
+        run: python3 shared/scripts/check_models.py models
+
+      - name: Descriptions
+        if: hashFiles('tabledoc.yml') != ''
+        run: |
+          # build-fdl.sh が固定している版を使う
+          version="$(sed -n 's/^TABLEDOC_VERSION=//p' shared/scripts/build-fdl.sh)"
+          uvx --isolated --from "tabledoc==$version" tabledoc validate
+
+      - name: Unit tests
+        if: inputs.tests != ''
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          # shellcheck disable=SC2086
+          PYTHONPATH=. uv run --with pytest pytest -q -p no:cacheprovider $TESTS
