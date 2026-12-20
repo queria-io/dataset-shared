@@ -97,11 +97,9 @@ def workflow_ignores() -> list[str]:
     """
     import yaml
 
-    ref = os.environ.get("GITHUB_WORKFLOW_REF", "") if os.environ.get("GITHUB_ACTIONS") else ""
-    repository = os.environ.get("GITHUB_REPOSITORY", "")
-    if not ref.startswith(repository + "/") or "@" not in ref:
+    path = workflow_file()
+    if not path:
         return []
-    path = ref[len(repository) + 1:].rsplit("@", 1)[0]
     # The path is from the repository's root; the build runs in the dataset's folder.
     top = _git("rev-parse", "--show-toplevel")
     root = Path(top.stdout.strip()) if top.returncode == 0 else Path(".")
@@ -123,16 +121,35 @@ def workflow_ignores() -> list[str]:
     return []
 
 
+def workflow_file() -> str:
+    """The workflow file (from the repository's root) that started this run, or "" outside GitHub Actions."""
+    ref = os.environ.get("GITHUB_WORKFLOW_REF", "") if os.environ.get("GITHUB_ACTIONS") else ""
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    if not ref.startswith(repository + "/") or "@" not in ref:
+        return ""
+    return ref[len(repository) + 1:].rsplit("@", 1)[0]
+
+
 def only_project(
-    changed: list[str], folders: list[str], before: str, after: str, ignored: list[str] = (), prefix: str = ""
+    changed: list[str],
+    folders: list[str],
+    before: str,
+    after: str,
+    ignored: list[str] = (),
+    prefix: str = "",
+    workflow: str = "",
 ) -> str | None:
     """None when every path in ``changed`` is the dbt project's code or keeps the data, else the first that is not.
 
     ``changed`` is as the dataset in the folder ``prefix`` sees it (built_from.changed_since).
     paths-ignore patterns are from the repository's root.
+    In a repository with a dataset in a folder, the other workflows of the repository (``workflow`` is
+    the one running) do not run this build, so their changes leave the data as it is.
     """
     for path in changed:
         if path == "dbt_project.yml" or any(path.startswith(folder) for folder in folders):
+            continue
+        if prefix and workflow and path.startswith(built_from.WORKFLOWS_DIR) and path != workflow:
             continue
         from_root = path if path.startswith(built_from.CI_DIR) else prefix + path
         if any(ignores(pattern, from_root) for pattern in ignored):
@@ -287,7 +304,7 @@ def select(store, catalog: str) -> tuple[str | None, str]:
     if checkout is None or changed is None:
         return None, f"git cannot tell what changed since {sha}"
     project = yaml.safe_load(Path("dbt_project.yml").read_text()) or {}
-    other = only_project(changed, project_folders(project), sha, checkout, workflow_ignores(), prefix)
+    other = only_project(changed, project_folders(project), sha, checkout, workflow_ignores(), prefix, workflow_file())
     if other is not None:
         return None, f"{other} changed since {sha[:7]}, and it is not the dbt project's models"
     if not shared_macros_same(shared_sha, Path("shared")):
