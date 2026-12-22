@@ -89,6 +89,15 @@ on:
         required: false
         type: boolean
         default: false
+      changed_directories:
+        # 呼び出し側が、main への push ではその push で変わったディレクトリだけを directory に
+        # 渡すときに true にする。後の push の run は他のディレクトリを作らないので、この
+        # ディレクトリが後のコミットで変わったときだけ、その run に任せて止まる
+        # (scripts/superseded.py)
+        description: main への push では変わったディレクトリだけを作る呼び出し側で true にする
+        required: false
+        type: boolean
+        default: false
       push_version:
         # fdl push がアップロードを終えて apply を動かすところで落ちたとき、ログの
         # ::error:: に出るバージョン ID を手動の実行で渡す。ビルドせずに apply を
@@ -323,6 +332,7 @@ jobs:
           FDL_FREE_DISK: ${{ inputs.free_disk && '1' || '' }}
           FDL_ALLOW_EMPTY: ${{ inputs.allow_empty && '1' || '' }}
           FDL_CHANGED_ONLY: ${{ inputs.changed_only && '1' || '' }}
+          FDL_CHANGED_DIRECTORIES: ${{ inputs.changed_directories && '1' || '' }}
           FDL_PUSH_VERSION: ${{ inputs.push_version }}
           DIRECTORIES: ${{ inputs.directory }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
