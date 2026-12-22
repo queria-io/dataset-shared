@@ -67,6 +67,33 @@ class SupersededTest(unittest.TestCase):
                     ask([{"path": APPLY, "status": "in_progress"}], env={**ENV, "GITHUB_EVENT_NAME": event})
                 )
 
+    def test_changed_directories_stops_only_for_a_directory_changed_since(self):
+        env = {**ENV, "FDL_CHANGED_DIRECTORIES": "1"}
+        for changed, expected in ((True, NEW), (False, None)):
+            with self.subTest(changed=changed):
+                self.assertEqual(
+                    superseded.superseded(
+                        env,
+                        head=lambda _repo, _ref: NEW,
+                        runs=lambda _repo, _sha: [{"path": APPLY, "status": "queued"}],
+                        changed=lambda _repo, _sha, _newer: changed,
+                    ),
+                    expected,
+                )
+
+    def test_changed_directories_that_cannot_be_compared_does_not(self):
+        def fail(_repo, _sha, _newer):
+            raise OSError
+
+        self.assertIsNone(
+            superseded.superseded(
+                {**ENV, "FDL_CHANGED_DIRECTORIES": "1"},
+                head=lambda _repo, _ref: NEW,
+                runs=lambda _repo, _sha: [{"path": APPLY, "status": "queued"}],
+                changed=fail,
+            )
+        )
+
     def test_github_that_cannot_be_read_does_not(self):
         def fails(_repo, _sha):
             raise OSError("HTTP Error 404: Not Found")

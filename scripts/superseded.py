@@ -16,6 +16,11 @@ Actions, for a tag or a pull request, when the branch has not moved, when the ne
 commit started no run of this workflow (a change the workflow's paths-ignore leaves
 out) or its run was cancelled or failed, and when GitHub cannot be read (a private
 repository: the Apply checks out without a token, so this reads without one).
+
+With FDL_CHANGED_DIRECTORIES=1 the workflow builds, on a push, only the directories
+that push changed, so the newer run builds this one only when a later commit changed
+it. The run then stops only when the current directory differs between the two
+commits, and goes on when they cannot be compared.
 """
 
 from __future__ import annotations
@@ -70,7 +75,23 @@ def builds(run: dict, workflow_path: str) -> bool:
     return run.get("status") == "completed" and run.get("conclusion") == "success"
 
 
-def superseded(env: dict[str, str], head=branch_head, runs=runs_of) -> str | None:
+def directory_changed(repository: str, sha: str, newer: str) -> bool:
+    """Whether the current directory differs between ``sha`` and ``newer``."""
+    # The Apply checks out one commit only, so the newer one is fetched first.
+    subprocess.run(
+        ["git", "fetch", "--quiet", "--depth=1", f"https://github.com/{repository}.git", newer],
+        check=True,
+        capture_output=True,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        timeout=120,
+    )
+    compared = subprocess.run(["git", "diff", "--quiet", sha, newer, "--", "."], capture_output=True, timeout=60)
+    if compared.returncode not in (0, 1):
+        raise OSError(f"git diff {sha} {newer} failed")
+    return compared.returncode == 1
+
+
+def superseded(env: dict[str, str], head=branch_head, runs=runs_of, changed=directory_changed) -> str | None:
     """The newer commit whose run builds this branch, or None to go on building."""
     # Only a push run stops. A scheduled or manual run builds for itself (the source's
     # update, or --allow-empty), which a later push run may not do: one that changed
@@ -88,7 +109,11 @@ def superseded(env: dict[str, str], head=branch_head, runs=runs_of) -> str | Non
         newer = head(repository, ref)
         if newer is None or newer == sha:
             return None
-        return newer if any(builds(run, workflow_path) for run in runs(repository, newer)) else None
+        if not any(builds(run, workflow_path) for run in runs(repository, newer)):
+            return None
+        if env.get("FDL_CHANGED_DIRECTORIES") == "1" and not changed(repository, sha, newer):
+            return None
+        return newer
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"could not tell whether a newer run builds {ref}: {error}", file=sys.stderr)
         return None
