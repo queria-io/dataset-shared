@@ -178,6 +178,15 @@ bring_into_main() {
         exit 1
         ;;
     esac
+    # Only a successful promotion has a frozen catalog. A superseded run
+    # also exits zero, but never reaches this point.
+    if [ "${FDL_EXPORT_MAIN:-}" = 1 ]; then
+        local catalog="$main" version
+        if [ "$decision" = new ]; then catalog="$work"; fi
+        version="$(fdl_status "$catalog" base)"
+        [[ "$version" =~ ^[0-9a-f-]{36}$ ]] || return 1
+        echo "main_version=$version" >> "$GITHUB_OUTPUT"
+    fi
 }
 
 # A push run whose branch a newer run of this workflow builds (the head moved on and
