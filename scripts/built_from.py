@@ -146,7 +146,12 @@ def checkout_commit() -> str | None:
     not in any commit, so the next run builds again. The run itself changes
     uv.lock (it upgrades queria and fdl-cli), which is not the code it builds.
     """
-    sha = os.environ.get("GITHUB_SHA", "") if os.environ.get("GITHUB_ACTIONS") else ""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return None
+    # Not GITHUB_SHA, the commit that started the run: a manual or scheduled run checks
+    # out the branch's head when its job starts (sync.yml).
+    head = _git("rev-parse", "HEAD")
+    sha = head.stdout.strip() if head.returncode == 0 else ""
     return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
