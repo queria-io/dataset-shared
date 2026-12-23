@@ -6,7 +6,8 @@ Usage:
 
 The Apply runs one at a time and does not cancel the run in progress: cutting a push
 short leaves the published catalog and its data files half matched. Runs that arrive
-meanwhile wait in turn, and each builds the commit that started it. A run whose
+meanwhile wait in turn. One a push started builds the commit of that push; a manual or
+scheduled one builds the branch's head when its job starts. A push run whose
 branch has moved on since, and whose newer commit has its own run of this workflow,
 stops before building or before pushing: that run builds the newer code.
 
