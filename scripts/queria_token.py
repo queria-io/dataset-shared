@@ -49,7 +49,7 @@ def _post(url: str, body: dict, headers: dict | None = None) -> dict:
         return json.load(response)
 
 
-def _github_oidc_token() -> str | None:
+def _github_oidc_token(audience: str = AUDIENCE) -> str | None:
     """The job's OIDC token for Queria, or None outside a job allowed to ask."""
     url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
     bearer = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
@@ -57,7 +57,7 @@ def _github_oidc_token() -> str | None:
         return None
     sep = "&" if "?" in url else "?"
     req = urllib.request.Request(
-        f"{url}{sep}audience={urllib.parse.quote(AUDIENCE, safe='')}",
+        f"{url}{sep}audience={urllib.parse.quote(audience, safe='')}",
         headers={"Authorization": f"Bearer {bearer}", "User-Agent": "queria-build/token"},
     )
     with urllib.request.urlopen(req, timeout=30) as response:

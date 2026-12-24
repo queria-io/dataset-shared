@@ -33,6 +33,8 @@
 #   FDL_ASSETS   a folder with the files the asset columns point at (linked into the folder fdl commit --assets takes).
 #                Default: data/assets of the dataset's folder, when the build made it
 #   FDL_UNDESCRIBED  hidden: tables with no description (no table file) are hidden from lists and search on Queria
+#   FDL_CHANGED_DIRECTORIES  1 when the workflow builds, on a push, only the directories the push
+#                changed: a newer run stops this one only if it changed this directory (superseded.py)
 #   FDL_CHANGED_ONLY  1 to run, on a push to main, only the dbt models whose code changed since apply
 #                was built and what reads them (scripts/changed_models.py; the Apply passes it with
 #                changed_only). The build gets their names as FDL_SELECT (empty: every model) and
@@ -85,7 +87,7 @@ python3 "$(dirname "$0")/check_models.py" models
 # datasets only when these are raised here, so a build on this machine and the Sync
 # workflow make and profile a version with the same ones, whatever uv.lock holds.
 FDL_CLI_VERSION=0.44.1
-TABLEDOC_VERSION=0.22.0
+TABLEDOC_VERSION=0.24.0
 uv lock --quiet --upgrade-package "fdl-cli==$FDL_CLI_VERSION"
 
 # In a GitHub Actions job that may ask for an OIDC token (`permissions: id-token:
@@ -176,6 +178,15 @@ bring_into_main() {
         exit 1
         ;;
     esac
+    # Only a successful promotion has a frozen catalog. A superseded run
+    # also exits zero, but never reaches this point.
+    if [ "${FDL_EXPORT_MAIN:-}" = 1 ]; then
+        local catalog="$main" version
+        if [ "$decision" = new ]; then catalog="$work"; fi
+        version="$(fdl_status "$catalog" base)"
+        [[ "$version" =~ ^[0-9a-f-]{36}$ ]] || return 1
+        echo "main_version=$version" >> "$GITHUB_OUTPUT"
+    fi
 }
 
 # A push run whose branch a newer run of this workflow builds (the head moved on and
@@ -189,7 +200,8 @@ stop_if_superseded() {
     newer="$(uv run python "$(dirname "$0")/superseded.py")" || newer=
     if [[ "$newer" =~ ^[0-9a-f]{40}$ ]]; then
         echo "::notice::$GITHUB_REF moved on to $newer, whose run builds it: not $1"
-        if [ -n "${FDL_SUPERSEDED_MARKER:-}" ]; then
+        # With FDL_CHANGED_DIRECTORIES the answer is about this directory alone.
+        if [ -n "${FDL_SUPERSEDED_MARKER:-}" ] && [ "${FDL_CHANGED_DIRECTORIES:-}" != 1 ]; then
             printf '%s\n' "$newer" > "$FDL_SUPERSEDED_MARKER"
         fi
         exit 0

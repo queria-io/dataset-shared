@@ -34,6 +34,20 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared の ma
 
 `scripts/build-fdl.sh` は、新しいデータファイルを手元のフォルダに書き、コミットでアップロードします。
 
+### places の v1 と v2 の並行公開
+
+`queria-io/places` の Actions 変数 `PLACES_FDL_V2` が `true` のときだけ、
+main の Sync（`dataset_name: places`）で v1 の公開後に v2 も公開します。
+有効にするには、公開済みの v2 のバージョンと、共通 Sync から
+`POST /api/oidc/github/r2-credentials` を呼べる OIDC 登録が必要です。
+書き込みにはその場で取得した一時認証情報を使います。
+
+`scripts/publish_places_v2.py` は v1 の公開済みカタログのハッシュを確認し、
+同じ Parquet を参照します。ハッシュと profile を作るため、Parquet は一時フォルダにダウンロードします。説明は一時フォルダで dbt の manifest と一緒に変換します。
+v2 の最新のコミットを検証して親に使い、変更がなければ同じコミットを再公開します。
+v2 の失敗は Sync の失敗として通知します。公開済みの v1 はそのまま残ります。
+再試行は places の Apply を再実行します。変数を外すと次回から v1 だけを公開します。
+
 ## 提供マクロ
 
 `macros/` に共通の dbt マクロを配置。各データセットの `dbt_project.yml` で参照する:
@@ -58,7 +72,7 @@ sed 's/DATASET_NAME/<name>/g' shared/templates/profiles.yml > profiles.yml
 
 ## 提供スクリプト
 
-- `scripts/build-fdl.sh`: `refs/heads/apply` ブランチで `fdl clone` → ビルド → `fdl commit` → `fdl push` を回し、apply を main に取り込む。ここでの main はデータセットの既定のブランチ（HEAD が指すブランチ。変更していなければ `refs/heads/main`）を指す。apply ブランチにはこのコードから作ったバージョンだけが積まれる。main に前回のビルドより後の人の変更（`fdl clone` と `fdl push`、apply 以外のブランチのマージ）が無ければ `fdl merge` して main を進め、あれば main を変えずにビルドを失敗させる（`scripts/sync_branch.py`）。merge が衝突したときや main に push できないときも同じく失敗させる。このときは、人が main を clone して apply を `fdl merge` し、`fdl push` する。apply は main を取り込まないので、main で行や説明を変えると以後のビルドが毎回失敗する。説明はこのリポジトリのファイルで変更し、データの誤りは元データの公開元に報告する。commit の前に `tabledoc load`（[tabledoc](https://github.com/queria-io/tabledoc)）が説明を検査し、作業カタログの `_tabledoc` スキーマのテーブル（普通の DuckLake のテーブル）に書き直す。説明と README.md・テーブルのガイドなどのファイルは、データと同じバージョンに入る。主キー・asset 列・ビューが読む別のデータセットと、`_tabledoc` のテーブルや `FDL_UNDESCRIBED=hidden` で説明の無いテーブルにプロファイルを作らないことは、tabledoc が `fdl table` と `fdl dependency` で宣言する。それより前のバージョンの説明を持つ `_queria`・`_meta` スキーマは、load の後に削除する。あわせて `fdl commit --assets` に渡すファイル（README.md・テーブルのガイド・ドキュメントと、`FDL_ASSETS` のファイルへのリンク）を `.fdl/` の外の一時フォルダに書き出す。`.fdl/` の下には fdl だけが書く。ビルドが dbt の `target/manifest.json` を書いたときは、モデルの SQL（`sql`）と依存先（`depends_on`）、profiles.yml が読むだけで ATTACH する公開データセットのエイリアス（`catalogs`）も tabledoc が入れる。記述に書いた値が優先される。main への push で、前回のビルドから説明のファイル（tabledoc.yml・モデルの隣の `*.tabledoc.yml`・Markdown・docs/）と `.github/`（ワークフローは打ち切り時間の変更だけ）しか変わっていないときは、ビルドを実行せず、apply のデータのまま新しい説明でバージョンを作る（`dbt parse` で `target/manifest.json` だけを作り、tabledoc がモデルの隣の `*.tabledoc.yml` をテーブルに対応付ける。SQL と依存先は apply の先頭の `_tabledoc` から引き継ぐ。apply の先頭が `_tabledoc` を持たないバージョン（それより前の `_queria` や `_meta` だけを持つバージョンを含む）のときと、そのファイルを読めないときはビルドする）。説明も変わっていなければバージョンを作らない。どのコミットのコードでデータを作ったかは、各バージョンのメッセージの `Built-From: <SHA>` に記録する（`scripts/built_from.py`）。スケジュールと手動の実行は常にビルドする。main への push で起きた run は、run を起こしたコミットよりブランチが先に進み、その先頭のコミットにこのワークフローの run（待ち・実行中・成功）があるときは、ビルドの前と commit の前に止まり、何も push せずに成功で終える。新しい run が新しいコードでビルドするためである（`scripts/superseded.py`）。先頭のコミットにこのワークフローの run が無いとき（`paths-ignore` で起きなかったとき）・その run が失敗か取り消しで終わったとき・GitHub を読めないとき（非公開のリポジトリ）は、そのままビルドする
+- `scripts/build-fdl.sh`: `refs/heads/apply` ブランチで `fdl clone` → ビルド → `fdl commit` → `fdl push` を回し、apply を main に取り込む。ここでの main はデータセットの既定のブランチ（HEAD が指すブランチ。変更していなければ `refs/heads/main`）を指す。apply ブランチにはこのコードから作ったバージョンだけが積まれる。main に前回のビルドより後の人の変更（`fdl clone` と `fdl push`、apply 以外のブランチのマージ）が無ければ `fdl merge` して main を進め、あれば main を変えずにビルドを失敗させる（`scripts/sync_branch.py`）。merge が衝突したときや main に push できないときも同じく失敗させる。このときは、人が main を clone して apply を `fdl merge` し、`fdl push` する。apply は main を取り込まないので、main で行や説明を変えると以後のビルドが毎回失敗する。説明はこのリポジトリのファイルで変更し、データの誤りは元データの公開元に報告する。commit の前に `tabledoc load`（[tabledoc](https://github.com/queria-io/tabledoc)）が説明を検査し、作業カタログの `_tabledoc` スキーマのテーブル（普通の DuckLake のテーブル）に書き直す。説明と README.md・テーブルのガイドなどのファイルは、データと同じバージョンに入る。主キー・asset 列・ビューが読む別のデータセットと、`_tabledoc` のテーブルや `FDL_UNDESCRIBED=hidden` で説明の無いテーブルにプロファイルを作らないことは、tabledoc が `fdl table` と `fdl dependency` で宣言する。それより前のバージョンの説明を持つ `_queria`・`_meta` スキーマは、load の後に削除する。あわせて `fdl commit --assets` に渡すファイル（README.md・テーブルのガイド・ドキュメントと、`FDL_ASSETS` のファイルへのリンク）を `.fdl/` の外の一時フォルダに書き出す。`.fdl/` の下には fdl だけが書く。ビルドが dbt の `target/manifest.json` を書いたときは、モデルの SQL（`sql`）と依存先（`depends_on`）、profiles.yml が読むだけで ATTACH する公開データセットのエイリアス（`catalogs`）も tabledoc が入れる。記述に書いた値が優先される。main への push で、前回のビルドから説明のファイル（tabledoc.yml・モデルの隣の `*.tabledoc.yml`・Markdown・docs/）と `.github/`（ワークフローは打ち切り時間の変更だけ）しか変わっていないときは、ビルドを実行せず、apply のデータのまま新しい説明でバージョンを作る（`dbt parse` で `target/manifest.json` だけを作り、tabledoc がモデルの隣の `*.tabledoc.yml` をテーブルに対応付ける。SQL と依存先は apply の先頭の `_tabledoc` から引き継ぐ。apply の先頭が `_tabledoc` を持たないバージョン（それより前の `_queria` や `_meta` だけを持つバージョンを含む）のときと、そのファイルを読めないときはビルドする）。説明も変わっていなければバージョンを作らない。どのコミットのコードでデータを作ったかは、各バージョンのメッセージの `Built-From: <SHA>` に記録する（`scripts/built_from.py`）。スケジュールと手動の実行は常にビルドする。main への push で起きた run は、run を起こしたコミットよりブランチが先に進み、その先頭のコミットにこのワークフローの run（待ち・実行中・成功）があるときは、ビルドの前と commit の前に止まり、何も push せずに成功で終える。新しい run が新しいコードでビルドするためである（`scripts/superseded.py`）。先頭のコミットにこのワークフローの run が無いとき（`paths-ignore` で起きなかったとき）・その run が失敗か取り消しで終わったとき・GitHub を読めないとき（非公開のリポジトリ）は、そのままビルドする。push で変わったディレクトリだけを `directory` に渡すワークフローは `changed_directories: true` を渡す。この場合は、そのディレクトリが先頭のコミットまでに変わったときだけ止まる
 
 ## 取得の共通部品
 

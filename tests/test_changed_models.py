@@ -93,6 +93,25 @@ class OnlyProjectInFolderTest(unittest.TestCase):
             )
 
 
+class OtherWorkflowTest(unittest.TestCase):
+    """A dataset in a folder: only the workflow that runs its build can change what it builds."""
+
+    def _other(self, path, prefix="apis/geocoder/"):
+        with mock.patch("built_from._jobs", side_effect=lambda sha, path: {"sync": sha == SHA}):
+            return changed_models.only_project(
+                [path], ["models/"], SHA, "f" * 40, [], prefix, ".github/workflows/geocoder-sync.yml"
+            )
+
+    def test_other_workflow_is_left_out(self):
+        self.assertIsNone(self._other(".github/workflows/maps-sync.yml"))
+
+    def test_own_workflow_still_counts(self):
+        self.assertEqual(self._other(".github/workflows/geocoder-sync.yml"), ".github/workflows/geocoder-sync.yml")
+
+    def test_dataset_at_the_root_is_unchanged(self):
+        self.assertEqual(self._other(".github/workflows/maps-sync.yml", ""), ".github/workflows/maps-sync.yml")
+
+
 class IgnoresTest(unittest.TestCase):
     def test_patterns(self):
         self.assertTrue(changed_models.ignores("worker/**", "worker/src/a/index.ts"))
