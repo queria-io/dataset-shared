@@ -90,6 +90,25 @@ with replacing(Path("data/places/place.ndjson")) as partial:
         raise RuntimeError("no rows")  # 前回の place.ndjson は残る
 ```
 
+### SDMX の配布元
+
+`sdmx.py` は、統計の交換形式 SDMX 2.1 の REST API（OECD・Eurostat・ECB など）から取る部品。取得は標準ライブラリ、Parquet への変換は DuckDB を使う。
+
+```python
+from shared import sdmx
+
+source = sdmx.Source("https://sdmx.oecd.org/public/rest", user_agent=USER_AGENT, interval=60)
+flow = next(f for f in sdmx.dataflows(source) if f.key == "OECD.SDD.TPS:DSD_PRICES@DF_PRICES_ALL")
+structure = sdmx.structure(source, flow)
+sdmx.download(source, flow, Path("data/prices/data.csv"))
+sdmx.convert(Path("data/prices/data.csv"), structure, Path("data/prices"), flow)
+```
+
+- 次元の列は統計ごとに違うので、`convert` がどの統計も同じ列の 4 つの Parquet（`series`・`observations`・`dimensions`・`codes`）にする。系列は `dataflow` と `series_key`（次元のコードを `.` でつないだもの）で結合する
+- 値が空の行は入れない。数値でない値があれば止める
+- `interval` はリクエストの間隔（秒）。回数の制限は配布元ごとに確かめて決める
+- ECB は SDMX-CSV の指定を受け付けないので、`Source` に `data_accept="text/csv"` を渡す
+
 - `fetch` / `content_length`: 5xx・429・接続断・タイムアウト・本文の途中切れ・TLS の失敗を、5 / 10 / 20 / 40 秒の間隔で4回まで再試行する。それ以外の 4xx はすぐ上げる。`timeout` / `retries` / `backoff` で変えられる
 - `RangeFile`: HTTP の Range で読むシーク可能なファイル。`zipfile.ZipFile(io.BufferedReader(RangeFile(url), 1 << 16))` のように渡すと、大きな zip の目次と必要なメンバーだけを読む。Range が効かずに 200 で全体が返ってきたら `RangeNotSupported` で止める。同じ配信元でも、要求を送る場所（手元と GitHub のランナー）で Range を無視することがあるので、受けた側は `download` に切り替える
 - `download`: 本文を少しずつファイルに書く。途中で切れたら最初から取り直し、書き終わるまでは置き換えない
