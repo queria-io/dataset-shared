@@ -104,7 +104,10 @@ def _description(element: ET.Element, language: str) -> str:
 
 
 def dataflows(source: Source) -> list[Dataflow]:
-    """配布元の全データフロー。各データフローの最新の版だけ。"""
+    """配布元の全データフロー。各データフローの最新の版だけ。
+
+    ほかの API に移したもの（isExternalReference）は、この API から構造も値も取れないので除く。
+    """
     root = ET.fromstring(source.get("dataflow/all/all/latest", STRUCTURE_XML))
     return [
         Dataflow(
@@ -115,6 +118,7 @@ def dataflows(source: Source) -> list[Dataflow]:
             description=_description(e, source.language),
         )
         for e in root.iter(f"{STRUCTURE}Dataflow")
+        if e.get("isExternalReference") != "true"
     ]
 
 
