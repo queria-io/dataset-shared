@@ -131,11 +131,16 @@ data_path() {
 # answer was lost, the next try finds the ref there and only rewrites the refs list.
 PUSH_TRIES=3
 push_with_retry() {
+    fdl_with_retry push "$1"
+}
+
+# An fdl command that ends by moving or creating a ref, tried up to PUSH_TRIES times.
+fdl_with_retry() {
     local try
     for try in $(seq "$PUSH_TRIES"); do
-        uv run fdl push "$1" && return 0
+        uv run fdl "$@" && return 0
         [ "$try" -lt "$PUSH_TRIES" ] || break
-        echo "fdl push $1 failed (try $try of $PUSH_TRIES): trying again in $((try * 60)) s" >&2
+        echo "fdl $* failed (try $try of $PUSH_TRIES): trying again in $((try * 60)) s" >&2
         sleep $((try * 60))
     done
     return 1
@@ -158,7 +163,12 @@ bring_into_main() {
     diverged="fdl merge refs/heads/apply into a clone of main, then fdl push it"
     case "$decision" in
     new)
-        uv run fdl branch "$remote" "${default#refs/heads/}" refs/heads/apply
+        # Creating main never moves a branch that is there: another try after main was
+        # made at apply's version succeeds, and at any other version it stops.
+        if ! fdl_with_retry branch "$remote" "${default#refs/heads/}" refs/heads/apply; then
+            echo "::error::$default was not created at apply's version, so the dataset stays unpublished. Once $default is confirmed missing, fdl branch $remote ${default#refs/heads/} refs/heads/apply finishes it without building again." >&2
+            exit 1
+        fi
         ;;
     current)
         echo "main already holds what apply holds"

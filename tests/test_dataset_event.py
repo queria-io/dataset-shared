@@ -99,6 +99,50 @@ class EventTest(unittest.TestCase):
             self.assertEqual((target / "events").read_text().splitlines(),
                              ["started cities/town", "failed cities/town"])
 
+    def _create_main(self, failures):
+        """Finish a push with main missing; fdl branch fails the first ``failures`` times."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "tabledoc.yml").write_text("name: sample\n")
+            stubs = {
+                "sleep": 'echo "$1" >> sleeps',
+                "uv": f"""
+case "$3" in
+    */push_version.py) echo current ;;
+    */sync_branch.py) if [ "$4" = --default-branch ]; then echo refs/heads/main; else echo new; fi ;;
+    branch)
+        echo "$5 $6" >> branches
+        [ "$(wc -l < branches)" -gt {failures} ] || {{ echo "error: PUT refs/heads/main: 500" >&2; exit 1; }}
+        ;;
+esac
+exit 0
+""",
+            }
+            for name, body in stubs.items():
+                (root / name).write_text("#!/bin/bash\n" + body)
+                (root / name).chmod(0o755)
+            result = subprocess.run(
+                ["bash", ROOT / "scripts" / "build-fdl.sh"], cwd=root, capture_output=True, text=True,
+                env={"PATH": f"{root}:/usr/bin:/bin", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                     "FDL_AUTHOR": "test", "FDL_PUSH_VERSION": "stored", "FDL_REMOTE": str(root / "local-only")},
+            )
+            sleeps = root / "sleeps"
+            return (result, (root / "branches").read_text().splitlines(),
+                    sleeps.read_text().split() if sleeps.exists() else [])
+
+    def test_creating_main_is_tried_again(self):
+        result, branches, sleeps = self._create_main(failures=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(branches, ["main refs/heads/apply"] * 2)
+        self.assertEqual(sleeps, ["60"])
+
+    def test_creating_main_gives_up(self):
+        result, branches, sleeps = self._create_main(failures=9)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(branches), 3)
+        self.assertEqual(sleeps, ["60", "120"])
+        self.assertIn("::error::refs/heads/main was not created", result.stderr)
+
     def test_real_entrypoint_with_stubbed_build_and_reporting(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
