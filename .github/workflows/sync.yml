@@ -342,6 +342,25 @@ jobs:
         env: *city-env
         run: *city-build
 
+      # v1 の公開に続けて v2 も公開するリポ (scripts/publish_v2.py)。取得に失敗しても v1 は公開し、
+      # v2 の公開の段階で失敗させる
+      - name: Download FDL v2
+        id: fdl-v2
+        if: >-
+          inputs.city_steps == false && github.ref == 'refs/heads/main' &&
+          (vars.FDL_V2 == 'true' || vars.PLACES_FDL_V2 == 'true')
+        continue-on-error: true
+        env:
+          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.1/fdl-x86_64-unknown-linux-gnu.tar.gz
+          FDL_SHA256: "a2724f7d9b350d185778d7fd3d34f84f92715d8ef9ba98935108193418efe6cd"
+        run: |
+          dir="$RUNNER_TEMP/fdl-v2"
+          echo "path=$dir/fdl" >> "$GITHUB_OUTPUT"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 -o "$dir/fdl.tar.gz" "$FDL_URL"
+          echo "$FDL_SHA256  $dir/fdl.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/fdl.tar.gz" -C "$dir" fdl
+
       # 取得元の API キーはこの手順にだけ渡す。job の env に置くと、checkout・setup-uv・
       # 依存のインストールの手順からも読める
       - name: Build and push
@@ -349,9 +368,7 @@ jobs:
         if: inputs.city_steps == false
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
-          FDL_EXPORT_MAIN: >-
-            ${{ github.repository == 'queria-io/places' && github.ref == 'refs/heads/main' &&
-                inputs.dataset_name == 'places' && vars.PLACES_FDL_V2 == 'true' && '1' || '' }}
+          FDL_V2: ${{ steps.fdl-v2.outputs.path }}
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}
           REINFOLIB_API_KEY: ${{ secrets.REINFOLIB_API_KEY }}
           EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}
@@ -402,30 +419,6 @@ jobs:
             echo "::error::failed:$failed"
             exit 1
           fi
-
-      - name: Check out FDL v2
-        if: &places-v2 >-
-          github.repository == 'queria-io/places' && github.ref == 'refs/heads/main' &&
-          inputs.dataset_name == 'places' && vars.PLACES_FDL_V2 == 'true' &&
-          steps.build.outputs.main_version != ''
-        uses: actions/checkout@v5
-        with:
-          repository: queria-io/fdl
-          ref: 14e44a73032290f4559577807440c4bb65cd80a4 # cli-v2.0.0-alpha.1
-          path: .fdl/v2-source
-          persist-credentials: false
-
-      - name: Publish places with FDL v2
-        if: *places-v2
-        env:
-          MAIN_VERSION: ${{ steps.build.outputs.main_version }}
-          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.1/fdl-x86_64-unknown-linux-gnu.tar.gz
-          FDL_SHA256: "a2724f7d9b350d185778d7fd3d34f84f92715d8ef9ba98935108193418efe6cd"
-        run: |
-          curl -fsSL --retry 5 -o .fdl/fdl.tar.gz "$FDL_URL"
-          echo "$FDL_SHA256  .fdl/fdl.tar.gz" | sha256sum -c -
-          tar -xzf .fdl/fdl.tar.gz -C .fdl/v2-source fdl
-          uv run --python 3.13 shared/scripts/publish_places_v2.py "$MAIN_VERSION"
 
   notify-failure:
     runs-on: ubuntu-latest
