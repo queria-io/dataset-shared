@@ -116,6 +116,29 @@ sdmx.convert(Path("data/prices/data.csv"), structure, Path("data/prices"), flow)
 
 データセットに新しく取得処理を書くときは、`urlopen` を直接呼ばずにこれを使う。テストは `uv run --no-project --python 3.13 python -m unittest discover -s tests` で流す。
 
+## 変わった単位だけの取り込み
+
+`ingest.py` は、統計表 1 つ・1 か月分などの単位に分けて、変わった単位だけを取得し、作業中のカタログの表の行を単位ごとに入れ替える部品。毎回全部を取り直せない配布元に使う。読むデータセットは `pyproject.toml` に `duckdb` を追加する（`write_batches` を使うときは `pyarrow` も）。
+
+```python
+from shared.ingest import ingest, write_batches
+
+ingest(
+    "e_stat._source.small_area",                                # カタログ.スキーマ.表
+    {table["@id"]: table["UPDATED_DATE"] for table in tables},  # 単位 → 版
+    lambda unit, out: write_batches(fetch_table(unit), out),    # 1 単位を out に Parquet で書く
+    max_minutes=60,
+)
+```
+
+- 版が前回と同じ単位は取得しない。版が `None` の単位は毎回取得する。`refresh=True` で全部を取り直す
+- `fetch` は 1 単位の行をすべて書く。メモリは 1 単位分しか使わないので、大きい表は単位を細かくする
+- 行の入れ替えと版の記録は、単位ごとに 1 つのトランザクションで行う。`max_minutes` を過ぎると次の単位に進まず、残りは次の実行で取得する
+- 取得し終えた単位のファイルは `data/ingest/` に残り、やり直すときは取得せずに読む
+- 増えた列と STRUCT の項目は表に足す。型が変わったときは、その単位の前の行を残して止まる
+- `remove_missing=True` にすると、単位の一覧から無くなった単位の行を消す。一覧が配布元の全部のときだけ指定する
+- 表には単位を入れた `_unit` 列が付く。版は同じスキーマの `_units` に記録する。dbt は `_source` の表を source として読む
+
 ## PDF の本文
 
 `pdf_text.py` は、PDF からページごとの本文を取り出す部品。PyMuPDF を使うので、読むデータセットは `pyproject.toml` に `pymupdf` を追加する。

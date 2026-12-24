@@ -1,0 +1,217 @@
+"""変わった単位だけを取得して、作業中のカタログの表を単位ごとに入れ替える。
+
+単位は、取得と入れ替えをまとめて行う範囲（統計表 1 つ、1 か月分、1 日分など）。データセットは
+単位の一覧と、1 単位の取り方だけを書く:
+
+    from shared.ingest import ingest, write_batches
+
+    ingest(
+        "e_stat._source.small_area",
+        {table["@id"]: table["UPDATED_DATE"] for table in tables},  # 単位 → 版
+        lambda unit, out: write_batches(fetch_table(unit), out),
+    )
+
+- 前回と版が同じ単位は取得しない。版が None の単位は毎回取得する
+- fetch(unit, out) はフォルダ out に Parquet を 1 つ以上書く。単位ごとに書いて入れるので、
+  表の全体が大きくても、メモリは 1 単位分しか使わない
+- 消して入れるのと版の記録は、単位ごとに 1 つのトランザクションで行う。途中で止まっても、
+  単位の一部だけが入った表にはならない
+- 取得し終えた単位のファイルは data/ingest/ に残る。やり直すと、版が同じなら取得せずに読む
+- 増えた列は表に足す。列の型が変わったら止まる
+
+表には単位を入れた _unit 列が付く。版は同じスキーマの _units に記録する。
+DuckDB の接続は scripts/build-fdl.sh が渡す FDL_WORKING と FDL_DATA_PATH から開く。
+"""
+
+import contextlib
+import logging
+import os
+import shutil
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import quote
+
+logger = logging.getLogger("pipelines")
+
+FILES = Path("data/ingest")
+UNIT = "_unit"
+VERSIONS = "_units"
+
+
+@dataclass(frozen=True)
+class Result:
+    loaded: list[str] = field(default_factory=list)  # 入れ替えた単位
+    unchanged: list[str] = field(default_factory=list)  # 版が同じで取得しなかった単位
+    remaining: list[str] = field(default_factory=list)  # 時間切れで次の回に残した単位
+    removed: list[str] = field(default_factory=list)  # 一覧から無くなり、行を消した単位
+
+
+def _text(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _name(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+
+@contextlib.contextmanager
+def working_catalog(alias: str) -> Iterator:
+    """fdl clone が作った作業中のカタログを alias の名前で開く。"""
+    import duckdb
+
+    from shared.scripts import fdl_read
+
+    con = duckdb.connect(config={"custom_user_agent": os.environ.get("QUERIA_USER_AGENT", "")})
+    try:
+        con.execute("INSTALL ducklake; LOAD ducklake; INSTALL sqlite; LOAD sqlite; INSTALL httpfs; LOAD httpfs")
+        fdl_read.refresh(con)
+        con.execute(
+            f"ATTACH {_text('ducklake:' + os.environ['FDL_WORKING'])} AS {_name(alias)} "
+            f"(DATA_PATH {_text(os.environ['FDL_DATA_PATH'])}, OVERRIDE_DATA_PATH true, "
+            f"META_TYPE 'sqlite', DATA_INLINING_ROW_LIMIT 0)"
+        )
+        yield con
+    finally:
+        con.close()
+
+
+def write_batches(batches: Iterable, out: Path) -> None:
+    """Arrow の表を 1 つずつ Parquet に書く。全部をメモリに載せない。"""
+    import pyarrow.parquet as pq
+
+    for i, batch in enumerate(batches):
+        pq.write_table(batch, out / f"{i:05d}.parquet", compression="zstd")
+
+
+def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None, folder: Path) -> Path:
+    """unit のファイルを置いたフォルダ。同じ版を取得し終えていれば取得しない。"""
+    out = folder / quote(unit, safe="")
+    done = out / "version"
+    if version is not None and done.exists() and done.read_text() == version:
+        return out
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
+    fetch(unit, out)
+    if not any(out.glob("*.parquet")):
+        raise RuntimeError(f"{unit}: 取得したファイルが無い")
+    done.write_text(version or "")
+    return out
+
+
+def _columns(con, relation: str) -> dict:
+    """列の名前 → DuckDB の型。"""
+    query = con.sql(f"SELECT * FROM {relation} LIMIT 0")
+    return dict(zip(query.columns, query.types))
+
+
+def _additions(path: tuple[str, ...], old, new) -> list[tuple[tuple[str, ...], object]]:
+    """old を new も入る型にするために足す、STRUCT の項目。ほかの型の違いは止める。"""
+    if old == new:
+        return []
+    if old.id != "struct" or new.id != "struct":
+        raise RuntimeError(f"{'.'.join(path)}: 型が {old} から {new} に変わった")
+    fields = dict(old.children)
+    return [
+        addition
+        for name, kind in new.children
+        for addition in (_additions((*path, name), fields[name], kind) if name in fields else [((*path, name), kind)])
+    ]
+
+
+def _replace(con, table: str, versions: str, unit: str, version: str | None, files: Path) -> None:
+    source = f"read_parquet({_text(str(files / '*.parquet'))}, union_by_name = true)"
+    key = _text(unit)
+    incoming = _columns(con, source)
+    if UNIT in incoming:
+        raise RuntimeError(f"{unit}: 列の名前 {UNIT} は使えない")
+    con.execute("BEGIN")
+    try:
+        con.execute(f"CREATE TABLE IF NOT EXISTS {table} AS SELECT {key} AS {UNIT}, * FROM {source} LIMIT 0")
+        existing = _columns(con, table)
+        for name, kind in incoming.items():
+            added = _additions((name,), existing[name], kind) if name in existing else [((name,), kind)]
+            for path, column in added:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {'.'.join(map(_name, path))} {column}")
+        con.execute(f"DELETE FROM {table} WHERE {UNIT} = {key}")
+        con.execute(f"INSERT INTO {table} BY NAME SELECT {key} AS {UNIT}, * FROM {source}")
+        _record(con, versions, table, unit, version)
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+
+
+def _record(con, versions: str, table: str, unit: str, version: str | None) -> None:
+    con.execute(f"DELETE FROM {versions} WHERE table_name = ? AND unit = ?", [table, unit])
+    con.execute(f"INSERT INTO {versions} VALUES (?, ?, ?, now())", [table, unit, version])
+
+
+def _remove(con, table: str, versions: str, units: list[str]) -> None:
+    con.execute("BEGIN")
+    try:
+        for unit in units:
+            con.execute(f"DELETE FROM {table} WHERE {UNIT} = ?", [unit])
+            con.execute(f"DELETE FROM {versions} WHERE table_name = ? AND unit = ?", [table, unit])
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+
+
+def ingest(
+    table: str,
+    units: Mapping[str, str | None],
+    fetch: Callable[[str, Path], None],
+    *,
+    refresh: bool = False,
+    remove_missing: bool = False,
+    max_minutes: float | None = None,
+    con=None,
+) -> Result:
+    """units のうち版が変わった単位を取得し、table（<カタログ>.<スキーマ>.<表>）の行を入れ替える。
+
+    refresh: 版が同じ単位も取り直す。配布元が版を変えずに直したときのずれを、定期的に直すため
+    remove_missing: units に無い単位の行を消す。units が配布元の全部のときだけ指定する
+    max_minutes: この時間を過ぎたら次の単位に進まず、残りを次の回に回す
+    con: 開いてある接続。渡さなければ working_catalog で開く
+    """
+    if not units:
+        raise RuntimeError(f"{table}: 単位の一覧が空")
+    catalog, schema, name = table.split(".")
+    if con is None:
+        with working_catalog(catalog) as opened:
+            return ingest(
+                table, units, fetch, refresh=refresh, remove_missing=remove_missing, max_minutes=max_minutes, con=opened
+            )
+
+    from shared.scripts import fdl_read
+
+    target = ".".join(map(_name, (catalog, schema, name)))
+    versions = ".".join(map(_name, (catalog, schema, VERSIONS)))
+    con.execute(f"CREATE SCHEMA IF NOT EXISTS {_name(catalog)}.{_name(schema)}")
+    con.execute(
+        f"CREATE TABLE IF NOT EXISTS {versions} "
+        "(table_name VARCHAR, unit VARCHAR, version VARCHAR, loaded_at TIMESTAMPTZ)"
+    )
+    known = dict(con.execute(f"SELECT unit, version FROM {versions} WHERE table_name = ?", [target]).fetchall())
+    wanted = [u for u, v in units.items() if refresh or v is None or known.get(u) != v]
+    deadline = time.monotonic() + max_minutes * 60 if max_minutes is not None else float("inf")
+    loaded: list[str] = []
+    for unit in wanted:
+        if time.monotonic() > deadline:
+            break
+        files = _fetched(fetch, unit, None if refresh else units[unit], FILES / name)
+        fdl_read.refresh(con)
+        _replace(con, target, versions, unit, units[unit], files)
+        loaded.append(unit)
+    removed = sorted(known.keys() - units.keys()) if remove_missing else []
+    if removed:
+        _remove(con, target, versions, removed)
+    result = Result(loaded, [u for u in units if u not in set(wanted)], wanted[len(loaded) :], removed)
+    logger.info(
+        "  %s: %d 単位のうち %d を入れ替え、%d は変更なし、%d は次の回、%d を削除",
+        name, len(units), len(loaded), len(result.unchanged), len(result.remaining), len(removed),
+    )
+    return result
