@@ -151,6 +151,9 @@ on:
 jobs:
   sync:
     runs-on: ${{ inputs.runs-on }}
+    outputs:
+      # checkout が取ったコミット。checkout より前で落ちたら空
+      commit: ${{ steps.checkout.outputs.commit }}
     # 置かないとランナー既定の 360 分まで走る。取得元が応答を返さなくなったときに
     # 6 時間ぶん走り切ってから打ち切られ、そのあいだ同じ concurrency group の
     # Checkpoint も止まる
@@ -181,7 +184,13 @@ jobs:
       # 呼び出し側の run が起動時に落ちるので書かない
     steps:
       - uses: actions/checkout@v5
+        id: checkout
         with:
+          # 手動とスケジュールの実行は、job が始まる時点のブランチの先頭を取る。組に分けて
+          # 順に流す実行は最後の組まで数日かかり、既定（実行を起こしたコミット）のままだと、
+          # その間に公開された新しいコードのデータを古いコードで作り直してしまう。push の
+          # 実行は、後の push に任せて止まる判定 (scripts/superseded.py) があるので既定のまま
+          ref: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref || '' }}
           # The build runs the dataset's code, the newest queria and the fdl-cli
           # scripts/build-fdl.sh names:
           # leave no token in .git/config for them
@@ -440,5 +449,5 @@ jobs:
             TITLE="Apply Failed"
           fi
           curl -s -H "Content-Type: application/json" \
-            -d "{\"embeds\": [{\"title\": \"$TITLE\", \"url\": \"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\", \"color\": 15158332, \"fields\": [{\"name\": \"Repository\", \"value\": \"${{ github.repository }}\"}, {\"name\": \"Branch\", \"value\": \"${{ github.ref_name }}\"}, {\"name\": \"Commit\", \"value\": \"${{ github.sha }}\"}, {\"name\": \"Result\", \"value\": \"$RESULT\"}]}]}" \
+            -d "{\"embeds\": [{\"title\": \"$TITLE\", \"url\": \"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\", \"color\": 15158332, \"fields\": [{\"name\": \"Repository\", \"value\": \"${{ github.repository }}\"}, {\"name\": \"Branch\", \"value\": \"${{ github.ref_name }}\"}, {\"name\": \"Commit\", \"value\": \"${{ needs.sync.outputs.commit || github.sha }}\"}, {\"name\": \"Result\", \"value\": \"$RESULT\"}]}]}" \
             "$WEBHOOK"
