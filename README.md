@@ -38,13 +38,13 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared の ma
 
 `queria-io/places` の Actions 変数 `PLACES_FDL_V2` が `true` のときだけ、
 main の Sync（`dataset_name: places`）で v1 の公開後に v2 も公開します。
-有効にするには、既存の v2 の既定バージョンと、共通 Sync から
+有効にするには、公開済みの v2 のバージョンと、共通 Sync から
 `POST /api/oidc/github/r2-credentials` を呼べる OIDC 登録が必要です。
 書き込みにはその場で取得した一時認証情報を使います。
 
 `scripts/publish_places_v2.py` は v1 の公開済みカタログのハッシュを確認し、
-同じ Parquet を参照します。説明は一時フォルダで dbt の manifest と一緒に変換します。
-v2 の既定コミットを検証して親に使い、変更がなければ同じコミットを再公開します。
+同じ Parquet を参照します。ハッシュと profile を作るため、Parquet は一時フォルダにダウンロードします。説明は一時フォルダで dbt の manifest と一緒に変換します。
+v2 の最新のコミットを検証して親に使い、変更がなければ同じコミットを再公開します。
 v2 の失敗は Sync の失敗として通知します。公開済みの v1 はそのまま残ります。
 再試行は places の Apply を再実行します。変数を外すと次回から v1 だけを公開します。
 
