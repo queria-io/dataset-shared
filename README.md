@@ -36,7 +36,7 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared の ma
 
 ### v1 と v2 の並行公開
 
-リポジトリの Actions 変数 `FDL_V2` が `true` のときは、main の Apply で v1 を公開した後に、同じ Parquet を参照する v2 も公開します。`queria-io/places` は `PLACES_FDL_V2` でも有効になります。共通の Apply から `POST /api/oidc/github/r2-credentials` を呼べる OIDC 登録が必要です。書き込みにはその場で取得した一時認証情報を使います。`directory` で渡したデータセットは 1 つずつ公開します。`city_steps` の Apply では v2 を公開しません。
+リポジトリの Actions 変数 `FDL_V2` が `true` のときは、main の Apply で v1 を公開した後に、同じ Parquet を参照する v2 も公開します。`queria-io/places` は `PLACES_FDL_V2` でも有効になります。`POST /api/oidc/github/r2-credentials` がそのリポジトリとデータセットに認証情報を発行する設定が、先に必要です。無いと 403 で v2 の公開が失敗します。書き込みにはその場で取得した一時認証情報を使います。`directory` で渡したデータセットは 1 つずつ公開します。`city_steps` の Apply では v2 を公開しません。
 
 `scripts/build-fdl.sh` が `scripts/publish_v2.py` を呼びます。説明は公開済みの v1 のカタログ（`_tabledoc`）から `scripts/describe_v2.py` が作るので、リポジトリのファイルを v2 の形に書き換える必要はありません。v2 の最新のコミットを検証して親に使い、v2 がまだ無ければ 1.0.0 から始めます。変更がなければ同じコミットを再公開します。ハッシュとプロファイルを作るため、親のコミットからデータファイルが変わったテーブルの Parquet を一時フォルダにダウンロードします。初回は全テーブルをダウンロードするので、その分のディスクが必要です。
 

@@ -97,8 +97,11 @@ def convert(found, views=frozenset()):
     }
 
     files = {}
+    with_tables = {r["schema_name"] for r in found["tables"] if (r["schema_name"], r["table_name"]) not in views}
     for row in found["schemas"]:
         name = row["schema_name"]
+        if name not in with_tables:
+            continue
         record = dict(texts.get((name, "", ""), {}))
         if row.get("hidden") is not None:
             record["hidden"] = row["hidden"]

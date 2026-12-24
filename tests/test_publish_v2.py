@@ -56,6 +56,7 @@ class PublishTest(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", download["if"])
         self.assertIn("vars.FDL_V2 == 'true'", download["if"])
         self.assertIn("sha256sum -c", download["run"])
+        self.assertIs(download["continue-on-error"], True)
         self.assertNotIn("secrets.", str(download))
         self.assertEqual(by_id["build"]["env"]["FDL_V2"], "${{ steps.fdl-v2.outputs.path }}")
         self.assertLess(steps.index(download), steps.index(by_id["build"]))
@@ -145,7 +146,11 @@ class PublishTest(unittest.TestCase):
         with (
             patch.object(publish_v2, "current_v1", return_value=(store, HEAD)),
             patch.object(publish_v2.describe_v2, "rows", return_value=()),
-            patch.object(publish_v2.describe_v2, "convert", return_value=({"name": "shop"}, {})),
+            patch.object(
+                publish_v2.describe_v2,
+                "convert",
+                return_value=({"name": "shop"}, {"hidden.yml": {"table": "main.hidden", "hidden": True}}),
+            ),
             patch.dict(sys.modules, {"fdl": fdl}),
         ):
             publish_v2.prepare(self.root, REMOTE, "shop", "version", parent, fetch)
@@ -172,13 +177,21 @@ class PublishTest(unittest.TestCase):
 
         tables = {
             "main.same": table("main/same/1.parquet"),
+            "main.hidden": table("main/hidden/1.parquet"),
+            "main.shown": table("main/shown/1.parquet"),
             "main.new": table("main/new/2.parquet"),
             "_tabledoc.tables": table("_tabledoc/tables/3.parquet"),
         }
         parent = {
             "fdl:id": DATASET_ID,
             "resources": [
-                {"name": "main.same", "fdl:files": [{"path": "tables/main/same/1.parquet"}]},
+                {
+                    "name": "main.same",
+                    "fdl:files": [{"path": "tables/main/same/1.parquet"}],
+                    "fdl:profile": {"path": "profiles/a.json"},
+                },
+                {"name": "main.hidden", "fdl:files": [{"path": "tables/main/hidden/1.parquet"}]},
+                {"name": "main.shown", "fdl:files": [{"path": "tables/main/shown/1.parquet"}]},
                 {"name": "main.new", "fdl:files": [{"path": "tables/main/new/1.parquet"}]},
             ],
         }
@@ -189,7 +202,14 @@ class PublishTest(unittest.TestCase):
             fetched.append(key)
 
         package = self.prepare(tables, parent, fetch)
-        self.assertEqual(fetched, ["tables/_tabledoc/tables/3.parquet", "tables/main/new/2.parquet"])
+        self.assertEqual(
+            fetched,
+            [
+                "tables/_tabledoc/tables/3.parquet",
+                "tables/main/shown/1.parquet",
+                "tables/main/new/2.parquet",
+            ],
+        )
         self.assertEqual(package["fdl:id"], DATASET_ID)
 
     def test_concurrent_change_stops_before_publish(self):

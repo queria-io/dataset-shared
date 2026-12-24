@@ -153,21 +153,31 @@ def prepare(root, remote, name, version, parent, fetch):
     frozen = root / "metadata.db"
     frozen.write_bytes(store.get(layout.version_metadata(head)))
     repo.check_catalog(frozen, head)
-    description, changed = [], []
-    known = {r["name"]: data_paths(r.get("fdl:files") or []) for r in (parent or {}).get("resources", [])}
-    for table, entry in index["tables"].items():
-        if table.startswith("_tabledoc."):
-            description.append(entry)
-        elif {"tables/" + p for p in data_paths(entry["files"])} != known.get(table):
-            changed.append(entry)
-    download(root, description, fetch)
+    download(root, [e for t, e in index["tables"].items() if t.startswith("_tabledoc.")], fetch)
     package, files = describe_v2.convert(*describe_v2.rows(frozen, root / "tables"))
     if package["name"] != name:
         raise ValueError(f"The description names {package['name']}, not {name}")
     package["fdl:id"] = parent["fdl:id"] if parent else new_id()
     package["fdl:ducklake"] = {"catalog": frozen.name, "path": "tables/"}
     describe_v2.write(root, package, files)
-    download(root, changed, fetch)
+
+    hidden = {r.get("table") or r.get("schema") for r in files.values() if r.get("hidden")}
+    known = {r["name"]: r for r in (parent or {}).get("resources", [])}
+
+    def reusable(table, entry):
+        before = known.get(table)
+        if before is None or data_paths(before.get("fdl:files") or []) != {
+            "tables/" + p for p in data_paths(entry["files"])
+        }:
+            return False
+        # Hidden tables have no profile, so one that is now shown needs its data.
+        return "fdl:profile" in before or table in hidden or table.split(".")[0] in hidden
+
+    download(
+        root,
+        [e for t, e in index["tables"].items() if not t.startswith("_tabledoc.") and not reusable(t, e)],
+        fetch,
+    )
 
 
 def publish(root, binary, remote, name, version, auth, read, parent):
@@ -206,6 +216,9 @@ def main(remote, version, binary):
         read, fetch = storage(auth)
         entry, parent = restore_parent(root, name, read)
         prepare(root, remote, name, version, parent, fetch)
+        # The first download of a large dataset can outlast the credentials.
+        auth = credentials(dataset[1])
+        read, _ = storage(auth)
         publish(root, binary, remote, name, version, auth, read, entry)
 
 
