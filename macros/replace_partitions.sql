@@ -73,11 +73,12 @@
 {% endmacro %}
 
 
-{#- 列の名前 (小文字) と型の並び。前の版とモデルの作るテーブルを比べる -#}
+{#- 列の名前 (小文字) と型の並び。前のバージョンとモデルの作るテーブルを比べる。
+    DuckLake は GEOMETRY の座標参照系を残さないので、座標参照系は比べない -#}
 {% macro replace_partitions_shape(columns) %}
   {%- set shape = [] -%}
   {%- for column in columns -%}
-    {%- do shape.append((column.name | lower, column.data_type | lower)) -%}
+    {%- do shape.append((column.name | lower, modules.re.sub("geometry\('[^']*'\)", "geometry", column.data_type | lower))) -%}
   {%- endfor -%}
   {{ return(shape) }}
 {% endmacro %}
