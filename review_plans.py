@@ -46,7 +46,8 @@ logger = logging.getLogger("pipelines")
 
 # 行政事業レビューのシートをテーブルにした Queria の公開データセット（queria/rssystem）。
 # 行政事業レビュー見える化サイトから直接 CSV を取ると、GitHub のランナーによっては画面の HTML が返るので、こちらを読む
-RSSYSTEM = "ducklake:https://data.queria.io/datasets/queria/rssystem/metadata.db"
+ROOT = "https://data.queria.io/datasets/queria/rssystem/"
+RSSYSTEM = f"ducklake:{ROOT}metadata.db"
 INTERVAL = 1.0
 
 # URL を path に取得し、fetch_file と同じ形の行を返す。取得できない URL（リンク切れなど）は None を返す
@@ -81,7 +82,11 @@ def review_rows(user_agent: str) -> dict[int, list[dict]]:
     agent = os.environ.get("QUERIA_USER_AGENT") or user_agent
     with duckdb.connect(config={"custom_user_agent": agent}) as con:
         con.execute("INSTALL ducklake; LOAD ducklake; INSTALL httpfs; LOAD httpfs")
-        con.execute(f"ATTACH '{RSSYSTEM}' AS rssystem (READ_ONLY)")
+        # 古いカタログはデータの置き場に data/ を指すので、tables/ に上書きする
+        con.execute(
+            f"ATTACH '{RSSYSTEM}' AS rssystem"
+            f" (READ_ONLY, DATA_PATH '{ROOT}tables/', OVERRIDE_DATA_PATH true)"
+        )
         rows = con.execute(
             "SELECT review_year, plan_title, plan_url FROM rssystem.review.related_plans"
             " ORDER BY review_year, project_id, plan_number"
