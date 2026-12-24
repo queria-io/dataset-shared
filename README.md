@@ -212,6 +212,11 @@ jobs:
 `.github/workflows/sync.yml` を各データセットリポが
 `uses: queria-io/dataset-shared/.github/workflows/sync.yml@main` で呼ぶ。
 
+同じリポジトリの job は 1 つずつ実行する。1 つのリポジトリに複数のデータセットを置き、同時に
+作るときは、`concurrency_group` に範囲の名前を渡す。同じ名前を渡した job は 1 つずつ実行する。
+同じデータセットを作る job には、いつも同じ名前を渡す（同じデータセットに同時に書くと、
+後から書いた側の push が失敗する）。
+
 Apply を打ち切るまでの分数は `timeout_minutes` で決まる。既定は 90 分で、数えるのは
 job が走り出してからの時間（`concurrency` の待ち時間は入らない）。これを超える
 データセットは自分の実測値を呼び出し側から渡す。

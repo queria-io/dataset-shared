@@ -105,6 +105,13 @@ on:
         required: false
         type: string
         default: ""
+      concurrency_group:
+        # 1 つのリポジトリに複数のデータセットを置き、それらを同時に作るリポが渡す。同じ
+        # データセットに書く job には、いつも同じ値を渡す。省略時はリポジトリの中で 1 つずつ実行する
+        description: 同時に実行しない job の範囲 (concurrency の group)
+        required: false
+        type: string
+        default: queria-catalog-write
       push_version:
         # fdl push がアップロードを終えて apply を動かすところで落ちたとき、ログの
         # ::error:: に出るバージョン ID を手動の実行で渡す。ビルドせずに apply を
@@ -170,7 +177,7 @@ jobs:
     # 走っている側は止めない。push の途中で切ると、公開されたカタログと
     # データファイルの対応が途中の状態で残る
     concurrency:
-      group: queria-catalog-write
+      group: ${{ inputs.concurrency_group }}
       cancel-in-progress: false
       # 既定の queue: single は pending を 1 つしか持てず、後から来た run が
       # 待っている run を蹴る。Checkpoint の cron は呼び出し側にあり週次か月次
