@@ -384,18 +384,6 @@ jobs:
             exit 1
           fi
 
-      - name: Preserve failed ZIP
-        if: >-
-          failure() && inputs.edinet_recovery && github.repository == 'queria-io/dataset-edinet' && github.ref == 'refs/heads/main' &&
-          env.EDINET_ZIP_PENDING == '1'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: edinet-zip-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/edinet-recovery/outgoing/
-          retention-days: 3
-          compression-level: 0
-          if-no-files-found: error
-
       - name: Check out FDL v2
         if: &places-v2 >-
           github.repository == 'queria-io/places' && github.ref == 'refs/heads/main' &&
@@ -419,6 +407,18 @@ jobs:
           echo "$FDL_SHA256  .fdl/fdl.tar.gz" | sha256sum -c -
           tar -xzf .fdl/fdl.tar.gz -C .fdl/v2-source fdl
           uv run --python 3.13 shared/scripts/publish_places_v2.py "$MAIN_VERSION"
+
+      - name: Preserve failed ZIP
+        if: >-
+          failure() && inputs.edinet_recovery && github.repository == 'queria-io/dataset-edinet' && github.ref == 'refs/heads/main' &&
+          env.EDINET_ZIP_PENDING == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: edinet-zip-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/edinet-recovery/outgoing/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
 
   notify-failure:
     runs-on: ubuntu-latest
