@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 import unittest.mock
+from datetime import date
 from pathlib import Path
 
 import duckdb
@@ -103,7 +104,7 @@ class IngestTest(unittest.TestCase):
         self.assertEqual(self.run_ingest({"a": "1", "b": "1"}, refresh=True).loaded, ["a", "b"])
         self.assertEqual(self.fetched, ["a", "b"])
         self.assertEqual(self.run_ingest({"a": "1"}).removed, [])
-        self.assertEqual(self.run_ingest({"a": "1"}, remove_missing=True).removed, ["b"])
+        self.assertEqual(self.run_ingest({"a": "1"}, remove_missing=True, max_removed=0.5).removed, ["b"])
         self.assertEqual(self.rows(), [("a", 1.0)])
         self.assertEqual(self.run_ingest({"a": "2", "c": "1"}, max_minutes=-1).remaining, ["a", "c"])
         with self.assertRaisesRegex(RuntimeError, "空"):
@@ -131,6 +132,46 @@ class IngestTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "503"):
             ingest(TABLE, dict.fromkeys("abc", "1"), fetch, workers=2)
         self.assertEqual(self.rows(), [("a",)])
+
+    def test_failed_units_keep_their_rows_and_are_fetched_again(self):
+        self.run_ingest(dict.fromkeys("abcd", "1"))
+        self.sql = {"a": "select 'new' as area, 2.0 as value", "b": "select broken"}
+        result = self.run_ingest({"a": "2", "b": "2", "c": "1", "d": "1"}, max_failed=0.25)
+        self.assertEqual((result.loaded, result.failed), (["a"], ["b"]))
+        self.assertEqual(self.rows(), [("b", 1.0), ("c", 1.0), ("d", 1.0), ("new", 2.0)])
+        del self.sql["b"]
+        self.assertEqual(self.run_ingest({"a": "2", "b": "2", "c": "1", "d": "1"}).loaded, ["b"])
+
+    def test_unit_that_lost_most_rows_is_not_replaced(self):
+        self.sql["a"] = "select range as value from range(10)"
+        self.run_ingest({"a": "1"})
+        self.sql["a"] = "select range as value from range(4)"
+        with self.assertRaisesRegex(RuntimeError, "10 から 4"):
+            self.run_ingest({"a": "2"})
+        self.assertEqual(len(self.rows()), 10)
+        self.run_ingest({"a": "2"}, min_rows=0)
+        self.assertEqual((self.fetched, len(self.rows())), (["a"], 4))
+
+    def test_removing_many_units_stops(self):
+        self.run_ingest(dict.fromkeys("abcd", "1"))
+        with self.assertRaisesRegex(RuntimeError, "4 単位のうち 2"):
+            self.run_ingest(dict.fromkeys("ab", "1"), remove_missing=True)
+        self.assertEqual(len(self.rows()), 4)
+
+    def test_unchanged_units_record_when_they_were_checked(self):
+        self.run_ingest({"a": "1"})
+        self.run_ingest({"a": "1"})
+        self.assertEqual(self.rows("select rows, checked_at > loaded_at from lake._source._units"), [(1, True)])
+
+    def test_periods(self):
+        self.assertEqual(
+            module.periods(date(2025, 11, 5), refetch_days=30, today=date(2026, 2, 10)),
+            {"2025-11": "settled", "2025-12": "settled", "2026-01": None, "2026-02": None},
+        )
+        self.assertEqual(
+            module.periods(date(2025, 1, 1), "year", refetch_days=0, today=date(2026, 2, 10)),
+            {"2025": "settled", "2026": None},
+        )
 
     def test_unit_without_files_stops(self):
         with self.assertRaisesRegex(RuntimeError, "ファイルが無い"):

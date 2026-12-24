@@ -18,9 +18,12 @@
   単位の一部だけが入った表にはならない
 - workers を指定すると、その数の単位を同時に取得する。書き込みは 1 つずつ行う
 - 取得し終えた単位のファイルは data/ingest/ に残る。やり直すと、版が同じなら取得せずに読む
+- 取得に失敗した単位と、行数が前回の半分未満に減った単位は、前の行を残して次に進む。版を記録しない
+  ので、次の回に取り直す。その数が単位の 1 割を超えたら止まる
 - 増えた列は表に足す。列の型が変わったら止まる
 
-表には単位を入れた _unit 列が付く。版は同じスキーマの _units に記録する。
+表には単位を入れた _unit 列が付く。同じスキーマの _units に、単位ごとの版・行数・取り込んだ時刻
+(loaded_at)・版を最後に確かめた時刻 (checked_at) を記録する。
 DuckDB の接続は scripts/build-fdl.sh が渡す FDL_WORKING と FDL_DATA_PATH から開く。
 """
 
@@ -31,8 +34,9 @@ import shutil
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -49,6 +53,25 @@ class Result:
     unchanged: list[str] = field(default_factory=list)  # 版が同じで取得しなかった単位
     remaining: list[str] = field(default_factory=list)  # 時間切れで次の回に残した単位
     removed: list[str] = field(default_factory=list)  # 一覧から無くなり、行を消した単位
+    failed: list[str] = field(default_factory=list)  # 取得できず、前の行を残した単位
+
+
+def periods(first: date, by: str = "month", *, refetch_days: int, today: date | None = None) -> dict[str, str | None]:
+    """first から今日までの期間を ingest の units の形で返す。by は "day"・"month"・"year"。
+
+    終わってから refetch_days 日を過ぎた期間は "settled" を版にして、1 度だけ取得する。それより新しい
+    期間は版を None にして、毎回取得する。
+    """
+    today = today or date.today()
+    length = {"day": 10, "month": 7, "year": 4}[by]
+    days = ((first + timedelta(i)) for i in range((today - first).days + 1))
+    # 同じ期間の日は後の日が残るので、期間の最後の日になる
+    last_days = {day.isoformat()[:length]: day for day in days}
+    current = today.isoformat()[:length]
+    return {
+        unit: "settled" if unit != current and (today - last).days > refetch_days else None
+        for unit, last in last_days.items()
+    }
 
 
 def _text(value: str) -> str:
@@ -103,8 +126,8 @@ def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None,
     return out
 
 
-def _fetch_ahead(fetch_unit: Callable[[str], Path], units: list[str], workers: int, deadline: float) -> Iterator[tuple[str, Path]]:
-    """単位とファイルを units の順に返す。取得は同時に workers 個まで進め、deadline を過ぎたら新しく始めない。"""
+def _fetch_ahead(fetch_unit: Callable[[str], Path], units: list[str], workers: int, deadline: float) -> Iterator[tuple[str, Future]]:
+    """単位と取得の結果を units の順に返す。取得は同時に workers 個まで進め、deadline を過ぎたら新しく始めない。"""
     waiting = deque(units)
     running: deque = deque()
     pool = ThreadPoolExecutor(workers)
@@ -116,7 +139,8 @@ def _fetch_ahead(fetch_unit: Callable[[str], Path], units: list[str], workers: i
             if not running:
                 return
             unit, future = running.popleft()
-            yield unit, future.result()
+            wait([future])
+            yield unit, future
     finally:
         pool.shutdown(cancel_futures=True)
 
@@ -141,8 +165,12 @@ def _additions(path: tuple[str, ...], old, new) -> list[tuple[tuple[str, ...], o
     ]
 
 
-def _replace(con, table: str, versions: str, unit: str, version: str | None, files: Path) -> None:
-    source = f"read_parquet({_text(str(files / '*.parquet'))}, union_by_name = true)"
+def _source(files: Path) -> str:
+    return f"read_parquet({_text(str(files / '*.parquet'))}, union_by_name = true)"
+
+
+def _replace(con, table: str, versions: str, unit: str, version: str | None, files: Path, rows: int) -> None:
+    source = _source(files)
     key = _text(unit)
     incoming = _columns(con, source)
     if UNIT in incoming:
@@ -157,16 +185,16 @@ def _replace(con, table: str, versions: str, unit: str, version: str | None, fil
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {'.'.join(map(_name, path))} {column}")
         con.execute(f"DELETE FROM {table} WHERE {UNIT} = {key}")
         con.execute(f"INSERT INTO {table} BY NAME SELECT {key} AS {UNIT}, * FROM {source}")
-        _record(con, versions, table, unit, version)
+        _record(con, versions, table, unit, version, rows)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
         raise
 
 
-def _record(con, versions: str, table: str, unit: str, version: str | None) -> None:
+def _record(con, versions: str, table: str, unit: str, version: str | None, rows: int) -> None:
     con.execute(f"DELETE FROM {versions} WHERE table_name = ? AND unit = ?", [table, unit])
-    con.execute(f"INSERT INTO {versions} VALUES (?, ?, ?, now())", [table, unit, version])
+    con.execute(f"INSERT INTO {versions} VALUES (?, ?, ?, ?, now(), now())", [table, unit, version, rows])
 
 
 def _remove(con, table: str, versions: str, units: list[str]) -> None:
@@ -190,6 +218,9 @@ def ingest(
     remove_missing: bool = False,
     max_minutes: float | None = None,
     workers: int = 1,
+    max_failed: float = 0.1,
+    min_rows: float = 0.5,
+    max_removed: float = 0.2,
     con=None,
 ) -> Result:
     """units のうち版が変わった単位を取得し、table（<カタログ>.<スキーマ>.<表>）の行を入れ替える。
@@ -198,6 +229,9 @@ def ingest(
     remove_missing: units に無い単位の行を消す。units が配布元の全部のときだけ指定する
     max_minutes: この時間を過ぎたら次の単位に進まず、残りを次の回に回す
     workers: 同時に取得する単位の数。2 以上なら fetch は複数のスレッドから呼ばれる
+    max_failed: 取得できない単位が units のこの割合を超えたら止まる
+    min_rows: 行数が前回のこの割合を下回った単位は、取得できなかったものとして扱う
+    max_removed: remove_missing で消える単位が、取り込み済みのこの割合を超えたら止まる
     con: 開いてある接続。渡さなければ working_catalog で開く
     """
     if not units:
@@ -213,6 +247,9 @@ def ingest(
                 remove_missing=remove_missing,
                 max_minutes=max_minutes,
                 workers=workers,
+                max_failed=max_failed,
+                min_rows=min_rows,
+                max_removed=max_removed,
                 con=opened,
             )
 
@@ -223,26 +260,58 @@ def ingest(
     con.execute(f"CREATE SCHEMA IF NOT EXISTS {_name(catalog)}.{_name(schema)}")
     con.execute(
         f"CREATE TABLE IF NOT EXISTS {versions} "
-        "(table_name VARCHAR, unit VARCHAR, version VARCHAR, loaded_at TIMESTAMPTZ)"
+        "(table_name VARCHAR, unit VARCHAR, version VARCHAR, rows BIGINT, loaded_at TIMESTAMPTZ, checked_at TIMESTAMPTZ)"
     )
-    known = dict(con.execute(f"SELECT unit, version FROM {versions} WHERE table_name = ?", [target]).fetchall())
-    wanted = [u for u, v in units.items() if refresh or v is None or known.get(u) != v]
+    known = {
+        unit: (version, rows)
+        for unit, version, rows in con.execute(
+            f"SELECT unit, version, rows FROM {versions} WHERE table_name = ?", [target]
+        ).fetchall()
+    }
+    removed = sorted(known.keys() - units.keys()) if remove_missing else []
+    if len(removed) > max_removed * len(known):
+        raise RuntimeError(f"{table}: 取り込み済みの {len(known)} 単位のうち {len(removed)} が一覧に無い")
+    unchanged = [u for u, v in units.items() if not refresh and v is not None and u in known and known[u][0] == v]
+    wanted = [u for u in units if u not in set(unchanged)]
     deadline = time.monotonic() + max_minutes * 60 if max_minutes is not None else float("inf")
     loaded: list[str] = []
+    failed: list[str] = []
 
     def fetch_unit(unit: str) -> Path:
         return _fetched(fetch, unit, None if refresh else units[unit], FILES / name)
 
-    for unit, files in _fetch_ahead(fetch_unit, wanted, workers, deadline):
-        fdl_read.refresh(con)
-        _replace(con, target, versions, unit, units[unit], files)
-        loaded.append(unit)
-    removed = sorted(known.keys() - units.keys()) if remove_missing else []
+    def fetched_rows(unit: str, files: Path) -> int:
+        rows = con.execute(f"SELECT count(*) FROM {_source(files)}").fetchone()[0]
+        previous = known[unit][1] if unit in known else 0
+        if rows < min_rows * previous:
+            shutil.rmtree(files)  # 次の回に取り直す
+            raise RuntimeError(f"行数が {previous} から {rows} に減った")
+        return rows
+
+    with contextlib.closing(_fetch_ahead(fetch_unit, wanted, workers, deadline)) as results:
+        for unit, future in results:
+            try:
+                files = future.result()
+                rows = fetched_rows(unit, files)
+            except Exception as error:
+                failed.append(unit)
+                logger.warning("  %s: %s を取得できない: %s", name, unit, error)
+                if len(failed) > max_failed * len(units):
+                    raise RuntimeError(f"{table}: {len(units)} 単位のうち {len(failed)} を取得できない: {error}") from error
+                continue
+            fdl_read.refresh(con)
+            _replace(con, target, versions, unit, units[unit], files, rows)
+            loaded.append(unit)
     if removed:
         _remove(con, target, versions, removed)
-    result = Result(loaded, [u for u in units if u not in set(wanted)], wanted[len(loaded) :], removed)
+    if unchanged:
+        con.execute(
+            f"UPDATE {versions} SET checked_at = now() WHERE table_name = ? AND list_contains(?::VARCHAR[], unit)",
+            [target, unchanged],
+        )
+    result = Result(loaded, unchanged, wanted[len(loaded) + len(failed) :], removed, failed)
     logger.info(
-        "  %s: %d 単位のうち %d を入れ替え、%d は変更なし、%d は次の回、%d を削除",
-        name, len(units), len(loaded), len(result.unchanged), len(result.remaining), len(removed),
+        "  %s: %d 単位のうち %d を入れ替え、%d は変更なし、%d は取得できず、%d は次の回、%d を削除",
+        name, len(units), len(loaded), len(unchanged), len(failed), len(result.remaining), len(removed),
     )
     return result
