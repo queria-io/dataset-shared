@@ -380,7 +380,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: queria-io/fdl
-          ref: 51ffa24d13584fb9ebd84e437b7304ce2b75cb6c
+          ref: 14e44a73032290f4559577807440c4bb65cd80a4 # cli-v2.0.0-alpha.1
           path: .fdl/v2-source
           persist-credentials: false
 
@@ -388,8 +388,12 @@ jobs:
         if: *places-v2
         env:
           MAIN_VERSION: ${{ steps.build.outputs.main_version }}
+          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.1/fdl-x86_64-unknown-linux-gnu.tar.gz
+          FDL_SHA256: "a2724f7d9b350d185778d7fd3d34f84f92715d8ef9ba98935108193418efe6cd"
         run: |
-          (cd .fdl/v2-source && cargo build --release --locked --bin fdl)
+          curl -fsSL --retry 5 -o .fdl/fdl.tar.gz "$FDL_URL"
+          echo "$FDL_SHA256  .fdl/fdl.tar.gz" | sha256sum -c -
+          tar -xzf .fdl/fdl.tar.gz -C .fdl/v2-source fdl
           uv run --python 3.13 shared/scripts/publish_places_v2.py "$MAIN_VERSION"
 
   notify-failure:

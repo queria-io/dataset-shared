@@ -186,7 +186,7 @@ def main(version):
         auth = credentials()
         read, fetch = storage(auth)
         download(root, version, fetch)
-        publish(root, source / "target/release/fdl", version, auth, read)
+        publish(root, source / "fdl", version, auth, read)
 
 
 if __name__ == "__main__":
