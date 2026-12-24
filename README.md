@@ -267,6 +267,9 @@ jobs:
 データセットが多く、1 つずつ job にすると matrix の上限（256）を超えるときは、`directory` に空白か改行で区切って
 複数のディレクトリを渡す。1 つの job の中で順に実行し、失敗したディレクトリがあっても残りを実行してから job を失敗にする。
 
+ディレクトリの設定や説明をコードから書くリポは、そのコマンドを `prepare` で渡す（例 `uv run python scripts/generate.py`）。
+依存を入れた後、ビルドの前に 1 回だけリポジトリ直下（`working_directory` を渡したときはそのディレクトリ）で実行する。失敗したらビルドしない。
+
 自治体の main の `sync.yml` で `city_steps: true` を渡すと、1〜10 件の `cities/`・`prefectures/` の
 ディレクトリを入力順に `Apply target 1` から `Apply target 10` までのステップで処理する。
 指定する入力は `directory` と `timeout_minutes: 180`、`city_steps` に限る。ビルドには

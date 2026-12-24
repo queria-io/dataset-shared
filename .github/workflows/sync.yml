@@ -97,6 +97,14 @@ on:
         required: false
         type: boolean
         default: false
+      prepare:
+        # データセットのディレクトリの設定や説明をコードから書くリポが渡す。依存を入れた後、
+        # ビルドの前に 1 回だけ、リポジトリ直下 (working_directory を渡したときはそのディレクトリ) で
+        # 実行する。失敗したらビルドしない
+        description: ビルドの前に実行するコマンド (例 uv run python scripts/generate.py)
+        required: false
+        type: string
+        default: ""
       push_version:
         # fdl push がアップロードを終えて apply を動かすところで落ちたとき、ログの
         # ::error:: に出るバージョン ID を手動の実行で渡す。ビルドせずに apply を
@@ -217,6 +225,13 @@ jobs:
         run: |
           uv lock --upgrade-package queria
           uv sync
+
+      - name: Prepare
+        if: inputs.prepare != ''
+        working-directory: ${{ inputs.working_directory || '.' }}
+        env:
+          PREPARE: ${{ inputs.prepare }}
+        run: bash -euo pipefail -c "$PREPARE"
 
       # 各ステップの番号は入力順。タイムアウト後にも完了した対象を判別できるようにする。
       - name: Plan city targets
