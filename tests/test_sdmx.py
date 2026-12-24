@@ -109,6 +109,11 @@ class SdmxTest(unittest.TestCase):
         # 名前の一覧のうち、値に出てきたコードだけを残す
         self.assertEqual(self.rows("codes"), [("X:PRICES", "AREA", "JPN", "Japan"), ("X:PRICES", "FREQ", "A", None)])
 
+    def test_quoted_value_after_many_rows(self):
+        plain = "".join(f"X:PRICES(1.0),A,JPN,{year},1,IX,A,\n" for year in range(1, 30001))
+        self.server.csv = HEADER + plain + 'X:PRICES(1.0),A,FRA,2025,2.5,IX,P,"a, b"\n'
+        self.assertEqual(self.convert(), 30001)
+
     def test_not_numeric_value_stops(self):
         self.server.csv = HEADER + "X:PRICES(1.0),A,JPN,2024,high,IX,A,\n"
         with self.assertRaisesRegex(ValueError, "数値でない値"):

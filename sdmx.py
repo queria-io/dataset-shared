@@ -243,7 +243,10 @@ def convert(csv_path: Path, structure: Structure, out_dir: Path, flow: Dataflow)
     con = duckdb.connect()
     try:
         con.execute(
-            f"create view rows as select * from read_csv({_quoted(str(csv_path))}, header = true, all_varchar = true)"
+            # 引用符の要る値が後ろのほうだけにあると自動判定が外れるので、CSV の書き方を決めておく
+            f"""create view rows as select * from read_csv(
+                {_quoted(str(csv_path))}, header = true, all_varchar = true, delim = ',', quote = '"', escape = '"'
+            )"""
         )
         dataflow = _quoted(flow.key)
         invalid = con.execute(
