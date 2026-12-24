@@ -1,0 +1,169 @@
+"""Write the description a published v1 catalog holds as the source files of FDL v2."""
+
+import json
+
+import duckdb
+
+SCHEMA = "https://fdl.queria.io/schemas/{}/v1.json"
+DATASET = ("homepage", "repository", "language", "update_frequency")
+
+
+def rows(catalog, data):
+    """The tables of `_tabledoc`, whose files are in the folder `data`, as lists of dicts,
+    and the views of the catalog."""
+    con = duckdb.connect()
+    con.execute("INSTALL ducklake; LOAD ducklake; INSTALL sqlite; LOAD sqlite")
+    con.execute(f"ATTACH 'ducklake:{catalog}' AS l (READ_ONLY, DATA_PATH '{data}/', OVERRIDE_DATA_PATH true)")
+    names = con.execute(
+        "SELECT table_name FROM duckdb_tables() WHERE database_name = 'l' AND schema_name = '_tabledoc'"
+    ).fetchall()
+    found = {}
+    for (name,) in names:
+        cursor = con.execute(f'SELECT * FROM l._tabledoc."{name}"')
+        keys = [c[0] for c in cursor.description]
+        found[name] = [dict(zip(keys, row)) for row in cursor.fetchall()]
+    views = con.execute(
+        "SELECT schema_name, view_name FROM duckdb_views() WHERE database_name = 'l' AND NOT internal"
+    ).fetchall()
+    con.close()
+    if not found.get("dataset"):
+        raise ValueError("The catalog has no _tabledoc description")
+    return found, set(views)
+
+
+def place(row):
+    return tuple(row.get(k) or "" for k in ("schema_name", "table_name", "column_name"))
+
+
+def present(row, *keys):
+    return {k: row[k] for k in keys if row.get(k) not in (None, "", False)}
+
+
+def convert(found, views=frozenset()):
+    """The dataset's properties, and the other source files by path."""
+    listed = views - {(r["schema_name"], r["table_name"]) for r in found["tables"] if r["hidden"]}
+    if listed:
+        names = ", ".join(sorted(map(".".join, listed)))
+        raise ValueError(f"FDL v2 does not distribute views, make them tables: {names}")
+    values = {r["key"]: r["value"] for r in found["dataset"]}
+    texts = {}
+    for row in found["descriptions"]:
+        for key in ("title", "description"):
+            if row[key]:
+                words = texts.setdefault(place(row), {}).setdefault(key, {})
+                if row["language"] in words:
+                    raise ValueError(f"{'.'.join(place(row))} has two texts for {key}")
+                words[row["language"]] = row[key]
+    for table, key, column in (("topics", "topics", "topic"), ("synonyms", "synonyms", "synonym")):
+        for row in found[table]:
+            texts.setdefault(place(row), {}).setdefault(key, {}).setdefault(row["language"], []).append(row[column])
+
+    licenses = {
+        r["id"]: {
+            "id": r["id"],
+            **{k: v for k, v in r.items() if k != "id" and v is not None},
+        }
+        for r in found["licenses"]
+    }
+    sources = {r["id"]: present(r, "id", "title", "url") for r in found["sources"]}
+
+    def ordered(table, column, at):
+        own = [r for r in found[table] if (r["schema_name"], r["table_name"]) == at]
+        return [r[column] for r in sorted(own, key=lambda r: r["position"])]
+
+    def details(at, start, end):
+        out = {
+            "licenses": [licenses.get(i, {"id": i}) for i in ordered("table_licenses", "license_id", at)],
+            "sources": [sources.get(i, {"id": i}) for i in ordered("table_sources", "source_id", at)],
+            "spatial_coverage": ordered("table_areas", "area", at),
+            "temporal_coverage": {k: v for k, v in (("start", start), ("end", end)) if v},
+        }
+        return {k: v for k, v in out.items() if v}
+
+    roles = {}
+    for row in found["contributor_roles"]:
+        roles.setdefault(row["contributor_id"], []).append(row["role"])
+    contributors = [
+        {**present(r, "id", "title", "url"), **({"roles": sorted(roles[r["id"]])} if r["id"] in roles else {})}
+        for r in sorted(found["contributors"], key=lambda r: r["position"])
+    ]
+    package = {
+        "$schema": SCHEMA.format("dataset"),
+        "name": values["name"],
+        **texts.get(("", "", ""), {}),
+        **{k: values[k] for k in DATASET if values.get(k)},
+        **details(("", ""), values.get("temporal_start"), values.get("temporal_end")),
+        **({"contributors": contributors} if contributors else {}),
+    }
+
+    files = {}
+    for row in found["schemas"]:
+        name = row["schema_name"]
+        record = dict(texts.get((name, "", ""), {}))
+        if row.get("hidden") is not None:
+            record["hidden"] = row["hidden"]
+        if record:
+            files[f"schemas/{name}.fdl.yml"] = {"$schema": SCHEMA.format("schema"), "schema": name, **record}
+
+    columns = {}
+    for row in found["columns"]:
+        columns.setdefault((row["schema_name"], row["table_name"]), {})[row["column_name"]] = row
+    for at in texts:
+        if at[2]:
+            columns.setdefault(at[:2], {}).setdefault(at[2], {})
+    metrics = {}
+    for row in found["metrics"]:
+        metric = {"name": row["metric_name"], **present(row, "agg", "expr", "description")}
+        metrics.setdefault((row["schema_name"], row["table_name"]), []).append(metric)
+    for row in found["tables"]:
+        at = (row["schema_name"], row["table_name"])
+        if at in views:
+            continue
+        own = columns.get(at, {})
+        key = [(c["key_position"], n) for n, c in own.items() if c.get("key_position") is not None]
+        described = []
+        for name, column in own.items():
+            record = {
+                **texts.get((*at, name), {}),
+                **present(column, "entity", "dimension", "granularity", "asset"),
+            }
+            if record:
+                described.append({"name": name, **record})
+        record = {
+            **texts.get((*at, ""), {}),
+            **({"hidden": True} if row["hidden"] else {}),
+            **({"primary_key": [name for _, name in sorted(key)]} if key else {}),
+            **details(at, row["temporal_start"], row["temporal_end"]),
+            **({"columns": described} if described else {}),
+            **({"metrics": metrics[at]} if at in metrics else {}),
+        }
+        if record:
+            files["descriptions/{}/{}.fdl.yml".format(*at)] = {
+                "$schema": SCHEMA.format("table"),
+                "table": ".".join(at),
+                **record,
+            }
+    # FDL v2 takes a table's source file from a dbt manifest.
+    models = {
+        f"{r['schema_name']}.{r['table_name']}": {
+            "resource_type": "model",
+            "schema": r["schema_name"],
+            "name": r["table_name"],
+            "original_file_path": r["source_path"],
+            "config": {"materialized": "table"},
+        }
+        for r in found["tables"]
+        if r["source_path"] and (r["schema_name"], r["table_name"]) not in views
+    }
+    if models:
+        package["fdl:dbt"] = {"manifest": "target/manifest.json"}
+        files["target/manifest.json"] = {"nodes": models}
+    return package, files
+
+
+def write(root, package, files):
+    # JSON is also YAML.
+    for path, record in {"datapackage.json": package, **files}.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
