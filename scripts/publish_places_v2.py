@@ -36,7 +36,8 @@ def credentials():
     return answer
 
 
-def reader(auth):
+def storage(auth):
+    """Read an object of the dataset, or download one to a file."""
     import boto3
 
     store = urlsplit(auth["store"])
@@ -55,19 +56,24 @@ def reader(auth):
         obj = client.get_object(Bucket=store.netloc, Key=store.path[1:] + key)
         return obj["Body"].read()
 
-    return read
+    def fetch(key, path):
+        client.download_file(store.netloc, store.path[1:] + key, str(path))
 
+    return read, fetch
 
-def default_entry(read):
+def latest_entry(read):
+    """The version with the highest number, which readers get."""
     listing = json.loads(read("datapackage.json"))
-    entries = [r for r in listing["resources"] if r.get("fdl:default") is True]
-    if listing["name"] != "places" or len(entries) != 1 or entries[0].get("fdl:withdrawn"):
-        raise ValueError("Expected one live default version of places")
-    return entries[0]
+    if listing["name"] != "places" or not listing["resources"]:
+        raise ValueError("Expected published versions of places")
+    entry = max(listing["resources"], key=lambda r: tuple(map(int, r["fdl:version"].split("."))))
+    if entry.get("fdl:withdrawn"):
+        raise ValueError("Expected a live latest version of places")
+    return entry
 
 
 def restore_parent(root, read):
-    entry = default_entry(read)
+    entry = latest_entry(read)
     parent = str(UUID(entry["fdl:commit"]))
     key = f"commits/{parent}.json"
     if key != entry["path"]:
@@ -128,14 +134,34 @@ def prepare(root, source, version):
     package.write_text(json.dumps(config))
 
 
+def download(root, version, fetch):
+    """Put the data files where `fdl commit` reads them for hashes and profiles."""
+    from fdl import diff
+
+    store, head = current_v1(version)
+    index = diff.indexed(store, head)
+    if not index:
+        raise ValueError("places main lists no tables")
+    files = [f for t in index["tables"].values() for f in t["files"]]
+    files += [f["deletes"] for f in files if f.get("deletes")]
+    for file in files:
+        path = root / "tables" / file["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fetch("tables/" + file["path"], path)
+        if path.stat().st_size != file["bytes"]:
+            raise ValueError(f"{file['path']} differs from the published version")
+
+
 def publish(root, binary, version, auth, read):
+    _, head = current_v1(version)
     parent = restore_parent(root, read)
     package = root / "datapackage.json"
     config = json.loads(package.read_bytes())
     config["fdl:publish"] = {"remote": {"url": REMOTE, "store": auth["store"]}}
     package.write_text(json.dumps(config))
     env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ}
-    subprocess.run([binary, "commit"], cwd=root, env=env, check=True)
+    commit = [binary, "commit", "-m", head.message]
+    subprocess.run(commit, cwd=root, env=dict(env, FDL_AUTHOR_NAME=head.author["name"]), check=True)
     env = dict(
         env,
         AWS_ACCESS_KEY_ID=auth["access_key_id"],
@@ -146,7 +172,7 @@ def publish(root, binary, version, auth, read):
     )
     subprocess.run([binary, "push"], cwd=root, env=env, check=True)
     current_v1(version)
-    if default_entry(read) != parent:
+    if latest_entry(read) != parent:
         raise RuntimeError("places v2 changed during push")
     # Also run on an unchanged HEAD to repair an interrupted REST config update.
     subprocess.run([binary, "publish"], cwd=root, env=env, check=True)
@@ -158,7 +184,9 @@ def main(version):
         root = Path(tmp)
         prepare(root, source, version)
         auth = credentials()
-        publish(root, source / "target/debug/fdl", version, auth, reader(auth))
+        read, fetch = storage(auth)
+        download(root, version, fetch)
+        publish(root, source / "target/release/fdl", version, auth, read)
 
 
 if __name__ == "__main__":
