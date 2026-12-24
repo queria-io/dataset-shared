@@ -6,6 +6,7 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -107,6 +108,29 @@ class IngestTest(unittest.TestCase):
         self.assertEqual(self.run_ingest({"a": "2", "c": "1"}, max_minutes=-1).remaining, ["a", "c"])
         with self.assertRaisesRegex(RuntimeError, "空"):
             self.run_ingest({}, remove_missing=True)
+
+    def test_workers_fetch_at_the_same_time_and_insert_in_order(self):
+        together = threading.Barrier(3, timeout=10)
+
+        def fetch(unit, out):
+            together.wait()  # 3 つがそろうまで進まない
+            with duckdb.connect() as con:
+                con.sql(f"select '{unit}' as area").write_parquet(str(out / "0.parquet"))
+
+        result = ingest(TABLE, dict.fromkeys("abcdef", "1"), fetch, workers=3)
+        self.assertEqual(result.loaded, list("abcdef"))
+        self.assertEqual(self.rows(), [(unit,) for unit in "abcdef"])
+
+    def test_failed_fetch_keeps_the_units_before_it(self):
+        def fetch(unit, out):
+            if unit == "b":
+                raise RuntimeError("503")
+            with duckdb.connect() as con:
+                con.sql(f"select '{unit}' as area").write_parquet(str(out / "0.parquet"))
+
+        with self.assertRaisesRegex(RuntimeError, "503"):
+            ingest(TABLE, dict.fromkeys("abc", "1"), fetch, workers=2)
+        self.assertEqual(self.rows(), [("a",)])
 
     def test_unit_without_files_stops(self):
         with self.assertRaisesRegex(RuntimeError, "ファイルが無い"):

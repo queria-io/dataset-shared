@@ -16,6 +16,7 @@
   表の全体が大きくても、メモリは 1 単位分しか使わない
 - 消して入れるのと版の記録は、単位ごとに 1 つのトランザクションで行う。途中で止まっても、
   単位の一部だけが入った表にはならない
+- workers を指定すると、その数の単位を同時に取得する。書き込みは 1 つずつ行う
 - 取得し終えた単位のファイルは data/ingest/ に残る。やり直すと、版が同じなら取得せずに読む
 - 増えた列は表に足す。列の型が変わったら止まる
 
@@ -28,7 +29,9 @@ import logging
 import os
 import shutil
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote
@@ -100,6 +103,24 @@ def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None,
     return out
 
 
+def _fetch_ahead(fetch_unit: Callable[[str], Path], units: list[str], workers: int, deadline: float) -> Iterator[tuple[str, Path]]:
+    """単位とファイルを units の順に返す。取得は同時に workers 個まで進め、deadline を過ぎたら新しく始めない。"""
+    waiting = deque(units)
+    running: deque = deque()
+    pool = ThreadPoolExecutor(workers)
+    try:
+        while waiting or running:
+            while waiting and len(running) < workers and time.monotonic() <= deadline:
+                unit = waiting.popleft()
+                running.append((unit, pool.submit(fetch_unit, unit)))
+            if not running:
+                return
+            unit, future = running.popleft()
+            yield unit, future.result()
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
 def _columns(con, relation: str) -> dict:
     """列の名前 → DuckDB の型。"""
     query = con.sql(f"SELECT * FROM {relation} LIMIT 0")
@@ -168,6 +189,7 @@ def ingest(
     refresh: bool = False,
     remove_missing: bool = False,
     max_minutes: float | None = None,
+    workers: int = 1,
     con=None,
 ) -> Result:
     """units のうち版が変わった単位を取得し、table（<カタログ>.<スキーマ>.<表>）の行を入れ替える。
@@ -175,6 +197,7 @@ def ingest(
     refresh: 版が同じ単位も取り直す。配布元が版を変えずに直したときのずれを、定期的に直すため
     remove_missing: units に無い単位の行を消す。units が配布元の全部のときだけ指定する
     max_minutes: この時間を過ぎたら次の単位に進まず、残りを次の回に回す
+    workers: 同時に取得する単位の数。2 以上なら fetch は複数のスレッドから呼ばれる
     con: 開いてある接続。渡さなければ working_catalog で開く
     """
     if not units:
@@ -183,7 +206,14 @@ def ingest(
     if con is None:
         with working_catalog(catalog) as opened:
             return ingest(
-                table, units, fetch, refresh=refresh, remove_missing=remove_missing, max_minutes=max_minutes, con=opened
+                table,
+                units,
+                fetch,
+                refresh=refresh,
+                remove_missing=remove_missing,
+                max_minutes=max_minutes,
+                workers=workers,
+                con=opened,
             )
 
     from shared.scripts import fdl_read
@@ -199,10 +229,11 @@ def ingest(
     wanted = [u for u, v in units.items() if refresh or v is None or known.get(u) != v]
     deadline = time.monotonic() + max_minutes * 60 if max_minutes is not None else float("inf")
     loaded: list[str] = []
-    for unit in wanted:
-        if time.monotonic() > deadline:
-            break
-        files = _fetched(fetch, unit, None if refresh else units[unit], FILES / name)
+
+    def fetch_unit(unit: str) -> Path:
+        return _fetched(fetch, unit, None if refresh else units[unit], FILES / name)
+
+    for unit, files in _fetch_ahead(fetch_unit, wanted, workers, deadline):
         fdl_read.refresh(con)
         _replace(con, target, versions, unit, units[unit], files)
         loaded.append(unit)
