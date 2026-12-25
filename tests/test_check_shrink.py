@@ -59,6 +59,12 @@ class ShrunkTest(unittest.TestCase):
         found = check_shrink.shrunk({"a.t": (100, {"v": 5, "w": 5})}, {"a.t": (100, {"v": 100, "w": 25})}, set())
         self.assertEqual(found, ["a.t.v: 5% null -> 100% null"])
 
+    def test_small_table_fails_only_when_it_comes_out_empty(self):
+        before = {"a.files": (4, {"v": 0}), "a.codes": (99, {})}
+        self.assertEqual(check_shrink.shrunk(before, {"a.files": (3, {"v": 3}), "a.codes": (1, {})}, set()), [])
+        found = check_shrink.shrunk(before, {"a.files": (0, {}), "a.codes": (99, {})}, set())
+        self.assertEqual(found, ["a.files: 4 rows -> 0 rows"])
+
     def test_rows_added_without_a_value_are_not_a_loss(self):
         self.assertEqual(check_shrink.shrunk({"a.t": (1, {"v": 0})}, {"a.t": (14, {"v": 13})}, set()), [])
 
