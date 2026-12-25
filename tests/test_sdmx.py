@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import duckdb
@@ -56,7 +57,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.seen.append((self.path, self.headers["Accept"]))
-        body = (self.server.csv if "/data/" in self.path else STRUCTURE).encode()
+        if "/data/" in self.path:
+            body = (self.server.truncated.pop() if self.server.truncated else self.server.csv).encode()
+        else:
+            body = STRUCTURE.encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -66,7 +70,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 class SdmxTest(unittest.TestCase):
     def setUp(self):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self.server.seen, self.server.csv = [], CSV
+        self.server.seen, self.server.csv, self.server.truncated = [], CSV, []
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -123,6 +127,11 @@ class SdmxTest(unittest.TestCase):
         self.server.csv = "DATAFLOW,FREQ,TIME_PERIOD,OBS_VALUE\nX,A,2024,1\n"
         with self.assertRaisesRegex(ValueError, "AREA"):
             self.convert()
+
+    def test_truncated_row_is_fetched_again(self):
+        self.server.truncated = [CSV[: CSV.index("2025")]]
+        with unittest.mock.patch("shared.fetch.time.sleep"), self.assertLogs("pipelines", "WARNING"):
+            self.assertEqual(self.convert(), 2)
 
     def test_data_accept(self):
         self.source.data_accept = "text/csv"

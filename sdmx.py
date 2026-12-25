@@ -24,6 +24,7 @@
 """
 
 import csv
+import http.client
 import logging
 import shutil
 import time
@@ -192,6 +193,20 @@ def structure(source: Source, flow: Dataflow) -> Structure:
     )
 
 
+def _check_last_row(path: Path) -> None:
+    """最後の行が途中で切れていたら IncompleteRead を投げる（request が取り直す）。
+
+    本文の途中で切れても、正常に終わった応答として届くことがある。
+    """
+    with open(path, "rb") as f:
+        header = f.readline()
+        size = f.seek(0, 2)
+        f.seek(max(0, size - (1 << 16)))
+        last = f.read().rpartition(b"\n")[2]
+    if last and last.count(b",") < header.count(b","):
+        raise http.client.IncompleteRead(last)
+
+
 def download(source: Source, flow: Dataflow, path: Path, key: str = "all", timeout: float = 1800) -> None:
     """データフローの値を SDMX-CSV で path に書く。本文は少しずつ書く（大きいデータフローは数百 MB）。"""
     url = f"{source.base_url.rstrip('/')}/data/{quote(flow.agency)},{quote(flow.id)},{quote(flow.version)}/{key}"
@@ -204,6 +219,7 @@ def download(source: Source, flow: Dataflow, path: Path, key: str = "all", timeo
         def write(response) -> None:
             with open(tmp, "wb") as f:
                 shutil.copyfileobj(response, f, 1 << 20)
+            _check_last_row(tmp)
 
         request(req, write, timeout=timeout)
 
