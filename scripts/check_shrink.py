@@ -9,7 +9,8 @@ file is read.
 
 A table fails when
 - it held rows before and holds fewer than 80% of them now, or
-- a column's share of nulls rose by more than 20 points.
+- a column's share of nulls rose by more than 20 points and it holds fewer values than
+  before. Rows added without a value in the column lose nothing, so they do not count.
 
 A table the build dropped, a new table and a new column are not compared.
 
@@ -84,7 +85,7 @@ def shrunk(before: Stats, after: Stats, allowed: set[str]) -> list[str]:
             if column not in now_nulls or not now_rows:
                 continue
             share, now_share = was / rows, now_nulls[column] / now_rows
-            if now_share - share > NULLS_ADDED:
+            if now_share - share > NULLS_ADDED and now_rows - now_nulls[column] < rows - was:
                 found.append(f"{table}.{column}: {share:.0%} null -> {now_share:.0%} null")
     return found
 

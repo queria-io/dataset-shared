@@ -59,6 +59,13 @@ class ShrunkTest(unittest.TestCase):
         found = check_shrink.shrunk({"a.t": (100, {"v": 5, "w": 5})}, {"a.t": (100, {"v": 100, "w": 25})}, set())
         self.assertEqual(found, ["a.t.v: 5% null -> 100% null"])
 
+    def test_rows_added_without_a_value_are_not_a_loss(self):
+        self.assertEqual(check_shrink.shrunk({"a.t": (1, {"v": 0})}, {"a.t": (14, {"v": 13})}, set()), [])
+
+    def test_values_lost_while_rows_were_added(self):
+        found = check_shrink.shrunk({"a.t": (100, {"v": 0})}, {"a.t": (120, {"v": 60})}, set())
+        self.assertEqual(found, ["a.t.v: 0% null -> 50% null"])
+
     def test_dropped_new_and_empty_tables_are_not_compared(self):
         before = {"a.gone": (10, {}), "a.empty": (0, {})}
         after = {"a.empty": (0, {}), "a.new": (0, {})}
