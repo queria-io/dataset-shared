@@ -30,6 +30,8 @@
 #   FDL_ALLOW_EMPTY  1 to make a version even when the tables hold the same rows as the last one
 #                (fdl commit --allow-empty). For a change that only rewrites the files, such as
 #                the row group size or the compression (the Apply passes it with allow_empty)
+#   FDL_ALLOW_SHRINK  the tables that may lose many of their rows or values in this build, as schema.table
+#                separated by spaces, or * for every table (scripts/check_shrink.py)
 #   FDL_ASSETS   a folder with the files the asset columns point at (linked into the folder fdl commit --assets takes).
 #                Default: data/assets of the dataset's folder, when the build made it
 #   FDL_UNDESCRIBED  hidden: tables with no description (no table file) are hidden from lists and search on Queria
@@ -285,6 +287,8 @@ build() {
     fi
     # 前に手元で回した dbt の manifest を読まないように、ビルドの前に消す
     rm -f target/manifest.json
+    # The catalog as the last version left it, to compare the build's tables with (check_shrink.py).
+    before="$(python3 "$(dirname "$0")/check_shrink.py" snapshot)"
     if [ -n "$selected" ] && [ "$selected" != none ]; then
         echo "running only these dbt models: $selected"
         FDL_SELECT="$selected" uv run "$@"
@@ -314,6 +318,9 @@ PY
         # Names that break README.md「名前」 are printed; NAMES_STRICT=1 stops the build on them.
         uv run python "$(dirname "$0")/check_names.py" target/manifest.json "$name" ${NAMES_STRICT:+--strict}
     fi
+    # A table that lost many of its rows or values since the last version stops the build
+    # before fdl commit: FDL_ALLOW_SHRINK names the tables that may (README.md「行や値が大きく減ったとき」).
+    python3 "$(dirname "$0")/check_shrink.py" check "$before"
     trailer="$(uv run python "$(dirname "$0")/built_from.py" trailer)"
 }
 

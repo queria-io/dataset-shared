@@ -382,6 +382,9 @@ jobs:
           # データを書かないので、消すのにかかる 2 分ほどを省く
           FDL_FREE_DISK: ${{ inputs.free_disk && '1' || '' }}
           FDL_ALLOW_EMPTY: ${{ inputs.allow_empty && '1' || '' }}
+          # 行や値が大きく減ってよいテーブル (scripts/check_shrink.py)。意図した削除のときだけ、
+          # 呼び出したリポジトリの変数 FDL_ALLOW_SHRINK に入れ、公開できたら消す
+          FDL_ALLOW_SHRINK: ${{ vars.FDL_ALLOW_SHRINK }}
           FDL_CHANGED_ONLY: ${{ inputs.changed_only && '1' || '' }}
           FDL_CHANGED_DIRECTORIES: ${{ inputs.changed_directories && '1' || '' }}
           FDL_PUSH_VERSION: ${{ inputs.push_version }}
