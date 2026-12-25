@@ -15,7 +15,7 @@ PACKAGE_DIR = Path(tempfile.mkdtemp())
 (PACKAGE_DIR / "shared").symlink_to(ROOT)
 sys.path.insert(0, str(PACKAGE_DIR))
 
-from shared import council_materials, white_papers
+from shared import council_materials
 from shared.council_materials import Site
 from shared.white_papers import WhitePaper, edition_links, find_edition
 
