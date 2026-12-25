@@ -44,6 +44,10 @@ on:
         required: false
         type: boolean
         default: false
+      edinet_recovery:
+        description: 公開可能な原本を転送失敗時だけ退避する（main の Apply 専用）
+        type: boolean
+        default: false
       city_steps:
         description: 自治体の組の処理を対象ごとのステップに分ける
         type: boolean
@@ -342,6 +346,14 @@ jobs:
         env: *city-env
         run: *city-build
 
+      - name: Fetch recovery artifacts
+        if: inputs.edinet_recovery && github.repository == 'queria-io/dataset-edinet' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m edinet.recovery
+          echo "EDINET_RECOVERY_DIR=$RUNNER_TEMP/edinet-recovery" >> "$GITHUB_ENV"
+
       # v1 の公開に続けて v2 も公開するリポ (scripts/publish_v2.py)。取得に失敗しても v1 は公開し、
       # v2 の公開の段階で失敗させる
       - name: Download FDL v2
@@ -422,6 +434,18 @@ jobs:
             echo "::error::failed:$failed"
             exit 1
           fi
+
+      - name: Preserve failed ZIP
+        if: >-
+          failure() && inputs.edinet_recovery && github.repository == 'queria-io/dataset-edinet' && github.ref == 'refs/heads/main' &&
+          env.EDINET_ZIP_PENDING == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: edinet-zip-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/edinet-recovery/outgoing/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
 
   notify-failure:
     runs-on: ubuntu-latest
