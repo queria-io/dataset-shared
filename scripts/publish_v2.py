@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["boto3==1.45.7", "duckdb==1.5.6", "fdl-cli==0.49.0"]
+# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.49.0"]
 # ///
 """Publish the version that a build put on v1's main as FDL v2 too, on the same data files."""
 
