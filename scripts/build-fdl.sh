@@ -409,6 +409,8 @@ if [ "$status" != 0 ] && [ -n "$skipped" ]; then
     run_load || status=$?
 fi
 [ "$status" = 0 ] || exit "$status"
+# The tables the pipelines keep for themselves (_source and the like) stay out of Queria's lists.
+uv run python "$(dirname "$0")/hide_internal.py" "$work"
 # The description of earlier versions, in the _meta or _queria schema, is replaced by _tabledoc.
 uv run python - "$work" <<'PY'
 import sys
