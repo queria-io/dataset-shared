@@ -16,13 +16,16 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from uuid import UUID
 
 import describe_v2
 import queria_token
 
-EXCHANGE = "https://queria.io/api/oidc/github/r2-credentials"
+QUERIA = "https://queria.io"
+EXCHANGE = QUERIA + "/api/oidc/github/r2-credentials"
 
 
 def credentials(dataset):
@@ -36,6 +39,30 @@ def credentials(dataset):
             raise ValueError("Invalid temporary credentials")
         print("::add-mask::" + value.replace("%", "%25"), flush=True)
     return answer
+
+
+def show(dataset, commit):
+    """Make Queria show the version of v1 or commit of v2, and its readers read it. A push
+    to v1's main makes it show v1, so this runs after every build. If it fails, the next
+    run sends it again."""
+    token = queria_token._github_oidc_token(QUERIA)
+    if not token:
+        raise RuntimeError("GitHub OIDC is required to show FDL v2 on Queria")
+    token = queria_token._post(QUERIA + "/api/oidc/github/token", {"token": token})["token"]
+    if not token or "\n" in token or "\r" in token:
+        raise ValueError("Invalid temporary token")
+    print("::add-mask::" + token.replace("%", "%25"), flush=True)
+    request = Request(
+        f"{QUERIA}/api/datasets/{dataset}/publish",
+        json.dumps({"version_id": commit}).encode(),
+        {"Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": "dataset-shared"},
+    )
+    try:
+        with urlopen(request, timeout=120) as answer:
+            answer.read()
+    except HTTPError as error:
+        reason = error.read().decode(errors="replace")
+        raise RuntimeError(f"Queria does not show {commit}: {error.code} {reason}") from None
 
 
 def storage(auth):
@@ -280,6 +307,11 @@ def main(remote, version, binary):
         auth = credentials(dataset[1])
         read, *_ = storage(auth)
         publish(root, binary, remote, name, version, auth, read, entry)
+        readers = os.environ.get("FDL_V2_READERS")
+        if readers == "true":
+            show(dataset[1], (root / ".fdl/HEAD").read_text().strip())
+        elif readers == "false":
+            show(dataset[1], version)
 
 
 if __name__ == "__main__":

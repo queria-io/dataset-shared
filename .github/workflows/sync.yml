@@ -369,6 +369,7 @@ jobs:
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
           FDL_V2: ${{ steps.fdl-v2.outputs.path }}
+          FDL_V2_READERS: ${{ vars.FDL_V2_READERS }}
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}
           REINFOLIB_API_KEY: ${{ secrets.REINFOLIB_API_KEY }}
           EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}

@@ -75,6 +75,44 @@ class PublishTest(unittest.TestCase):
             ["::add-mask::test-id", "::add-mask::test-secret", "::add-mask::test-token"],
         )
 
+    def test_queria_is_told_what_to_show_only_if_asked(self):
+        def commit(root, *_):
+            (root / ".fdl").mkdir()
+            (root / ".fdl/HEAD").write_text(PARENT + "\n")
+
+        for readers, shown in (("", None), ("true", PARENT), ("false", "version")):
+            with (
+                patch.dict(os.environ, {"FDL_V2_READERS": readers}),
+                patch.object(publish_v2, "credentials", return_value=AUTH),
+                patch.object(publish_v2, "storage", return_value=(None, None, None)),
+                patch.object(publish_v2, "restore_parent", return_value=(None, None)),
+                patch.object(publish_v2, "prepare"),
+                patch.object(publish_v2, "publish", side_effect=commit),
+                patch.object(publish_v2, "show") as show,
+            ):
+                publish_v2.main(REMOTE, "version", "fdl")
+            self.assertEqual(show.call_args_list, [call("queria/shop", shown)] if shown else [])
+
+    def test_queria_shows_the_commit_or_the_build_fails(self):
+        with (
+            patch.object(publish_v2.queria_token, "_github_oidc_token", return_value="jwt") as oidc,
+            patch.object(publish_v2.queria_token, "_post", return_value={"token": "secret"}) as post,
+            patch.object(publish_v2, "urlopen") as opened,
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            publish_v2.show("queria/shop", PARENT)
+            refusal = publish_v2.HTTPError("", 409, "", {}, io.BytesIO(b"version_outdated"))
+            opened.side_effect = refusal
+            with self.assertRaisesRegex(RuntimeError, "409 version_outdated"):
+                publish_v2.show("queria/shop", PARENT)
+        oidc.assert_called_with("https://queria.io")
+        post.assert_called_with("https://queria.io/api/oidc/github/token", {"token": "jwt"})
+        self.assertEqual(output.getvalue().splitlines()[0], "::add-mask::secret")
+        request = opened.call_args_list[0].args[0]
+        self.assertEqual(request.full_url, "https://queria.io/api/datasets/queria/shop/publish")
+        self.assertEqual(json.loads(request.data), {"version_id": PARENT})
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
     def publish(self):
         entry, _ = publish_v2.restore_parent(self.root, "shop", self.read)
         publish_v2.publish(self.root, "fdl", REMOTE, "shop", "version", AUTH, self.read, entry)
