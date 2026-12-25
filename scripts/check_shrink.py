@@ -11,6 +11,10 @@ A table fails when
 - it held rows before and holds fewer than 80% of them now, or
 - a column's share of nulls rose by more than 20 points.
 
+A table that held fewer than 100 rows fails only when it comes out empty: one row
+more or less (a list of downloaded files, a code list) moves its shares too far to tell
+a loss from an ordinary update.
+
 A table the build dropped, a new table and a new column are not compared.
 
 FDL_ALLOW_SHRINK names the tables that may shrink in this build, as `schema.table`
@@ -29,6 +33,7 @@ import sys
 
 ROWS_KEPT = 0.8
 NULLS_ADDED = 0.2
+SMALL = 100
 
 Stats = dict[str, tuple[int, dict[str, int]]]
 
@@ -77,8 +82,10 @@ def shrunk(before: Stats, after: Stats, allowed: set[str]) -> list[str]:
         if table.startswith("_") or table in allowed or "*" in allowed or table not in after or not rows:
             continue
         now_rows, now_nulls = after[table]
-        if now_rows < rows * ROWS_KEPT:
+        if now_rows < rows * ROWS_KEPT and (rows >= SMALL or not now_rows):
             found.append(f"{table}: {rows} rows -> {now_rows} rows")
+            continue
+        if rows < SMALL:
             continue
         for column, was in sorted(nulls.items()):
             if column not in now_nulls or not now_rows:
