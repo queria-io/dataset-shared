@@ -92,6 +92,13 @@ on:
         required: false
         type: boolean
         default: false
+      allow_shrink:
+        # 品質の指摘のように、元のデータが良くなると行が減るテーブルを持つ呼び出し側が渡す
+        # (scripts/check_shrink.py)
+        description: いつでも行や値が減ってよいテーブル（schema.table を空白区切り）
+        required: false
+        type: string
+        default: ""
       changed_directories:
         # 呼び出し側が、main への push ではその push で変わったディレクトリだけを directory に
         # 渡すときに true にする。後の push の run は他のディレクトリを作らないので、この
@@ -395,9 +402,10 @@ jobs:
           # データを書かないので、消すのにかかる 2 分ほどを省く
           FDL_FREE_DISK: ${{ inputs.free_disk && '1' || '' }}
           FDL_ALLOW_EMPTY: ${{ inputs.allow_empty && '1' || '' }}
-          # 行や値が大きく減ってよいテーブル (scripts/check_shrink.py)。意図した削除のときだけ、
-          # 呼び出したリポジトリの変数 FDL_ALLOW_SHRINK に入れ、公開できたら消す
-          FDL_ALLOW_SHRINK: ${{ vars.FDL_ALLOW_SHRINK }}
+          # 行や値が大きく減ってよいテーブル (scripts/check_shrink.py)。いつでも減ってよいものは入力の
+          # allow_shrink で受け取る。意図した削除のときだけのものは、呼び出したリポジトリの変数
+          # FDL_ALLOW_SHRINK に入れ、公開できたら消す
+          FDL_ALLOW_SHRINK: ${{ inputs.allow_shrink }} ${{ vars.FDL_ALLOW_SHRINK }}
           FDL_CHANGED_ONLY: ${{ inputs.changed_only && '1' || '' }}
           FDL_CHANGED_DIRECTORIES: ${{ inputs.changed_directories && '1' || '' }}
           FDL_PUSH_VERSION: ${{ inputs.push_version }}
