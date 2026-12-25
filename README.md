@@ -274,6 +274,18 @@ jobs:
 
 手元で流すときは `FDL_TOKEN` か `queria login` を使います。
 
+### 無いデータセットを作る
+
+データセットが Queria に無いと、ビルドは止まります。Apply を呼ぶ側の `with` に `create_dataset: public`（非公開なら `private`）を書くと、無いデータセットをビルドの前にその公開範囲で作ります（`scripts/create_dataset.py`）。名前は `tabledoc.yml` の `name` です。すでにあるデータセットの公開範囲は変えません。
+
+```yaml
+    with:
+      directory: cities/himi
+      create_dataset: public
+```
+
+手元では `FDL_CREATE=public` を付けて流します。`FDL_TOKEN` か `QUERIA_TOKEN` が必要です。Queria で削除したデータセットも、ディレクトリが残っていれば次のビルドで作り直されるので、やめるときはディレクトリも消します。
+
 ## 共通ワークフロー
 
 `.github/workflows/sync.yml` を各データセットリポが
