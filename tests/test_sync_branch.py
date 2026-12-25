@@ -106,5 +106,35 @@ class DefaultBranchTest(unittest.TestCase):
                 sync_branch.default_branch(None)
 
 
+class WithRetriesTest(unittest.TestCase):
+    def run_with(self, answers):
+        """answers は呼ぶたびに返す値。例外はそのまま投げる"""
+        calls, waits = iter(answers), []
+
+        def run():
+            answer = next(calls)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return (lambda: sync_branch.with_retries(run, (1, 2), waits.append)), waits
+
+    def test_a_5xx_is_asked_again(self):
+        run, waits = self.run_with([sync_branch.StoreError("GET x: 500", status=500), "auto"])
+        self.assertEqual(run(), "auto")
+        self.assertEqual(waits, [1])
+
+    def test_gives_up_after_the_last_wait(self):
+        errors = [sync_branch.StoreError("GET x: 500", status=500) for _ in range(3)]
+        run, waits = self.run_with(errors)
+        self.assertRaises(sync_branch.StoreError, run)
+        self.assertEqual(waits, [1, 2])
+
+    def test_other_answers_are_raised_at_once(self):
+        run, waits = self.run_with([sync_branch.StoreError("GET x: 404", status=404), "auto"])
+        self.assertRaises(sync_branch.StoreError, run)
+        self.assertEqual(waits, [])
+
+
 if __name__ == "__main__":
     unittest.main()

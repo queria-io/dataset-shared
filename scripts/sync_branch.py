@@ -20,9 +20,29 @@ branch HEAD names (refs/heads/main unless it was changed). Prints one of:
 from __future__ import annotations
 
 import sys
+import time
 
 from fdl import refs, repo
-from fdl.stores import open_store
+from fdl.stores import StoreError, open_store
+
+#: Seconds to wait before each new attempt after the host answers 5xx.
+RETRY_DELAYS = (2, 5, 15)
+
+
+def with_retries(run, delays=RETRY_DELAYS, sleep=time.sleep):
+    """Run ``run``, again after each of ``delays`` while the host answers 5xx.
+
+    Everything here only reads, so asking again is safe. Any other answer
+    (not found, refused) is raised at once.
+    """
+    try:
+        return run()
+    except StoreError as exc:
+        if not delays or (getattr(exc, "status", None) or 0) < 500:
+            raise
+        print(f"{exc}; trying again in {delays[0]}s", file=sys.stderr)
+        sleep(delays[0])
+        return with_retries(run, delays[1:], sleep)
 
 
 def merge_base(store, main, apply):
@@ -87,6 +107,6 @@ def default_branch(store) -> str:
 
 if __name__ == "__main__":
     if sys.argv[1] == "--default-branch":
-        print(default_branch(open_store(sys.argv[2])))
+        print(with_retries(lambda: default_branch(open_store(sys.argv[2]))))
     else:
-        print(decide(open_store(sys.argv[1]), *sys.argv[2:3]))
+        print(with_retries(lambda: decide(open_store(sys.argv[1]), *sys.argv[2:3])))
