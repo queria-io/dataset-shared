@@ -11,6 +11,7 @@ name: Check (reusable)
 # 流すもの:
 # - scripts/check_models.py models (build-fdl.sh と同じ)
 # - tabledoc validate (build-fdl.sh と同じ版。dbt の manifest は無いので、表との対応は見ない)
+# - scripts/check_descriptions.py (説明の長さ・言語・書き方。見つけた点を出すだけで、止めない)
 # - tests に渡したパスの pytest (リポジトリ直下を PYTHONPATH に入れる)
 #
 # データの取得・dbt のビルド・Queria への書き込みはしない。シークレットも使わない。
@@ -56,6 +57,20 @@ jobs:
           # build-fdl.sh が固定している版を使う
           version="$(sed -n 's/^TABLEDOC_VERSION=//p' shared/scripts/build-fdl.sh)"
           uvx --isolated --from "tabledoc==$version" tabledoc validate
+
+      # README「記述の規約」。見つけた点をログと Summary に出す。既存の説明が残っているので、止めない
+      - name: Description rules
+        if: hashFiles('tabledoc.yml') != ''
+        run: |
+          uv run --with pyyaml python shared/scripts/check_descriptions.py . | tee descriptions.txt
+          {
+            echo '### Description rules'
+            echo '```'
+            tail -n 1 descriptions.txt
+            head -n 50 descriptions.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm descriptions.txt
 
       - name: Unit tests
         if: inputs.tests != ''
