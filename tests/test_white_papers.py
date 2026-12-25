@@ -17,7 +17,7 @@ sys.path.insert(0, str(PACKAGE_DIR))
 
 from shared import council_materials
 from shared.council_materials import Site
-from shared.white_papers import WhitePaper, edition_links, find_edition
+from shared.white_papers import WhitePaper, edition_links, edition_pages, find_edition
 
 BASE = "https://www.example.go.jp/hakusho/"
 INDEX = """<h2>防災白書</h2><ul><li><a href="r07/index.html">令和7年版</a></li><li><a href="r01/index.html">令和元年版</a></li>
@@ -50,6 +50,11 @@ class EditionLinksTest(unittest.TestCase):
             links = sorted(edition_links(paper, Site("test", "", lambda _: False, "test", interval=0)), key=lambda link: link["url"])
         self.assertEqual(sorted((link["url"], link["meeting"]) for link in links), [(BASE + "r06/all.pdf", "2024"), (BASE + "r07/pdf/1.pdf", "2025")])
         self.assertEqual(links[1]["title"], "第1章 2050年の姿")
+
+    def test_edition_url(self):
+        paper = WhitePaper("防災白書", BASE + "index.html", edition_url=BASE + "r{reiwa}/index.html")
+        pages = edition_pages(paper)
+        self.assertEqual(pages[-1], (BASE + "r03/index.html", 1, 2021))
 
 
 if __name__ == "__main__":

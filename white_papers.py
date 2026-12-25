@@ -62,6 +62,8 @@ class WhitePaper:
     url: str
     section: str | None = None  # 1 つのページに複数の白書があるときの、見出しかリンクの文字に含まれる語
     first_edition: int = FIRST_EDITION
+    # 掲載ページから過去の年版をたどれないときの、年版のページの URL。{reiwa} に令和の年（2 桁）が入る
+    edition_url: str | None = None
 
 
 def find_edition(text: str) -> int | None:
@@ -75,8 +77,8 @@ def find_edition(text: str) -> int | None:
 
 def edition_links(paper: WhitePaper, site: Site) -> Iterator[dict]:
     """白書の掲載ページと年版のページにある PDF へのリンク。同じ PDF は最初に出てきたものだけ。"""
-    waiting = deque([(paper.url, 0, None)])
-    pages, files = {paper.url.partition("#")[0]}, set()
+    waiting = deque(edition_pages(paper) if paper.edition_url else [(paper.url, 0, None)])
+    pages, files = {url.partition("#")[0] for url, _, _ in waiting}, set()
     while waiting:
         url, depth, edition = waiting.popleft()
         page = get_page(url, site)
@@ -98,7 +100,8 @@ def edition_links(paper: WhitePaper, site: Site) -> Iterator[dict]:
             if edition is None and paper.section and paper.section not in f"{link.heading} {link.row}":
                 continue
             if is_pdf(link.url):
-                if link.url not in files:
+                # 別のサイトの PDF は、白書が引用した資料なので除く
+                if link.url not in files and urlsplit(link.url).hostname == urlsplit(paper.url).hostname:
                     files.add(link.url)
                     yield link_row(paper, link, url, year)
             elif (
@@ -112,6 +115,11 @@ def edition_links(paper: WhitePaper, site: Site) -> Iterator[dict]:
             ):
                 pages.add(link.url)
                 waiting.append((link.url, depth + 1, year))
+
+
+def edition_pages(paper: WhitePaper) -> list[tuple[str, int, int]]:
+    years = range(date.today().year, paper.first_edition - 1, -1)
+    return [(paper.edition_url.format(reiwa=f"{year - ERAS['令和']:02}"), 1, year) for year in years]
 
 
 def edition_of(link: Link) -> int | None:
