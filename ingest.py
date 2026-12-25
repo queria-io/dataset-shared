@@ -20,10 +20,11 @@
 - 取得し終えた単位のファイルは data/ingest/ に残る。やり直すと、版が同じなら取得せずに読む
 - 取得に失敗した単位と、行数が前回の半分未満に減った単位は、前の行を残して次に進む。版を記録しない
   ので、次の回に取り直す。その数が単位の 1 割を超えたら止まる
+- remove_missing を指定すると、一覧から無くなった単位の行を消し、_units に消した時刻 (removed_at) を残す
 - 増えた列は表に足す。列の型が変わったら止まる
 
 表には単位を入れた _unit 列が付く。同じスキーマの _units に、単位ごとの版・行数・取り込んだ時刻
-(loaded_at)・版を最後に確かめた時刻 (checked_at) を記録する。
+(loaded_at)・版を最後に確かめた時刻 (checked_at)・一覧から無くなって消した時刻 (removed_at) を記録する。
 DuckDB の接続は scripts/build-fdl.sh が渡す FDL_WORKING と FDL_DATA_PATH から開く。
 """
 
@@ -194,7 +195,11 @@ def _replace(con, table: str, versions: str, unit: str, version: str | None, fil
 
 def _record(con, versions: str, table: str, unit: str, version: str | None, rows: int) -> None:
     con.execute(f"DELETE FROM {versions} WHERE table_name = ? AND unit = ?", [table, unit])
-    con.execute(f"INSERT INTO {versions} VALUES (?, ?, ?, ?, now(), now())", [table, unit, version, rows])
+    con.execute(
+        f"INSERT INTO {versions} (table_name, unit, version, rows, loaded_at, checked_at) "
+        "VALUES (?, ?, ?, ?, now(), now())",
+        [table, unit, version, rows],
+    )
 
 
 def _remove(con, table: str, versions: str, units: list[str]) -> None:
@@ -202,7 +207,7 @@ def _remove(con, table: str, versions: str, units: list[str]) -> None:
     try:
         for unit in units:
             con.execute(f"DELETE FROM {table} WHERE {UNIT} = ?", [unit])
-            con.execute(f"DELETE FROM {versions} WHERE table_name = ? AND unit = ?", [table, unit])
+            con.execute(f"UPDATE {versions} SET removed_at = now() WHERE table_name = ? AND unit = ?", [table, unit])
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
@@ -226,7 +231,7 @@ def ingest(
     """units のうち版が変わった単位を取得し、table（<カタログ>.<スキーマ>.<表>）の行を入れ替える。
 
     refresh: 版が同じ単位も取り直す。配布元が版を変えずに直したときのずれを、定期的に直すため
-    remove_missing: units に無い単位の行を消す。units が配布元の全部のときだけ指定する
+    remove_missing: units に無い単位の行を消し、_units の removed_at に時刻を残す。units が配布元の全部のときだけ指定する
     max_minutes: この時間を過ぎたら次の単位に進まず、残りを次の回に回す
     workers: 同時に取得する単位の数。2 以上なら fetch は複数のスレッドから呼ばれる
     max_failed: 取得できない単位が units のこの割合を超えたら止まる
@@ -260,12 +265,15 @@ def ingest(
     con.execute(f"CREATE SCHEMA IF NOT EXISTS {_name(catalog)}.{_name(schema)}")
     con.execute(
         f"CREATE TABLE IF NOT EXISTS {versions} "
-        "(table_name VARCHAR, unit VARCHAR, version VARCHAR, rows BIGINT, loaded_at TIMESTAMPTZ, checked_at TIMESTAMPTZ)"
+        "(table_name VARCHAR, unit VARCHAR, version VARCHAR, rows BIGINT, loaded_at TIMESTAMPTZ, checked_at TIMESTAMPTZ, "
+        "removed_at TIMESTAMPTZ)"
     )
+    if "removed_at" not in _columns(con, versions):  # この列が無かったころに作った表
+        con.execute(f"ALTER TABLE {versions} ADD COLUMN removed_at TIMESTAMPTZ")
     known = {
         unit: (version, rows)
         for unit, version, rows in con.execute(
-            f"SELECT unit, version, rows FROM {versions} WHERE table_name = ?", [target]
+            f"SELECT unit, version, rows FROM {versions} WHERE table_name = ? AND removed_at IS NULL", [target]
         ).fetchall()
     }
     removed = sorted(known.keys() - units.keys()) if remove_missing else []

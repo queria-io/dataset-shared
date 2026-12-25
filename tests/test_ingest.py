@@ -158,6 +158,18 @@ class IngestTest(unittest.TestCase):
             self.run_ingest(dict.fromkeys("ab", "1"), remove_missing=True)
         self.assertEqual(len(self.rows()), 4)
 
+    def test_removed_unit_keeps_its_record_and_is_fetched_when_it_returns(self):
+        self.run_ingest({"a": "1", "b": "1"})
+        # removed_at の列が無かったころの表
+        self.rows("alter table lake._source._units drop column removed_at")
+        for _ in range(2):
+            self.run_ingest({"a": "1"}, remove_missing=True, max_removed=0.5)
+        units = "select unit, rows, removed_at >= loaded_at from lake._source._units order by unit"
+        self.assertEqual(self.rows(units), [("a", 1, None), ("b", 1, True)])
+        self.assertEqual(self.run_ingest({"a": "1", "b": "1"}).loaded, ["b"])
+        self.assertEqual(self.rows(units), [("a", 1, None), ("b", 1, None)])
+        self.assertEqual(self.rows(), [("a", 1.0), ("b", 1.0)])
+
     def test_unchanged_units_record_when_they_were_checked(self):
         self.run_ingest({"a": "1"})
         self.run_ingest({"a": "1"})
