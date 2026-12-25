@@ -228,7 +228,7 @@ def download_assets(root, con, catalog, data, columns, known, fetch, media):
 def prepare(root, remote, name, version, auth, parent, fetch, media):
     """Write the sources of the commit: the catalog, the description, the documents and
     the files that rows name. The data files stay in the store, where `fdl commit --to`
-    reads those that the latest version lacks."""
+    reads those that the latest version lacks. Returns the documents of the version."""
     from fdl import diff, layout, repo
 
     store, head = current_v1(remote, version)
@@ -254,9 +254,10 @@ def prepare(root, remote, name, version, auth, parent, fetch, media):
         known = {r["path"].removeprefix("assets/") for r in listed if r.get("fdl:role") == "asset"}
         with connect(auth) as con:
             download_assets(root, con, frozen, auth["store"] + "tables/", columns, known, fetch, media)
+    return found["files"]
 
 
-def publish(root, binary, remote, dataset, name, version, store, parent):
+def publish(root, binary, remote, dataset, name, version, store, parent, documents):
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
     package = root / "datapackage.json"
@@ -292,6 +293,11 @@ def publish(root, binary, remote, dataset, name, version, store, parent):
     ]
     if unread:
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
+    # `fdl commit` leaves out a file that nothing describes or links to.
+    hashes = {r["name"]: r.get("hash") for r in manifest["resources"]}
+    lost = [d["path"] for d in documents if hashes.get(d["path"]) != "sha256:" + d["sha256"]]
+    if lost:
+        raise RuntimeError(f"The version lacks documents: {', '.join(lost)}")
     read, *_ = storage(fdl("push"))
     current_v1(remote, version)
     if latest_entry(name, read) != parent:
@@ -311,8 +317,8 @@ def main(remote, version, binary):
         auth = credentials(dataset[1])
         read, fetch, media = storage(auth)
         entry, parent = restore_latest(root, name, read)
-        prepare(root, remote, name, version, auth, parent, fetch, media)
-        commit = publish(root, binary, remote, dataset[1], name, version, auth["store"], entry)
+        documents = prepare(root, remote, name, version, auth, parent, fetch, media)
+        commit = publish(root, binary, remote, dataset[1], name, version, auth["store"], entry, documents)
         if os.environ.get("FDL_V2_READERS") == "true":
             show(dataset[1], commit)
 

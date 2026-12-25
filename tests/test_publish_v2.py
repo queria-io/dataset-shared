@@ -38,9 +38,10 @@ COMMITTED = {
         {"name": "main.a", "fdl:profile": {}} | FILES,
         {"name": "main.raw", "hidden": True} | FILES,
         {"name": "main.empty", "fdl:files": []},
-        {"name": "README.md", "fdl:role": "guide"},
+        {"name": "README.md", "hash": "sha256:" + "a" * 64, "fdl:role": "guide"},
     ],
 }
+DOCUMENTS = [{"path": "README.md", "sha256": "a" * 64}]
 
 
 class PublishTest(unittest.TestCase):
@@ -121,7 +122,7 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {"version_id": PARENT})
         self.assertEqual(request.get_header("Authorization"), "Bearer secret")
 
-    def publish(self, run, manifest):
+    def publish(self, run, manifest, documents=()):
         """Publish with an `fdl` that writes the manifest when it commits."""
 
         def fdl(command, **_):
@@ -138,7 +139,7 @@ class PublishTest(unittest.TestCase):
             patch.object(publish_v2, "storage", return_value=(self.read, None, None)),
         ):
             commit = publish_v2.publish(
-                self.root, "fdl", REMOTE, "queria/shop", "shop", "version", AUTH["store"], entry
+                self.root, "fdl", REMOTE, "queria/shop", "shop", "version", AUTH["store"], entry, documents
             )
         # Each step gets its own credentials, since one can take most of their hour.
         self.assertEqual(asked.call_args_list, [call("queria/shop")] * 3)
@@ -179,7 +180,7 @@ class PublishTest(unittest.TestCase):
             patch.object(publish_v2, "current_v1", return_value=(None, HEAD)) as check,
             patch.dict(os.environ, {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": "bearer", "AWS_SESSION_TOKEN": "old"}),
         ):
-            self.assertEqual(self.publish(run, COMMITTED), PARENT)
+            self.assertEqual(self.publish(run, COMMITTED, DOCUMENTS), PARENT)
         self.assertEqual(check.call_args_list, [call(REMOTE, "version")] * 2)
         calls = run.call_args_list
         commit = ["fdl", "commit", "--to", "remote", "-m", "build"]
@@ -196,6 +197,8 @@ class PublishTest(unittest.TestCase):
             ({"fdl:ducklakeCatalog": None}, "not kept"),
             ({"resources": [{"name": "main.b"} | FILES]}, "main.b"),
             ({"resources": [{"name": "main.c", "hidden": True, "fdl:unchecked": ["key"]} | FILES]}, "main.c"),
+            ({"resources": []}, "lacks documents: README.md"),
+            ({"resources": [{"name": "README.md", "hash": "sha256:old"}]}, "lacks documents: README.md"),
         ):
             manifest = {k: v for k, v in (COMMITTED | change).items() if v is not None}
             with (
@@ -207,7 +210,7 @@ class PublishTest(unittest.TestCase):
             ):
                 (self.root / "datapackage.json").write_text('{"name":"shop"}')
                 with self.assertRaisesRegex(RuntimeError, message):
-                    self.publish(run, manifest)
+                    self.publish(run, manifest, DOCUMENTS)
                 self.assertEqual(run.call_count, 1)
 
     def test_latest_is_the_highest_number(self):
@@ -233,7 +236,8 @@ class PublishTest(unittest.TestCase):
             ),
             patch.dict(sys.modules, {"fdl": fdl}),
         ):
-            publish_v2.prepare(self.root, REMOTE, "shop", "version", AUTH, parent, fetch, None)
+            documents = publish_v2.prepare(self.root, REMOTE, "shop", "version", AUTH, parent, fetch, None)
+        self.assertEqual(documents, files)
         return json.loads((self.root / "datapackage.json").read_text())
 
     def test_downloads_the_description_and_checks_its_size(self):
