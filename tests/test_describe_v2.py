@@ -12,7 +12,8 @@ import describe_v2
 
 SQL = """
 CREATE TABLE l.main.sales AS SELECT 1 AS id, 2 AS amount;
-CREATE VIEW l.main.staged AS SELECT 1 AS id;
+CREATE TABLE l.main."Listed" AS SELECT 1 AS id;
+CREATE VIEW l.main.staged AS WITH x AS (FROM l.main."Listed" r) SELECT id FROM x;
 CREATE SCHEMA l._tabledoc;
 CREATE TABLE l._tabledoc.dataset AS FROM (VALUES
     ('name', 'shop'), ('language', 'ja'), ('temporal_start', '2020'), ('image', 'cover.png')) t(key, value);
@@ -46,6 +47,12 @@ CREATE TABLE l._tabledoc.tables AS FROM (VALUES
     ('main', 'sales', false, NULL, '2024', 'SELECT 1', 'models/sales.sql'),
     ('main', 'staged', true, NULL, NULL, NULL, 'models/staged.sql'))
     t(schema_name, table_name, hidden, temporal_start, temporal_end, sql, source_path);
+CREATE TABLE l._tabledoc.table_dependencies AS FROM (VALUES
+    ('main', 'sales', 'main.staged'), ('main', 'sales', 'other.main.x'))
+    t(schema_name, table_name, depends_on);
+CREATE TABLE l._tabledoc.files AS FROM (VALUES
+    ('README.md'), ('cover.png'), ('terms.md'), ('docs/linked.md'), ('main/README.md'), ('main/sales/README.md'),
+    ('main/sales/form.pdf'), ('main/sales/deep/linked.png')) t(path);
 """
 
 
@@ -71,8 +78,10 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(package["contributors"], [{"id": "x", "title": "X", "roles": ["publisher"]}])
         license = {"id": "CC0-1.0", "commercial_use": True, "share_alike": False, "attribution_required": False}
         self.assertEqual(package["licenses"], [license])
-        self.assertNotIn("image", package)
+        self.assertEqual(package["image"], "cover.png")
+        self.assertEqual(package["documents"], ["terms.md"])
         self.assertEqual(files["schemas/main.fdl.yml"]["title"], {"ja": "全体"})
+        self.assertEqual(files["schemas/main.fdl.yml"]["documents"], ["main/README.md"])
         table = files["descriptions/main/sales.fdl.yml"]
         table.pop("$schema")
         self.assertEqual(
@@ -89,9 +98,34 @@ class DescribeTest(unittest.TestCase):
                     {"name": "amount", "title": {"ja": "金額"}, "dimension": "categorical"},
                 ],
                 "metrics": [{"name": "total", "agg": "sum", "expr": "amount"}],
+                "documents": ["main/sales/README.md", "main/sales/form.pdf"],
             },
         )
-        self.assertEqual(list(files["target/manifest.json"]["nodes"]), ["main.sales"])
+        nodes = files["target/manifest.json"]["nodes"]
+        self.assertEqual(nodes["main.sales"]["depends_on"], {"nodes": ["main.staged", "other.main.x"]})
+        self.assertEqual(nodes["main.sales"]["config"], {"materialized": "table"})
+        self.assertEqual(nodes["main.sales"]["compiled_code"], "SELECT 1")
+        self.assertTrue(package["fdl:dbt"]["sql"])
+        # The view is not distributed, but what it reads is known.
+        self.assertEqual(nodes["main.staged"]["depends_on"], {"nodes": ["main.listed"]})
+        self.assertEqual(nodes["main.staged"]["config"], {"materialized": "ephemeral"})
+
+    def test_what_a_view_reads(self):
+        con = duckdb.connect()
+        for sql, names in (
+            ("SELECT s.id FROM {DUCKLAKE_CATALOG}.main.sales s JOIN sub.x USING (id)", ["main.sales", "sub.x"]),
+            ('FROM "表" NATURAL JOIN "a b"', ["main.表", "main.a b"]),
+            ("FROM other.main.sales", ["other.main.sales"]),
+            ("WITH sales AS (FROM sales), b AS (FROM sales) FROM b, B", ["main.sales"]),
+            ("WITH RECURSIVE r AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM r WHERE i < 3) FROM r", []),
+            (
+                "SELECT (SELECT max(id) FROM a) FROM b WHERE id IN (FROM c) UNION ALL FROM d",
+                [f"main.{x}" for x in "abcd"],
+            ),
+            ("SELECT COLUMNS('i.*') FROM read_parquet('https://example.com/x.parquet')", []),
+        ):
+            with self.subTest(sql):
+                self.assertCountEqual(describe_v2.read_by(con, "main", sql), names)
 
     def test_a_hidden_table_stays_hidden(self):
         extra = """CREATE TABLE l.main.raw AS SELECT 1 AS id;
