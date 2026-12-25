@@ -9,7 +9,8 @@ short leaves the published catalog and its data files half matched. Runs that ar
 meanwhile wait in turn. One a push started builds the commit of that push; a manual or
 scheduled one builds the branch's head when its job starts. A push run whose
 branch has moved on since, and whose newer commit has its own run of this workflow,
-stops before building or before pushing: that run builds the newer code.
+stops before building: that run builds the newer code. Once a run has started
+building it is not asked again, so a build that finished is always pushed.
 
 Only a run started by a push stops: a scheduled or manual run always builds. It
 answers nothing (and the build goes on) when it cannot tell: outside GitHub
