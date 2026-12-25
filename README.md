@@ -706,6 +706,17 @@ uv run --with pyyaml python shared/scripts/metric_values.py sql .     # 数字�
 uv run --with pyyaml python shared/scripts/metric_values.py run .     # 公開中のデータで SQL を実行し、最新の時点の値を出す
 ```
 
+`write` は、複数のリポジトリの数字と値を Parquet に書く（`duckdb` が要る）。
+
+```bash
+uv run --no-project --with pyyaml --with duckdb python shared/scripts/metric_values.py write out/ dataset-e-stat dataset-edinet
+```
+
+- `metrics.parquet`: 数字ごとに 1 行。キー（`<データセット>.<スキーマ>.<表>.<数字>`）、題、定義の JSON
+- `names.parquet`: 題と別名ごとに 1 行
+- `values.parquet`: 数字と軸の値ごとに 1 行。キー（`<数字のキー>|<軸の値>|…`）、最新の時点の値、1 つ前の値、直近 120 時点の JSON
+- `default` のある数字は、既定の行と、既定の列を 1 つずつ開いた行（既定の品目の全地域、既定の地域の全品目）だけを書く
+
 `run` は `default` のある数字なら最新の時点の 1 行（値と 1 つ前の時点の値）、無い数字なら `by` の値ごとに最新の時点の 1 行を返す。`rollup` のある数字は、高さごとの行を返す（上の高さの行は下の列が NULL）。
 定義を足したら、`run` の値を配布元の公表値と比べる。
 

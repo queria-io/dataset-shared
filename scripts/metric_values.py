@@ -35,6 +35,15 @@ Usage:
   python metric_values.py check [repo]     exit 1 with one line per problem
   python metric_values.py sql [repo]       print each number's SQL
   python metric_values.py run [repo]       run each SQL with `uvx queria sql` and print the latest values as JSON lines
+  python metric_values.py write <out> <repo>...
+                                           write the numbers and their values as Parquet files in <out> (needs duckdb):
+                                           metrics.parquet (one row per number), names.parquet (one row per title and
+                                           alias) and values.parquet (one row per number and value of its columns, with
+                                           the latest value, the one before it and the last periods as JSON)
+
+`write` keeps, for a number with `default`, the default row and the rows where one of the
+default's columns is left open (every area at the default item, every item at the default
+area), so a table with many columns does not grow into every combination.
 """
 
 from __future__ import annotations
@@ -48,6 +57,8 @@ import yaml
 
 CHARTS = ("trend", "rank", "map", "breakdown", "none")
 LAYERS = ("mart_",)
+# How many of the last periods `write` keeps for a chart.
+PERIODS = 120
 # tabledoc's `agg` values as SQL. percentile needs a level the metric does not carry, so it is not read.
 AGGREGATES = {
     "sum": "sum({})",
@@ -126,10 +137,10 @@ def quoted(text: object) -> str:
     return "'" + str(text).replace("'", "''") + "'"
 
 
-def sql(number: dict) -> str:
-    """One row per period, per value of the `by` columns that `default` leaves open, and per height of `rollup`."""
+def sql(number: dict, fixed: dict | None = None) -> str:
+    """One row per period, per value of the `by` columns that `fixed` (`default`) leaves open, and per height of `rollup`."""
     shown, time = number["shown"], number["shown"].get("time") or {}
-    fixed = shown.get("default") or {}
+    fixed = (shown.get("default") or {}) if fixed is None else fixed
     open_by = [by for by in by_columns(shown) if by["column"] not in fixed]
     heights = [by for by in by_columns(shown, "rollup") if by["column"] not in fixed]
     periods = [
@@ -173,6 +184,87 @@ def latest(number: dict) -> str:
     )
 
 
+def key(number: dict) -> str:
+    return f"{number['table']}.{number['name']}"
+
+
+def series(number: dict, fixed: dict) -> str:
+    """One row per value of the columns: its key, the columns' values as JSON and the last periods, oldest first."""
+    shown = number["shown"]
+    columns = [by for name in ("rollup", "by") for by in by_columns(shown, name)]
+    is_open = [by for by in columns if by["column"] not in fixed]
+    in_key = [
+        quoted(fixed[by["column"]]) if by["column"] in fixed else f"coalesce(CAST({by['column']} AS VARCHAR), '')"
+        for by in columns
+    ]
+    axes = [f"{quoted(part)}, {part}" for by in is_open for part in parts(by)]
+    has_time = bool((shown.get("time") or {}).get("column"))
+    has_label = isinstance((shown.get("time") or {}).get("label"), str)
+    point = (
+        f"{{'period': {'CAST(period AS VARCHAR)' if has_time else 'NULL::VARCHAR'}, "
+        f"'label': {'CAST(period_label AS VARCHAR)' if has_label else 'NULL::VARCHAR'}, 'value': CAST(value AS DOUBLE)}}"
+    )
+    return "\n".join(
+        [
+            f"SELECT {quoted(key(number))} AS metric_key,",
+            f"  concat_ws('|', {', '.join([quoted(key(number)), *in_key])}) AS value_key,",
+            f"  CAST(json_object({', '.join(axes)}) AS VARCHAR) AS axes,",
+            f"  list({point}{' ORDER BY period' if has_time else ''})[-{PERIODS}:] AS series",
+            f"FROM (\n{sql(number, fixed)}\n)",
+            f"GROUP BY {', '.join(['ALL'] if is_open else ['metric_key'])}",
+        ]
+    )
+
+
+def all_series(number: dict) -> list[str]:
+    """The default row, and the rows with one of the default's columns left open."""
+    fixed = number["shown"].get("default") or {}
+    return [series(number, fixed), *(series(number, {k: v for k, v in fixed.items() if k != left}) for left in fixed)]
+
+
+def write(out: Path, declared: list[dict]) -> None:
+    import duckdb
+
+    out.mkdir(parents=True, exist_ok=True)
+    statements = [statement for number in declared for statement in all_series(number)]
+    files = [str(out / f"part-{index}.parquet") for index, _ in enumerate(statements)]
+    for statement, file in zip(statements, files, strict=True):
+        subprocess.run(["uvx", "queria", "sql", statement, "--out", file], check=True, stdout=subprocess.DEVNULL)
+    described = [
+        {
+            "metric_key": key(n),
+            "table_name": n["table"],
+            "name": n["name"],
+            "title_ja": n["shown"]["title"]["ja"],
+            "title_en": n["shown"]["title"]["en"],
+            "definition": json.dumps({**n["shown"], "expr": value(n["metric"])}, ensure_ascii=False),
+        }
+        for n in declared
+    ]
+    names = [
+        {**{k: d[k] for k in ("metric_key", "title_ja", "title_en")}, "term": term}
+        for n, d in zip(declared, described, strict=True)
+        for term in dict.fromkeys([d["title_ja"], d["title_en"], *(n["shown"].get("aliases") or [])])
+    ]
+    (out / "metrics.json").write_text(json.dumps(described, ensure_ascii=False))
+    (out / "names.json").write_text(json.dumps(names, ensure_ascii=False))
+    db = duckdb.connect()
+    for table in ("metrics", "names"):
+        db.execute(f"COPY (SELECT * FROM read_json('{out / table}.json')) TO '{out / table}.parquet'")
+        (out / f"{table}.json").unlink()
+    db.execute(
+        f"""COPY (
+            SELECT metric_key, value_key, axes, series[-1].value AS value, series[-2].value AS previous_value,
+              coalesce(series[-1].label, series[-1].period) AS period, CAST(to_json(series) AS VARCHAR) AS series
+            FROM read_parquet({files})
+            QUALIFY row_number() OVER (PARTITION BY value_key ORDER BY len(axes) DESC) = 1
+            ORDER BY value_key
+        ) TO '{out / "values.parquet"}'"""
+    )
+    for file in files:
+        Path(file).unlink()
+
+
 def run(statement: str) -> list[dict]:
     done = subprocess.run(
         ["uvx", "queria", "sql", statement, "--format", "json"], capture_output=True, text=True, check=True
@@ -182,6 +274,15 @@ def run(statement: str) -> list[dict]:
 
 def main(argv: list[str]) -> int:
     command, repo = argv[1], Path(argv[2] if len(argv) > 2 else ".")
+    if command == "write":
+        declared = [number for path in argv[3:] for number in numbers(Path(path))]
+        found = [f"{n['file']}: {n['name']}: {problem}" for n in declared for problem in problems(n)]
+        if found:
+            print("\n".join(found))
+            return 1
+        write(repo, declared)
+        print(f"{len(declared)} numbers written to {repo}")
+        return 0
     declared = numbers(repo)
     if command == "check":
         found = [f"{n['file']}: {n['name']}: {problem}" for n in declared for problem in problems(n)]

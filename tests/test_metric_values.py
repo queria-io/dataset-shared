@@ -72,6 +72,14 @@ class MetricValuesTest(unittest.TestCase):
         self.assertEqual(metric_values.problems(number), [])
         self.assertIn("GROUP BY time, time_name, ROLLUP((area_code, area_name))", metric_values.sql(number))
 
+    def test_series_has_the_default_row_and_one_open_column_each(self):
+        [number] = metric_values.numbers(repo(TABLE))
+        fixed, opened = metric_values.all_series(number)
+        self.assertIn("concat_ws('|', 'stats.labor.rates.rate', '00000') AS value_key", fixed)
+        self.assertIn("coalesce(CAST(area_code AS VARCHAR), '')", opened)
+        self.assertIn("json_object('area_code', area_code, 'area_name', area_name)", opened)
+        self.assertIn("ORDER BY period)[-120:] AS series", opened)
+
     def test_an_expression_without_agg_is_used_as_written(self):
         self.assertEqual(metric_values.value({"expr": "sum(a) / sum(b)"}), "sum(a) / sum(b)")
 
