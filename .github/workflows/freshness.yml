@@ -1,0 +1,26 @@
+name: Freshness
+
+# 公開が止まったデータセットを知らせる (README.md「公開が止まったとき」)。
+# 各データセットの Actions の結果でなく、data.queria.io に公開されたバージョンの日付を見る
+on:
+  schedule:
+    # 毎日 09:00 JST
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/check_freshness.py
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          # freshness.txt に書かないデータセット (`<データセット> <日数>` を ; で区切る)
+          FRESHNESS_EXTRA: ${{ secrets.FRESHNESS_EXTRA }}
+          # 非公開のデータセットを読むためのキー。無ければ非公開のものは読めず、知らせない
+          QUERIA_API_KEY: ${{ secrets.QUERIA_API_KEY }}

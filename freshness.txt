@@ -1,0 +1,56 @@
+# データセットごとに、最新のバージョンから何日たったら知らせるか (scripts/check_freshness.py)。
+# 定期実行の間隔に余裕を足した日数: 毎日 3、毎週 10、毎月 40、3 か月ごと 100。
+# 定期実行の無いデータセットは載せない。ここに書かないデータセットは、環境変数 FRESHNESS_EXTRA に同じ形で渡す。
+
+# 毎日
+boj 3
+deflator 3
+e_stat 3
+edinet 3
+gtfs_data 3
+jgrants 3
+kkj 3
+mirai_gikai 3
+odpt 3
+us_filings 3
+wikipedia 3
+
+# 毎週
+alltheplaces 10
+council_minutes 10
+e_gov 10
+kensakusystem 10
+kokkai 10
+poi 10
+shugiin 10
+wikidata 10
+
+# 毎月
+area_classification 40
+area_profile 40
+area_stats 40
+cao 40
+company_profile 40
+enecho 40
+foursquare 40
+geocoder 40
+gif 40
+invoice_issuers 40
+meti 40
+mext 40
+mhlw 40
+mlit 40
+official_sites 40
+overturemaps 40
+pedestrian_navigation 40
+places 40
+population_estimates 40
+routes 40
+rssystem 40
+sanitation 40
+schemaorg 40
+soumu 40
+wikimedia_commons 40
+
+# 3 か月ごと
+elevation 100
