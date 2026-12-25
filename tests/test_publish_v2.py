@@ -145,7 +145,7 @@ class PublishTest(unittest.TestCase):
         store = SimpleNamespace(get=lambda _key: b"catalog")
         with (
             patch.object(publish_v2, "current_v1", return_value=(store, HEAD)),
-            patch.object(publish_v2.describe_v2, "rows", return_value=({"files": files}, set())),
+            patch.object(publish_v2.describe_v2, "rows", return_value=({"files": files}, {})),
             patch.object(
                 publish_v2.describe_v2,
                 "convert",

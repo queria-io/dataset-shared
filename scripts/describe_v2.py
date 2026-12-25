@@ -10,7 +10,7 @@ DATASET = ("homepage", "repository", "language", "update_frequency")
 
 def rows(catalog, data):
     """The tables of `_tabledoc`, whose files are in the folder `data`, as lists of dicts,
-    and the views of the catalog."""
+    and for each view of the catalog the tables that it reads."""
     con = duckdb.connect()
     con.execute("INSTALL ducklake; LOAD ducklake; INSTALL sqlite; LOAD sqlite")
     con.execute(f"ATTACH 'ducklake:{catalog}' AS l (READ_ONLY, DATA_PATH '{data}/', OVERRIDE_DATA_PATH true)")
@@ -22,13 +22,23 @@ def rows(catalog, data):
         cursor = con.execute(f'SELECT * FROM l._tabledoc."{name}"')
         keys = [c[0] for c in cursor.description]
         found[name] = [dict(zip(keys, row)) for row in cursor.fetchall()]
-    views = con.execute(
-        "SELECT schema_name, view_name FROM duckdb_views() WHERE database_name = 'l' AND NOT internal"
+    con.execute(f"ATTACH '{catalog}' AS m (READ_ONLY)")
+    selects = con.execute(
+        """SELECT s.schema_name, v.view_name, v.sql
+        FROM m.ducklake_view v JOIN m.ducklake_schema s USING (schema_id) WHERE v.end_snapshot IS NULL"""
     ).fetchall()
+    views = {(schema, view): read_by(con, schema, sql) for schema, view, sql in selects}
     con.close()
     if not found.get("dataset"):
         raise ValueError("The catalog has no _tabledoc description")
-    return found, set(views)
+    return found, views
+
+
+def read_by(con, schema, sql):
+    """The tables that a view of the schema reads, as `<schema>.<table>`."""
+    sql = sql.replace("{DUCKLAKE_CATALOG}", "l")  # How DuckLake writes its own name.
+    names = [name.split(" AS ")[0].split(".") for name in con.get_table_names(sql, qualified=True)]
+    return [".".join([schema, *name][-2:]) for name in names]
 
 
 def place(row):
@@ -55,9 +65,9 @@ def present(row, *keys):
     return {k: row[k] for k in keys if row.get(k) not in (None, "", False)}
 
 
-def convert(found, views=frozenset()):
+def convert(found, views):
     """The dataset's properties, and the other source files by path."""
-    listed = views - {(r["schema_name"], r["table_name"]) for r in found["tables"] if r["hidden"]}
+    listed = views.keys() - {(r["schema_name"], r["table_name"]) for r in found["tables"] if r["hidden"]}
     if listed:
         names = ", ".join(sorted(map(".".join, listed)))
         raise ValueError(f"FDL v2 does not distribute views, make them tables: {names}")
@@ -173,9 +183,10 @@ def convert(found, views=frozenset()):
             }
     # FDL v2 takes a table's source file and the tables that it is built from out of a
     # dbt manifest. A view is not distributed, so the tables that it reads stand for it.
+    # `table_dependencies` has none for views.
     reads = {}
     for row in found["table_dependencies"]:
-        reads.setdefault((row["schema_name"], row["table_name"]), []).append(row["depends_on"].lower())
+        reads.setdefault((row["schema_name"], row["table_name"]), []).append(row["depends_on"])
     models = {}
     for row in found["tables"]:
         at = (row["schema_name"], row["table_name"])
@@ -185,7 +196,7 @@ def convert(found, views=frozenset()):
             "name": at[1],
             **({"original_file_path": row["source_path"]} if row["source_path"] else {}),
             "config": {"materialized": "ephemeral" if at in views else "table"},
-            "depends_on": {"nodes": sorted(reads.get(at, []))},
+            "depends_on": {"nodes": sorted(name.lower() for name in views.get(at, reads.get(at, [])))},
         }
     if models:
         package["fdl:dbt"] = {"manifest": "target/manifest.json"}

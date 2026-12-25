@@ -12,7 +12,8 @@ import describe_v2
 
 SQL = """
 CREATE TABLE l.main.sales AS SELECT 1 AS id, 2 AS amount;
-CREATE VIEW l.main.staged AS SELECT 1 AS id;
+CREATE TABLE l.main."Listed" AS SELECT 1 AS id;
+CREATE VIEW l.main.staged AS WITH x AS (FROM l.main."Listed" r) SELECT id FROM x;
 CREATE SCHEMA l._tabledoc;
 CREATE TABLE l._tabledoc.dataset AS FROM (VALUES
     ('name', 'shop'), ('language', 'ja'), ('temporal_start', '2020'), ('image', 'cover.png')) t(key, value);
@@ -47,7 +48,7 @@ CREATE TABLE l._tabledoc.tables AS FROM (VALUES
     ('main', 'staged', true, NULL, NULL, NULL, 'models/staged.sql'))
     t(schema_name, table_name, hidden, temporal_start, temporal_end, sql, source_path);
 CREATE TABLE l._tabledoc.table_dependencies AS FROM (VALUES
-    ('main', 'sales', 'main.staged'), ('main', 'sales', 'other.main.x'), ('main', 'staged', 'main.Raw'))
+    ('main', 'sales', 'main.staged'), ('main', 'sales', 'other.main.x'))
     t(schema_name, table_name, depends_on);
 CREATE TABLE l._tabledoc.files AS FROM (VALUES
     ('README.md'), ('cover.png'), ('terms.md'), ('docs/linked.md'), ('main/README.md'), ('main/sales/README.md'),
@@ -104,7 +105,7 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(nodes["main.sales"]["depends_on"], {"nodes": ["main.staged", "other.main.x"]})
         self.assertEqual(nodes["main.sales"]["config"], {"materialized": "table"})
         # The view is not distributed, but what it reads is known.
-        self.assertEqual(nodes["main.staged"]["depends_on"], {"nodes": ["main.raw"]})
+        self.assertEqual(nodes["main.staged"]["depends_on"], {"nodes": ["main.listed"]})
         self.assertEqual(nodes["main.staged"]["config"], {"materialized": "ephemeral"})
 
     def test_a_hidden_table_stays_hidden(self):
