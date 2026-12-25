@@ -430,7 +430,7 @@ jobs:
 ### PR で Apply の前の検査を流す
 
 `.github/workflows/check.yml` は、Apply の `scripts/build-fdl.sh` がビルドの前に止まる検査を PR で流す。
-`scripts/check_models.py`（層と冪等の決まり）と `tabledoc validate`（`build-fdl.sh` と同じ版）を流し、
+`scripts/check_models.py`（層と冪等の決まり）、`tabledoc validate`（`build-fdl.sh` と同じ版）、`scripts/check_descriptions.py`（説明の長さ・言語・書き方。「記述の規約」）を流し、
 `tests` にパスを渡すとその pytest も流す。データの取得・dbt のビルド・Queria への書き込みはせず、
 シークレットも使わない。PR に検査が無いと、決まりに当たるモデルがマージされてから Apply で初めて分かり、
 その日の定期の更新が出ない。
@@ -632,6 +632,24 @@ Excel・CSV・PDF・ZIP など、配布元がファイルで配るデータは�
 [docs.queria.io/publish/writing-descriptions](https://docs.queria.io/publish/writing-descriptions)
 にある。ここには置かない。このリポジトリを使うのは queria 自身の
 データセットだけだが、規約はすべての発行者に等しく効くため。
+
+`scripts/check_descriptions.py` は、`tabledoc.yml` と `*.tabledoc.yml` をその規約に照らし、合わない箇所を出す。
+PR の検査（`check.yml`）は出すだけで止めない。`--strict` を付けると、1 件でもあれば失敗する。
+
+```bash
+uv run --with pyyaml python shared/scripts/check_descriptions.py .
+```
+
+- `title` と `description` に `ja` と `en` の両方がある（データセット・スキーマ・テーブル・列）
+- データセットの説明は 200 字まで。「出典」で始まる段落は数えない
+- テーブルの説明は、最初の段落が 120 字まで、箇条書きが 3 個まで
+- 列には `title` がある。`title` は 20 字までで、括弧を使わない。列の説明は 100 字まで
+- 説明に SQL・検証の結果・行数を書かない
+- データセットとテーブルの説明の文は、です・ます調で終える
+
+出典の表示と、利用規約が表示を求めるクレジットや「加工して作成」の文は、データセットの説明の「出典」で始まる段落に書く。
+規約が決めた文言は、言い換えたり短くしたりせず、そのまま書く。スキーマやテーブルの一部だけに当てはまる表示は、そのスキーマ・テーブルの説明に書く。
+README.md や `licenses` だけに書くと、データセットのページの説明の欄に表示されない。
 
 クックブックの原稿だけは事情が違う。各リポジトリの `docs/*.md` に置いたものが
 docs.queria.io のクックブックに取り込まれる。取り込みはカタログに登録済みの
