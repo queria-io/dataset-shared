@@ -715,6 +715,7 @@ uv run --no-project --with pyyaml --with duckdb python shared/scripts/metric_val
 - `metrics.parquet`: 数字ごとに 1 行。キー（`<データセット>.<スキーマ>.<表>.<数字>`）、題、定義の JSON
 - `names.parquet`: 題と別名ごとに 1 行
 - `values.parquet`: 数字と軸の値ごとに 1 行。キー（`<数字のキー>|<軸の値>|…`）、最新の時点の値、1 つ前の値、直近 120 時点の JSON
+- 最新の時点の値が NULL の行は書かない
 - `default` のある数字は、既定の行と、既定の列を 1 つずつ開いた行（既定の品目の全地域、既定の地域の全品目）だけを書く
 
 `run` は `default` のある数字なら最新の時点の 1 行（値と 1 つ前の時点の値）、無い数字なら `by` の値ごとに最新の時点の 1 行を返す。`rollup` のある数字は、高さごとの行を返す（上の高さの行は下の列が NULL）。

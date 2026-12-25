@@ -39,7 +39,8 @@ Usage:
                                            write the numbers and their values as Parquet files in <out> (needs duckdb):
                                            metrics.parquet (one row per number), names.parquet (one row per title and
                                            alias) and values.parquet (one row per number and value of its columns, with
-                                           the latest value, the one before it and the last periods as JSON)
+                                           the latest value, the one before it and the last periods as JSON).
+                                           A row whose latest value is NULL is not written
 
 `write` keeps, for a number with `default`, the default row and the rows where one of the
 default's columns is left open (every area at the default item, every item at the default
@@ -257,6 +258,7 @@ def write(out: Path, declared: list[dict]) -> None:
             SELECT metric_key, value_key, axes, series[-1].value AS value, series[-2].value AS previous_value,
               coalesce(series[-1].label, series[-1].period) AS period, CAST(to_json(series) AS VARCHAR) AS series
             FROM read_parquet({files})
+            WHERE series[-1].value IS NOT NULL
             QUALIFY row_number() OVER (PARTITION BY value_key ORDER BY len(axes) DESC) = 1
             ORDER BY value_key
         ) TO '{out / "values.parquet"}'"""
