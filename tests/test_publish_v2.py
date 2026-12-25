@@ -75,12 +75,12 @@ class PublishTest(unittest.TestCase):
             ["::add-mask::test-id", "::add-mask::test-secret", "::add-mask::test-token"],
         )
 
-    def test_queria_is_told_what_to_show_only_if_asked(self):
+    def test_queria_is_told_the_commit_only_if_asked(self):
         def commit(root, *_):
             (root / ".fdl").mkdir()
             (root / ".fdl/HEAD").write_text(PARENT + "\n")
 
-        for readers, shown in (("", None), ("true", PARENT), ("false", "version")):
+        for readers in ("", "true"):
             with (
                 patch.dict(os.environ, {"FDL_V2_READERS": readers}),
                 patch.object(publish_v2, "credentials", return_value=AUTH),
@@ -91,7 +91,7 @@ class PublishTest(unittest.TestCase):
                 patch.object(publish_v2, "show") as show,
             ):
                 publish_v2.main(REMOTE, "version", "fdl")
-            self.assertEqual(show.call_args_list, [call("queria/shop", shown)] if shown else [])
+            self.assertEqual(show.call_args_list, [call("queria/shop", PARENT)] if readers else [])
 
     def test_queria_shows_the_commit_or_the_build_fails(self):
         with (

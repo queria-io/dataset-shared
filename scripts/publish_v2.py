@@ -42,9 +42,8 @@ def credentials(dataset):
 
 
 def show(dataset, commit):
-    """Make Queria show the version of v1 or commit of v2, and its readers read it. A push
-    to v1's main makes it show v1, so this runs after every build. If it fails, the next
-    run sends it again."""
+    """Make Queria show the commit, and its readers read it. If it fails, the next run
+    sends it again."""
     token = queria_token._github_oidc_token(QUERIA)
     if not token:
         raise RuntimeError("GitHub OIDC is required to show FDL v2 on Queria")
@@ -307,11 +306,8 @@ def main(remote, version, binary):
         auth = credentials(dataset[1])
         read, *_ = storage(auth)
         publish(root, binary, remote, name, version, auth, read, entry)
-        readers = os.environ.get("FDL_V2_READERS")
-        if readers == "true":
+        if os.environ.get("FDL_V2_READERS") == "true":
             show(dataset[1], (root / ".fdl/HEAD").read_text().strip())
-        elif readers == "false":
-            show(dataset[1], version)
 
 
 if __name__ == "__main__":
