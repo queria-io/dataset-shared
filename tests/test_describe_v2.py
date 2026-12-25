@@ -108,6 +108,23 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(nodes["main.staged"]["depends_on"], {"nodes": ["main.listed"]})
         self.assertEqual(nodes["main.staged"]["config"], {"materialized": "ephemeral"})
 
+    def test_what_a_view_reads(self):
+        con = duckdb.connect()
+        for sql, names in (
+            ("SELECT s.id FROM {DUCKLAKE_CATALOG}.main.sales s JOIN sub.x USING (id)", ["main.sales", "sub.x"]),
+            ('FROM "表" NATURAL JOIN "a b"', ["main.表", "main.a b"]),
+            ("FROM other.main.sales", ["other.main.sales"]),
+            ("WITH sales AS (FROM sales), b AS (FROM sales) FROM b, B", ["main.sales"]),
+            ("WITH RECURSIVE r AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM r WHERE i < 3) FROM r", []),
+            (
+                "SELECT (SELECT max(id) FROM a) FROM b WHERE id IN (FROM c) UNION ALL FROM d",
+                [f"main.{x}" for x in "abcd"],
+            ),
+            ("SELECT COLUMNS('i.*') FROM read_parquet('https://example.com/x.parquet')", []),
+        ):
+            with self.subTest(sql):
+                self.assertCountEqual(describe_v2.read_by(con, "main", sql), names)
+
     def test_a_hidden_table_stays_hidden(self):
         extra = """CREATE TABLE l.main.raw AS SELECT 1 AS id;
             INSERT INTO l._tabledoc.tables VALUES ('main', 'raw', true, NULL, NULL, NULL, NULL);"""

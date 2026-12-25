@@ -35,10 +35,36 @@ def rows(catalog, data):
 
 
 def read_by(con, schema, sql):
-    """The tables that a view of the schema reads, as `<schema>.<table>`."""
+    """The tables that a view of the schema reads, as `<schema>.<table>`, and with the catalog
+    in front if it is another one."""
     sql = sql.replace("{DUCKLAKE_CATALOG}", "l")  # How DuckLake writes its own name.
-    names = [name.split(" AS ")[0].split(".") for name in con.get_table_names(sql, qualified=True)]
-    return [".".join([schema, *name][-2:]) for name in names]
+    # The syntax tree, since looking the names up fails for `JOIN ... USING` and the like.
+    tree = json.loads(con.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchone()[0])
+    names = {}
+    for catalog, own, table in base_tables(tree, frozenset()):
+        names[".".join([*([catalog] if catalog not in ("", "l") else []), own or schema, table])] = None
+    return list(names)
+
+
+def base_tables(node, ctes):
+    """The tables in a syntax tree, without the names that `WITH` gives."""
+    if isinstance(node, list):
+        for item in node:
+            yield from base_tables(item, ctes)
+    elif isinstance(node, dict):
+        for cte in (node.get("cte_map") or {}).get("map", []):
+            name = cte["key"].lower()
+            # Only a recursive one reads itself.
+            recursive = '"RECURSIVE_CTE_NODE"' in json.dumps(cte["value"])
+            yield from base_tables(cte["value"], ctes | {name} if recursive else ctes)
+            ctes = ctes | {name}
+        if node.get("type") == "BASE_TABLE":
+            name = (node["catalog_name"], node["schema_name"], node["table_name"])
+            if any(name[:2]) or name[2].lower() not in ctes:
+                yield name
+        for key, value in node.items():
+            if key != "cte_map":
+                yield from base_tables(value, ctes)
 
 
 def place(row):
