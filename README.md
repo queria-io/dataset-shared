@@ -667,6 +667,47 @@ dbt はモデルのフォルダの yml をすべて構文解析するので、`.
 配布されるのは `tabledoc load` がカタログの `_tabledoc` スキーマに書くテーブルで、その入力はこれらのファイルだけ。
 ビルドと保守の手順は README.md ではなく CONTRIBUTING.md に書く（README.md はデータセットの概要として Queria に表示される）。
 
+## 数字の定義
+
+テーブルから出せる数字（完全失業率・人口など）は、そのテーブルの `*.tabledoc.yml` に書く。値の式は `metrics` に、
+見せ方は `annotations.queria.metrics` に、数字の名前をキーにして書く。
+
+```yaml
+metrics:
+  - {name: unemployment_rate, agg: average, expr: value}
+annotations:
+  queria:
+    metrics:
+      unemployment_rate:
+        title: {ja: 完全失業率, en: Unemployment rate}
+        aliases: [失業率]
+        unit: {ja: "%", en: "%"}
+        where: "indicator_code = '08' and frequency = '月次'"
+        time: {column: time, label: time_name}
+        by: [{column: area_code, label: area_name}]
+        default: {area_code: "00000"}
+        chart: [trend]
+        caveats: {ja: 原数値です。, en: Not seasonally adjusted.}
+```
+
+- `where`: 数字が数える行の条件（SQL）。1 つの列から複数の数字が出る表は、数字ごとに `metrics` の名前を分け、ここで行を選ぶ
+- `time`: 時点の順に並ぶ列（`column`）と、表示に使う列（`label`）。時点の列が無い表は `label: {ja, en}` に時点を書く
+- `by`: 数字を分けられる列。列名か、コードと名前が別の列なら `{column, label}`
+- `default`: 軸の値を指定しないときに見せる 1 つの値。全国の値のように 1 つに決まる数字だけに書く。書かない数字は順位で見せる
+- `chart`: `trend`・`rank`・`map`・`breakdown`・`none`。先頭が既定
+- 割合のように 2 つの集計から作る数字は、`agg` を書かず `expr` に式を書く（`sum(a) / sum(b)`）
+
+`scripts/metric_values.py` が定義を読む。
+
+```bash
+uv run --with pyyaml python shared/scripts/metric_values.py check .   # 定義の検査。問題があれば 1 行ずつ出して失敗する
+uv run --with pyyaml python shared/scripts/metric_values.py sql .     # 数字ごとの SQL を出す
+uv run --with pyyaml python shared/scripts/metric_values.py run .     # 公開中のデータで SQL を実行し、最新の時点の値を出す
+```
+
+`run` は `default` のある数字なら最新の時点の 1 行（値と 1 つ前の時点の値）、無い数字なら `by` の値ごとに最新の時点の 1 行を返す。
+定義を足したら、`run` の値を配布元の公表値と比べる。
+
 ## Apply の実行記録
 
 dataset-municipalities、dataset-e-stat、dataset-houjin-bangou の main で共通の Apply を使うと、ジョブの対象一覧と各ディレクトリの開始、失敗、スキップ、ビルド完了を記録します。説明だけの反映や既存バージョンの再送はスキップです。ビルド完了だけでは、提供元の確認やデータの対象期間を判定しません。
