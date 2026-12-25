@@ -179,11 +179,12 @@ def ingest_white_papers(
 
     def fetch_unit(url: str, out: Path) -> list[dict]:
         time.sleep(site.interval)
-        return fetch_material(links[url], out, user_agent, all_official=True)
+        return fetch_material(links[url], out, user_agent, made_by="government")
 
     return ingest(
         f"{catalog}._source.white_paper_files",
-        dict.fromkeys(links, "1"),
+        # 取り込み方を変えて全件を取り直すときに番号を上げる
+        dict.fromkeys(links, "2"),
         fetch_unit,
         max_minutes=max_minutes,
         save_minutes=None,
