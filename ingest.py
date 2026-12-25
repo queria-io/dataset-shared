@@ -12,7 +12,7 @@
     )
 
 - 前回と版が同じ単位は取得しない。版が None の単位は毎回取得する
-- fetch(unit, out) はフォルダ out に Parquet を 1 つ以上書く。単位ごとに書いて入れるので、
+- fetch(unit, out) はフォルダ out に Parquet を書く。何も書かなければ 0 件として扱う。単位ごとに書いて入れるので、
   表の全体が大きくても、メモリは 1 単位分しか使わない
 - 消して入れるのと版の記録は、単位ごとに 1 つのトランザクションで行う。途中で止まっても、
   単位の一部だけが入った表にはならない
@@ -21,11 +21,14 @@
 - 取得に失敗した単位と、行数が前回の半分未満に減った単位は、前の行を残して次に進む。版を記録しない
   ので、次の回に取り直す。その数が単位の 1 割を超えたら止まる
 - remove_missing を指定すると、一覧から無くなった単位の行を消し、_units に消した時刻 (removed_at) を残す
+- 前回も今回も 0 件の単位は、版と checked_at だけを更新する
 - 増えた列は表に足す。列の型が変わったら止まる
+- 公開中の表から載せ替えるときは、先に seed で表と版を埋めると、取り直さずに続きから始められる
 
 表には単位を入れた _unit 列が付く。同じスキーマの _units に、単位ごとの版・行数・取り込んだ時刻
 (loaded_at)・版を最後に確かめた時刻 (checked_at)・一覧から無くなって消した時刻 (removed_at) を記録する。
-DuckDB の接続は scripts/build-fdl.sh が渡す FDL_WORKING と FDL_DATA_PATH から開く。
+DuckDB の接続は scripts/build-fdl.sh が渡す FDL_WORKING と FDL_DATA_PATH から開く。FDL_WORKING が無い
+実行（PR のビルド確認）では target/<カタログ>.duckdb に書き、units の後ろから、行のある単位が sample 個そろうまで取得する。
 """
 
 import contextlib
@@ -38,12 +41,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from itertools import batched
 from pathlib import Path
 from urllib.parse import quote
 
 logger = logging.getLogger("pipelines")
 
 FILES = Path("data/ingest")
+LOCAL = Path("target")
 UNIT = "_unit"
 VERSIONS = "_units"
 
@@ -51,28 +56,26 @@ VERSIONS = "_units"
 @dataclass(frozen=True)
 class Result:
     loaded: list[str] = field(default_factory=list)  # 入れ替えた単位
-    unchanged: list[str] = field(default_factory=list)  # 版が同じで取得しなかった単位
+    unchanged: list[str] = field(default_factory=list)  # 版が同じで取得しなかった単位と、0 件のままの単位
     remaining: list[str] = field(default_factory=list)  # 時間切れで次の回に残した単位
     removed: list[str] = field(default_factory=list)  # 一覧から無くなり、行を消した単位
     failed: list[str] = field(default_factory=list)  # 取得できず、前の行を残した単位
 
 
-def periods(first: date, by: str = "month", *, refetch_days: int, today: date | None = None) -> dict[str, str | None]:
-    """first から今日までの期間を ingest の units の形で返す。by は "day"・"month"・"year"。
+def periods(
+    first: date, by: str = "month", *, refetch_days: int, ahead_days: int = 0, today: date | None = None
+) -> dict[str, str | None]:
+    """first から今日（ahead_days を渡すと、その日数だけ先の日）までの期間を ingest の units の形で返す。by は "day"・"month"・"year"。
 
     終わってから refetch_days 日を過ぎた期間は "settled" を版にして、1 度だけ取得する。それより新しい
     期間は版を None にして、毎回取得する。
     """
     today = today or date.today()
     length = {"day": 10, "month": 7, "year": 4}[by]
-    days = ((first + timedelta(i)) for i in range((today - first).days + 1))
+    days = ((first + timedelta(i)) for i in range((today - first).days + ahead_days + 1))
     # 同じ期間の日は後の日が残るので、期間の最後の日になる
     last_days = {day.isoformat()[:length]: day for day in days}
-    current = today.isoformat()[:length]
-    return {
-        unit: "settled" if unit != current and (today - last).days > refetch_days else None
-        for unit, last in last_days.items()
-    }
+    return {unit: "settled" if (today - last).days > refetch_days else None for unit, last in last_days.items()}
 
 
 def _text(value: str) -> str:
@@ -85,8 +88,19 @@ def _name(value: str) -> str:
 
 @contextlib.contextmanager
 def working_catalog(alias: str) -> Iterator:
-    """fdl clone が作った作業中のカタログを alias の名前で開く。"""
+    """fdl clone が作った作業中のカタログを alias の名前で開く。
+
+    FDL_WORKING が無ければ target/<alias>.duckdb を開く。ci/profiles.yml の path と同じファイルにして、
+    dbt がこの表を source として読めるようにする。
+    """
     import duckdb
+
+    if not os.environ.get("FDL_WORKING"):
+        LOCAL.mkdir(parents=True, exist_ok=True)
+        with duckdb.connect() as con:
+            con.execute(f"ATTACH {_text(str(LOCAL / f'{alias}.duckdb'))} AS {_name(alias)}")
+            yield con
+        return
 
     from shared.scripts import fdl_read
 
@@ -112,6 +126,24 @@ def write_batches(batches: Iterable, out: Path) -> None:
         pq.write_table(batch, out / f"{i:05d}.parquet", compression="zstd")
 
 
+def write_rows(rows: Iterable[Mapping], out: Path, schema, size: int = 50_000) -> None:
+    """dict の行を size 件ずつ Parquet に書く。schema は pyarrow.Schema。
+
+    型を行から推定すると、値が全部 None の列の型が単位ごとに変わるので、schema で決める。
+    """
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    names = set(schema.names)
+    unknown: set[str] = set()
+    with pq.ParquetWriter(out / "rows.parquet", schema, compression="zstd") as writer:
+        for chunk in batched(rows, size):
+            unknown.update(name for row in chunk for name in row.keys() - names)
+            writer.write_table(pa.Table.from_pylist(list(chunk), schema))
+    if unknown:
+        logger.warning("  schema に無い項目は書かない: %s", ", ".join(sorted(unknown)))
+
+
 def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None, folder: Path) -> Path:
     """unit のファイルを置いたフォルダ。同じ版を取得し終えていれば取得しない。"""
     out = folder / quote(unit, safe="")
@@ -121,8 +153,6 @@ def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None,
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
     fetch(unit, out)
-    if not any(out.glob("*.parquet")):
-        raise RuntimeError(f"{unit}: 取得したファイルが無い")
     done.write_text(version or "")
     return out
 
@@ -171,6 +201,9 @@ def _source(files: Path) -> str:
 
 
 def _replace(con, table: str, versions: str, unit: str, version: str | None, files: Path, rows: int) -> None:
+    if not any(files.glob("*.parquet")):
+        _clear(con, table, versions, unit, version)
+        return
     source = _source(files)
     key = _text(unit)
     incoming = _columns(con, source)
@@ -187,6 +220,19 @@ def _replace(con, table: str, versions: str, unit: str, version: str | None, fil
         con.execute(f"DELETE FROM {table} WHERE {UNIT} = {key}")
         con.execute(f"INSERT INTO {table} BY NAME SELECT {key} AS {UNIT}, * FROM {source}")
         _record(con, versions, table, unit, version, rows)
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+
+
+def _clear(con, table: str, versions: str, unit: str, version: str | None) -> None:
+    """ファイルの無い（0 件の）単位。表は、行のある単位が来るまで作らない。"""
+    con.execute("BEGIN")
+    try:
+        if _exists(con, table):
+            con.execute(f"DELETE FROM {table} WHERE {UNIT} = ?", [unit])
+        _record(con, versions, table, unit, version, 0)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
@@ -214,6 +260,68 @@ def _remove(con, table: str, versions: str, units: list[str]) -> None:
         raise
 
 
+def _exists(con, table: str) -> bool:
+    import duckdb
+
+    try:
+        con.sql(f"SELECT 1 FROM {table} LIMIT 0")
+    except duckdb.CatalogException:
+        return False
+    return True
+
+
+def _prepare(con, table: str) -> tuple[str, str]:
+    """スキーマと _units を用意し、引用符を付けた表と _units の名前を返す。"""
+    catalog, schema, name = table.split(".")
+    versions = ".".join(map(_name, (catalog, schema, VERSIONS)))
+    con.execute(f"CREATE SCHEMA IF NOT EXISTS {_name(catalog)}.{_name(schema)}")
+    con.execute(
+        f"CREATE TABLE IF NOT EXISTS {versions} "
+        "(table_name VARCHAR, unit VARCHAR, version VARCHAR, rows BIGINT, loaded_at TIMESTAMPTZ, checked_at TIMESTAMPTZ, "
+        "removed_at TIMESTAMPTZ)"
+    )
+    if "removed_at" not in _columns(con, versions):  # この列が無かったころに作った表
+        con.execute(f"ALTER TABLE {versions} ADD COLUMN removed_at TIMESTAMPTZ")
+    return ".".join(map(_name, (catalog, schema, name))), versions
+
+
+def seed(table: str, units: Mapping[str, str | None], query: str, *, con=None) -> bool:
+    """公開中の表から table と _units を埋め、取り込み済みの単位を取り直さずに ingest へ載せ替える。
+
+    query は _unit 列と、fetch が書く Parquet と同じ名前・型の列を返す SELECT。units には、全部の行が
+    公開中の表にそろっている単位と、その版を渡す。units に無い単位の行は入れない。
+    table がもうあるときと、FDL_WORKING が無いときは、何もせずに False を返す。
+    """
+    if con is None:
+        if not os.environ.get("FDL_WORKING"):
+            return False
+        with working_catalog(table.split(".")[0]) as opened:
+            return seed(table, units, query, con=opened)
+    target, versions = _prepare(con, table)
+    if _exists(con, target):
+        return False
+    names = list(units)
+    con.execute("BEGIN")
+    try:
+        con.execute(
+            f"CREATE TABLE {target} AS SELECT CAST({UNIT} AS VARCHAR) AS {UNIT}, * EXCLUDE ({UNIT}) FROM ({query}) "
+            f"WHERE list_contains([{', '.join(map(_text, names))}]::VARCHAR[], CAST({UNIT} AS VARCHAR))"
+        )
+        con.execute(
+            f"INSERT INTO {versions} (table_name, unit, version, rows, loaded_at, checked_at) "
+            "SELECT ?, u.unit, u.version, coalesce(c.rows, 0), now(), now() "
+            "FROM (SELECT unnest(?::VARCHAR[]) AS unit, unnest(?::VARCHAR[]) AS version) u "
+            f"LEFT JOIN (SELECT {UNIT} AS unit, count(*) AS rows FROM {target} GROUP BY ALL) c USING (unit)",
+            [target, names, list(units.values())],
+        )
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    logger.info("  %s: 公開中の表から %d 単位を載せ替えた", table, len(units))
+    return True
+
+
 def ingest(
     table: str,
     units: Mapping[str, str | None],
@@ -226,6 +334,7 @@ def ingest(
     max_failed: float = 0.1,
     min_rows: float = 0.5,
     max_removed: float = 0.2,
+    sample: int = 1,
     con=None,
 ) -> Result:
     """units のうち版が変わった単位を取得し、table（<カタログ>.<スキーマ>.<表>）の行を入れ替える。
@@ -237,12 +346,15 @@ def ingest(
     max_failed: 取得できない単位が units のこの割合を超えたら止まる
     min_rows: 行数が前回のこの割合を下回った単位は、取得できなかったものとして扱う
     max_removed: remove_missing で消える単位が、取り込み済みのこの割合を超えたら止まる
+    sample: FDL_WORKING が無い実行で取得する、行のある単位の数。units の後ろから順に取得する
     con: 開いてある接続。渡さなければ working_catalog で開く
     """
     if not units:
         raise RuntimeError(f"{table}: 単位の一覧が空")
-    catalog, schema, name = table.split(".")
+    catalog, _, name = table.split(".")
     if con is None:
+        if not os.environ.get("FDL_WORKING"):
+            units, remove_missing = dict(reversed(units.items())), False
         with working_catalog(catalog) as opened:
             return ingest(
                 table,
@@ -255,21 +367,13 @@ def ingest(
                 max_failed=max_failed,
                 min_rows=min_rows,
                 max_removed=max_removed,
+                sample=sample,
                 con=opened,
             )
 
     from shared.scripts import fdl_read
 
-    target = ".".join(map(_name, (catalog, schema, name)))
-    versions = ".".join(map(_name, (catalog, schema, VERSIONS)))
-    con.execute(f"CREATE SCHEMA IF NOT EXISTS {_name(catalog)}.{_name(schema)}")
-    con.execute(
-        f"CREATE TABLE IF NOT EXISTS {versions} "
-        "(table_name VARCHAR, unit VARCHAR, version VARCHAR, rows BIGINT, loaded_at TIMESTAMPTZ, checked_at TIMESTAMPTZ, "
-        "removed_at TIMESTAMPTZ)"
-    )
-    if "removed_at" not in _columns(con, versions):  # この列が無かったころに作った表
-        con.execute(f"ALTER TABLE {versions} ADD COLUMN removed_at TIMESTAMPTZ")
+    target, versions = _prepare(con, table)
     known = {
         unit: (version, rows)
         for unit, version, rows in con.execute(
@@ -283,13 +387,16 @@ def ingest(
     wanted = [u for u in units if u not in set(unchanged)]
     deadline = time.monotonic() + max_minutes * 60 if max_minutes is not None else float("inf")
     loaded: list[str] = []
+    empty: list[str] = []  # 前回も今回も 0 件の単位
     failed: list[str] = []
+    filled = 0  # 入れ替えた単位のうち、行のあるもの
+    limit = float("inf") if os.environ.get("FDL_WORKING") else sample
 
     def fetch_unit(unit: str) -> Path:
         return _fetched(fetch, unit, None if refresh else units[unit], FILES / name)
 
     def fetched_rows(unit: str, files: Path) -> int:
-        rows = con.execute(f"SELECT count(*) FROM {_source(files)}").fetchone()[0]
+        rows = con.execute(f"SELECT count(*) FROM {_source(files)}").fetchone()[0] if any(files.glob("*.parquet")) else 0
         previous = known[unit][1] if unit in known else 0
         if rows < min_rows * previous:
             shutil.rmtree(files)  # 次の回に取り直す
@@ -307,9 +414,15 @@ def ingest(
                 if len(failed) > max_failed * len(units):
                     raise RuntimeError(f"{table}: {len(units)} 単位のうち {len(failed)} を取得できない: {error}") from error
                 continue
+            if rows == 0 and unit in known and known[unit][1] == 0:
+                empty.append(unit)
+                continue
             fdl_read.refresh(con)
             _replace(con, target, versions, unit, units[unit], files, rows)
             loaded.append(unit)
+            filled += rows > 0
+            if filled >= limit:
+                break
     if removed:
         _remove(con, target, versions, removed)
     if unchanged:
@@ -317,9 +430,19 @@ def ingest(
             f"UPDATE {versions} SET checked_at = now() WHERE table_name = ? AND list_contains(?::VARCHAR[], unit)",
             [target, unchanged],
         )
-    result = Result(loaded, unchanged, wanted[len(loaded) + len(failed) :], removed, failed)
+    if empty:
+        con.execute(
+            f"UPDATE {versions} SET version = e.version, checked_at = now() "
+            "FROM (SELECT unnest(?::VARCHAR[]) AS unit, unnest(?::VARCHAR[]) AS version) e "
+            f"WHERE {versions}.table_name = ? AND {versions}.unit = e.unit",
+            [empty, [units[unit] for unit in empty], target],
+        )
+    if loaded and not _exists(con, target):
+        raise RuntimeError(f"{table}: 取得した {len(loaded)} 単位がどれも 0 件で、表を作れない")
+    done = len(loaded) + len(empty) + len(failed)
+    result = Result(loaded, unchanged + empty, wanted[done:], removed, failed)
     logger.info(
         "  %s: %d 単位のうち %d を入れ替え、%d は変更なし、%d は取得できず、%d は次の回、%d を削除",
-        name, len(units), len(loaded), len(unchanged), len(failed), len(result.remaining), len(removed),
+        name, len(units), len(loaded), len(result.unchanged), len(failed), len(result.remaining), len(removed),
     )
     return result

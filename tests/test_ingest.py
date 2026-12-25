@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 
 import duckdb
+import pyarrow as pa
 
 # データセットリポと同じく shared パッケージとして読む
 PACKAGE_DIR = Path(tempfile.mkdtemp())
@@ -185,9 +186,62 @@ class IngestTest(unittest.TestCase):
             {"2025": "settled", "2026": None},
         )
 
-    def test_unit_without_files_stops(self):
-        with self.assertRaisesRegex(RuntimeError, "ファイルが無い"):
+    def test_periods_ahead_of_today(self):
+        self.assertEqual(
+            module.periods(date(2026, 2, 8), "day", refetch_days=1, ahead_days=1, today=date(2026, 2, 10)),
+            {"2026-02-08": "settled", "2026-02-09": None, "2026-02-10": None, "2026-02-11": None},
+        )
+
+    def test_empty_units(self):
+        self.sql["a"] = "select 'a' as area, 1.0 as value limit 0"
+
+        def fetch(unit, out):
+            if unit != "nothing":
+                self.fetch(unit, out)
+
+        units = "select unit, version, rows, checked_at > loaded_at from lake._source._units order by unit"
+        self.assertEqual(ingest(TABLE, {"nothing": "1", "a": "1", "b": "1"}, fetch).loaded, ["nothing", "a", "b"])
+        self.assertEqual(self.rows(), [("b", 1.0)])
+        # 0 件のままなら行を入れ替えず、版と確かめた時刻だけを更新する
+        with unittest.mock.patch.object(module, "_replace", side_effect=AssertionError):
+            result = ingest(TABLE, {"nothing": "2", "a": None, "b": "1"}, fetch)
+        self.assertEqual((result.loaded, sorted(result.unchanged)), ([], ["a", "b", "nothing"]))
+        self.assertEqual(self.rows(units), [("a", None, 0, True), ("b", "1", 1, True), ("nothing", "2", 0, True)])
+        # 行のあった単位が 0 件になったら、前の行を残す
+        self.sql["b"] = "select 'b' as area, 1.0 as value limit 0"
+        self.assertEqual(ingest(TABLE, {"b": "2"}, fetch, max_failed=1).failed, ["b"])
+        self.assertEqual(self.rows(), [("b", 1.0)])
+
+    def test_all_units_empty_stops(self):
+        with self.assertRaisesRegex(RuntimeError, "どれも 0 件"):
             ingest(TABLE, {"a": "1"}, lambda unit, out: None)
+
+    def test_write_rows(self):
+        schema = pa.schema([("area", pa.string()), ("url", pa.string())])
+        rows = {"a": [{"area": "a", "url": None}] * 3, "b": [], "c": [{"area": "c", "url": "u", "new": 1}]}
+        with self.assertLogs("pipelines", "WARNING") as logs:
+            ingest(TABLE, dict.fromkeys(rows, "1"), lambda unit, out: module.write_rows(iter(rows[unit]), out, schema, 2))
+        self.assertIn("new", logs.output[0])
+        self.assertEqual(self.rows(), [("a", None)] * 3 + [("c", "u")])
+
+    def test_seed_continues_from_the_published_table(self):
+        with module.working_catalog("lake") as con:
+            con.execute("create schema lake.mart; create table lake.mart.areas as from (values ('a', 1.0), ('b', 2.0)) t(area, value)")
+        query = "select area as _unit, area, value from lake.mart.areas"
+        self.assertTrue(module.seed(TABLE, {"a": "1", "empty": "1"}, query))
+        self.assertFalse(module.seed(TABLE, {"b": "1"}, query))
+        self.assertEqual(self.rows(), [("a", 1.0)])
+        self.assertEqual(self.run_ingest({"a": "1", "empty": "1", "b": "1"}).loaded, ["b"])
+        self.assertEqual(self.rows(), [("a", 1.0), ("b", 1.0)])
+
+    def test_without_a_working_catalog_only_the_latest_units_are_fetched(self):
+        self.sql["d"] = "select 'd' as area, 1.0 as value limit 0"
+        del os.environ["FDL_WORKING"]
+        with unittest.mock.patch.object(module, "LOCAL", self.dir / "target"):
+            self.assertFalse(module.seed(TABLE, {"a": "1"}, "select 1 as _unit"))
+            self.run_ingest(dict.fromkeys("abcd", "1"), remove_missing=True)
+            self.assertEqual((self.fetched, self.rows()), (["d", "c"], [("c", 1.0)]))
+        self.assertTrue((self.dir / "target/lake.duckdb").exists())
 
 
 if __name__ == "__main__":
