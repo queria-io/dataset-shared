@@ -89,6 +89,12 @@ class MetricValuesTest(unittest.TestCase):
         self.assertEqual(metric_values.problems(number), [])
         self.assertIn("(avg(value) filter (where kind = 'a')) * 1000 AS value", metric_values.sql(number))
 
+    def test_unit_columns_go_with_each_value(self):
+        table = TABLE.replace('unit: {ja: "%", en: "%"}', "unit: {columns: {ja: time_name, en: time_name}}")
+        [number] = metric_values.numbers(repo(table))
+        self.assertEqual(metric_values.problems(number), [])
+        self.assertIn("'time_name', time_name", metric_values.all_series(number)[0])
+
     def test_an_expression_without_agg_is_used_as_written(self):
         self.assertEqual(metric_values.value({"expr": "sum(a) / sum(b)"}), "sum(a) / sum(b)")
 

@@ -764,6 +764,8 @@ annotations:
 - `by`: 指標を分けられる列。列名か、コードと名前が別の列なら `{column, label}`
 - `rollup`: 階層になっている列を広い順に書く（都道府県、市区町村）。列なし・1 列目まで・2 列目まで、の高さごとに値を計算する。割合は下の行から足し直せないので、高さごとに式を計算し直す。互いに独立な軸（性別・年齢）は `by` に書く
 - `scale`（省略可）: 見せる単位に直す倍率。列が千人なら `scale: 1000` と書き、`unit` は見せる単位（人）にする。読む側が単位の文字を解釈しなくて済むようにするため
+- 単位が行ごとに違う表は、`unit: {columns: {ja: unit_ja, en: unit_en}}` と単位の列を書く。値と一緒に単位の列の値が出る
+- 軸の列の値が vocabulary の指標の名前（`unemployment_rate`）のときは、`by` の要素に `vocabulary: indicators` と書く。題と別名は vocabulary から取るので、ここには書かない
 - `default`: 軸の値を指定しないときに見せる 1 つの値。全国の値のように 1 つに決まる指標だけに書く。書かない指標は順位で見せる
 - `chart`: `trend`・`rank`・`map`・`breakdown`・`none`。先頭が既定
 - 割合のように 2 つの集計から作る指標は、`agg` を書かず `expr` に式を書く（`sum(a) / sum(b)`）
@@ -782,7 +784,7 @@ uv run --with pyyaml python shared/scripts/metric_values.py run .     # 公開�
 uv run --no-project --with pyyaml --with duckdb python shared/scripts/metric_values.py write out/ dataset-e-stat dataset-edinet
 ```
 
-- `metrics.parquet`: 指標ごとに 1 行。キー（`<データセット>.<スキーマ>.<表>.<指標>`）、題、定義の JSON
+- `metrics.parquet`: 指標ごとに 1 行。キー（`<データセット>.<スキーマ>.<表>.<指標>`）、題、定義の JSON、既定の値を計算した SQL（`sql`）、計算した日（`computed_on`）
 - `names.parquet`: 題と別名ごとに 1 行
 - `values.parquet`: 指標と軸の値ごとに 1 行。キー（`<指標のキー>|<軸の値>|…`）、最新の時点の値、1 つ前の値、直近 120 時点の JSON
 - 最新の時点の値が NULL の行は書かない
