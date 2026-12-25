@@ -101,6 +101,21 @@ on:
         required: false
         type: boolean
         default: false
+      prepare:
+        # データセットのディレクトリの設定や説明をコードから書くリポが渡す。依存を入れた後、
+        # ビルドの前に 1 回だけ、リポジトリ直下 (working_directory を渡したときはそのディレクトリ) で
+        # 実行する。失敗したらビルドしない
+        description: ビルドの前に実行するコマンド (例 uv run python scripts/generate.py)
+        required: false
+        type: string
+        default: ""
+      concurrency_group:
+        # 1 つのリポジトリに複数のデータセットを置き、それらを同時に作るリポが渡す。同じ
+        # データセットに書く job には、いつも同じ値を渡す。省略時はリポジトリの中で 1 つずつ実行する
+        description: 同時に実行しない job の範囲 (concurrency の group)
+        required: false
+        type: string
+        default: queria-catalog-write
       push_version:
         # fdl push がアップロードを終えて apply を動かすところで落ちたとき、ログの
         # ::error:: に出るバージョン ID を手動の実行で渡す。ビルドせずに apply を
@@ -147,6 +162,9 @@ on:
 jobs:
   sync:
     runs-on: ${{ inputs.runs-on }}
+    outputs:
+      # checkout が取ったコミット。checkout より前で落ちたら空
+      commit: ${{ steps.checkout.outputs.commit }}
     # 置かないとランナー既定の 360 分まで走る。取得元が応答を返さなくなったときに
     # 6 時間ぶん走り切ってから打ち切られ、そのあいだ同じ concurrency group の
     # Checkpoint も止まる
@@ -163,7 +181,7 @@ jobs:
     # 走っている側は止めない。push の途中で切ると、公開されたカタログと
     # データファイルの対応が途中の状態で残る
     concurrency:
-      group: queria-catalog-write
+      group: ${{ inputs.concurrency_group }}
       cancel-in-progress: false
       # 既定の queue: single は pending を 1 つしか持てず、後から来た run が
       # 待っている run を蹴る。Checkpoint の cron は呼び出し側にあり週次か月次
@@ -177,7 +195,13 @@ jobs:
       # 呼び出し側の run が起動時に落ちるので書かない
     steps:
       - uses: actions/checkout@v5
+        id: checkout
         with:
+          # 手動とスケジュールの実行は、job が始まる時点のブランチの先頭を取る。組に分けて
+          # 順に流す実行は最後の組まで数日かかり、既定（実行を起こしたコミット）のままだと、
+          # その間に公開された新しいコードのデータを古いコードで作り直してしまう。push の
+          # 実行は、後の push に任せて止まる判定 (scripts/superseded.py) があるので既定のまま
+          ref: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref || '' }}
           # The build runs the dataset's code, the newest queria and the fdl-cli
           # scripts/build-fdl.sh names:
           # leave no token in .git/config for them
@@ -221,6 +245,13 @@ jobs:
         run: |
           uv lock --upgrade-package queria
           uv sync
+
+      - name: Prepare
+        if: inputs.prepare != ''
+        working-directory: ${{ inputs.working_directory || '.' }}
+        env:
+          PREPARE: ${{ inputs.prepare }}
+        run: bash -euo pipefail -c "$PREPARE"
 
       # 各ステップの番号は入力順。タイムアウト後にも完了した対象を判別できるようにする。
       - name: Plan city targets
@@ -323,6 +354,25 @@ jobs:
           python3 -m edinet.recovery
           echo "EDINET_RECOVERY_DIR=$RUNNER_TEMP/edinet-recovery" >> "$GITHUB_ENV"
 
+      # v1 の公開に続けて v2 も公開するリポ (scripts/publish_v2.py)。取得に失敗しても v1 は公開し、
+      # v2 の公開の段階で失敗させる
+      - name: Download FDL v2
+        id: fdl-v2
+        if: >-
+          inputs.city_steps == false && github.ref == 'refs/heads/main' &&
+          (vars.FDL_V2 == 'true' || vars.PLACES_FDL_V2 == 'true')
+        continue-on-error: true
+        env:
+          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.1/fdl-x86_64-unknown-linux-gnu.tar.gz
+          FDL_SHA256: "a2724f7d9b350d185778d7fd3d34f84f92715d8ef9ba98935108193418efe6cd"
+        run: |
+          dir="$RUNNER_TEMP/fdl-v2"
+          echo "path=$dir/fdl" >> "$GITHUB_OUTPUT"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 -o "$dir/fdl.tar.gz" "$FDL_URL"
+          echo "$FDL_SHA256  $dir/fdl.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/fdl.tar.gz" -C "$dir" fdl
+
       # 取得元の API キーはこの手順にだけ渡す。job の env に置くと、checkout・setup-uv・
       # 依存のインストールの手順からも読める
       - name: Build and push
@@ -330,9 +380,7 @@ jobs:
         if: inputs.city_steps == false
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
-          FDL_EXPORT_MAIN: >-
-            ${{ github.repository == 'queria-io/places' && github.ref == 'refs/heads/main' &&
-                inputs.dataset_name == 'places' && vars.PLACES_FDL_V2 == 'true' && '1' || '' }}
+          FDL_V2: ${{ steps.fdl-v2.outputs.path }}
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}
           REINFOLIB_API_KEY: ${{ secrets.REINFOLIB_API_KEY }}
           EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}
@@ -384,30 +432,6 @@ jobs:
             exit 1
           fi
 
-      - name: Check out FDL v2
-        if: &places-v2 >-
-          github.repository == 'queria-io/places' && github.ref == 'refs/heads/main' &&
-          inputs.dataset_name == 'places' && vars.PLACES_FDL_V2 == 'true' &&
-          steps.build.outputs.main_version != ''
-        uses: actions/checkout@v5
-        with:
-          repository: queria-io/fdl
-          ref: 14e44a73032290f4559577807440c4bb65cd80a4 # cli-v2.0.0-alpha.1
-          path: .fdl/v2-source
-          persist-credentials: false
-
-      - name: Publish places with FDL v2
-        if: *places-v2
-        env:
-          MAIN_VERSION: ${{ steps.build.outputs.main_version }}
-          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.1/fdl-x86_64-unknown-linux-gnu.tar.gz
-          FDL_SHA256: "a2724f7d9b350d185778d7fd3d34f84f92715d8ef9ba98935108193418efe6cd"
-        run: |
-          curl -fsSL --retry 5 -o .fdl/fdl.tar.gz "$FDL_URL"
-          echo "$FDL_SHA256  .fdl/fdl.tar.gz" | sha256sum -c -
-          tar -xzf .fdl/fdl.tar.gz -C .fdl/v2-source fdl
-          uv run --python 3.13 shared/scripts/publish_places_v2.py "$MAIN_VERSION"
-
       - name: Preserve failed ZIP
         if: >-
           failure() && inputs.edinet_recovery && github.repository == 'queria-io/dataset-edinet' && github.ref == 'refs/heads/main' &&
@@ -449,5 +473,5 @@ jobs:
             TITLE="Apply Failed"
           fi
           curl -s -H "Content-Type: application/json" \
-            -d "{\"embeds\": [{\"title\": \"$TITLE\", \"url\": \"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\", \"color\": 15158332, \"fields\": [{\"name\": \"Repository\", \"value\": \"${{ github.repository }}\"}, {\"name\": \"Branch\", \"value\": \"${{ github.ref_name }}\"}, {\"name\": \"Commit\", \"value\": \"${{ github.sha }}\"}, {\"name\": \"Result\", \"value\": \"$RESULT\"}]}]}" \
+            -d "{\"embeds\": [{\"title\": \"$TITLE\", \"url\": \"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\", \"color\": 15158332, \"fields\": [{\"name\": \"Repository\", \"value\": \"${{ github.repository }}\"}, {\"name\": \"Branch\", \"value\": \"${{ github.ref_name }}\"}, {\"name\": \"Commit\", \"value\": \"${{ needs.sync.outputs.commit || github.sha }}\"}, {\"name\": \"Result\", \"value\": \"$RESULT\"}]}]}" \
             "$WEBHOOK"

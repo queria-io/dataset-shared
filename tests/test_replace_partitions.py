@@ -51,7 +51,7 @@ class ReplacePartitionsTest(unittest.TestCase):
                   database: lake
                   schema: main
                   threads: 1
-                  extensions: [ducklake]
+                  extensions: [ducklake, spatial]
                   attach:
                     - path: "ducklake:{self.meta}"
                       alias: lake
@@ -123,6 +123,15 @@ class ReplacePartitionsTest(unittest.TestCase):
         # 作り直した後も分割ごとに入れ直す
         self.run_model([(1, "a"), (2, "c")], extra=", 1 as w")
         self.assertEqual(self.read()[1]["p=1"], after["p=1"])
+
+    def test_geometry_with_a_reference_system_is_compared_by_value(self):
+        geometry = ", ST_SetCRS(ST_Point(p, p), 'EPSG:4612') as geometry"
+        self.run_model([(1, "a"), (2, "b")], extra=geometry)
+        before = self.read()[1]
+        self.run_model([(1, "a"), (2, "c")], extra=geometry)
+        after = self.read()[1]
+        self.assertEqual(after["p=1"], before["p=1"])
+        self.assertNotEqual(after["p=2"], before["p=2"])
 
 
 if __name__ == "__main__":

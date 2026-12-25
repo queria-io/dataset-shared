@@ -34,19 +34,21 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared の ma
 
 `scripts/build-fdl.sh` は、新しいデータファイルを手元のフォルダに書き、コミットでアップロードします。
 
-### places の v1 と v2 の並行公開
+### v1 と v2 の並行公開
 
-`queria-io/places` の Actions 変数 `PLACES_FDL_V2` が `true` のときだけ、
-main の Sync（`dataset_name: places`）で v1 の公開後に v2 も公開します。
-有効にするには、公開済みの v2 のバージョンと、共通 Sync から
-`POST /api/oidc/github/r2-credentials` を呼べる OIDC 登録が必要です。
-書き込みにはその場で取得した一時認証情報を使います。
+リポジトリの Actions 変数 `FDL_V2` が `true` のときは、main の Apply で v1 を公開した後に、同じ Parquet を参照する v2 も公開します。`queria-io/places` は `PLACES_FDL_V2` でも有効になります。`POST /api/oidc/github/r2-credentials` がそのリポジトリとデータセットに認証情報を発行する設定が、先に必要です。無いと 403 で v2 の公開が失敗します。書き込みにはその場で取得した一時認証情報を使います。`directory` で渡したデータセットは 1 つずつ公開します。`city_steps` の Apply では v2 を公開しません。
 
-`scripts/publish_places_v2.py` は v1 の公開済みカタログのハッシュを確認し、
-同じ Parquet を参照します。ハッシュと profile を作るため、Parquet は一時フォルダにダウンロードします。説明は一時フォルダで dbt の manifest と一緒に変換します。
-v2 の最新のコミットを検証して親に使い、変更がなければ同じコミットを再公開します。
-v2 の失敗は Sync の失敗として通知します。公開済みの v1 はそのまま残ります。
-再試行は places の Apply を再実行します。変数を外すと次回から v1 だけを公開します。
+`scripts/build-fdl.sh` が `scripts/publish_v2.py` を呼びます。説明は公開済みの v1 のカタログ（`_tabledoc`）から `scripts/describe_v2.py` が作るので、リポジトリのファイルを v2 の形に書き換える必要はありません。v2 の最新のコミットを検証して親に使い、v2 がまだ無ければ 1.0.0 から始めます。変更がなければ同じコミットを再公開します。ハッシュとプロファイルを作るため、親のコミットからデータファイルが変わったテーブルの Parquet を一時フォルダにダウンロードします。初回は全テーブルをダウンロードするので、その分のディスクが必要です。
+
+次のデータセットは v2 の公開が失敗します。
+
+- 公開するビューがある。テーブルに変える
+- 128 ビットの整数か `UBIGINT` の列がある。`BIGINT` か `DECIMAL` に変換する
+- 1 つの列に同じ言語の説明が 2 つある
+
+README・テーブルのガイド・画像などのファイルは、v2 ではまだ配布しません。
+
+v2 の失敗は Apply の失敗として通知します。公開済みの v1 はそのまま残ります。再試行は Apply を再実行します。変数を外すと次回から v1 だけを公開します。
 
 ## 提供マクロ
 
@@ -72,7 +74,8 @@ sed 's/DATASET_NAME/<name>/g' shared/templates/profiles.yml > profiles.yml
 
 ## 提供スクリプト
 
-- `scripts/build-fdl.sh`: `refs/heads/apply` ブランチで `fdl clone` → ビルド → `fdl commit` → `fdl push` を回し、apply を main に取り込む。ここでの main はデータセットの既定のブランチ（HEAD が指すブランチ。変更していなければ `refs/heads/main`）を指す。apply ブランチにはこのコードから作ったバージョンだけが積まれる。main に前回のビルドより後の人の変更（`fdl clone` と `fdl push`、apply 以外のブランチのマージ）が無ければ `fdl merge` して main を進め、あれば main を変えずにビルドを失敗させる（`scripts/sync_branch.py`）。merge が衝突したときや main に push できないときも同じく失敗させる。このときは、人が main を clone して apply を `fdl merge` し、`fdl push` する。apply は main を取り込まないので、main で行や説明を変えると以後のビルドが毎回失敗する。説明はこのリポジトリのファイルで変更し、データの誤りは元データの公開元に報告する。commit の前に `tabledoc load`（[tabledoc](https://github.com/queria-io/tabledoc)）が説明を検査し、作業カタログの `_tabledoc` スキーマのテーブル（普通の DuckLake のテーブル）に書き直す。説明と README.md・テーブルのガイドなどのファイルは、データと同じバージョンに入る。主キー・asset 列・ビューが読む別のデータセットと、`_tabledoc` のテーブルや `FDL_UNDESCRIBED=hidden` で説明の無いテーブルにプロファイルを作らないことは、tabledoc が `fdl table` と `fdl dependency` で宣言する。それより前のバージョンの説明を持つ `_queria`・`_meta` スキーマは、load の後に削除する。あわせて `fdl commit --assets` に渡すファイル（README.md・テーブルのガイド・ドキュメントと、`FDL_ASSETS` のファイルへのリンク）を `.fdl/` の外の一時フォルダに書き出す。`.fdl/` の下には fdl だけが書く。ビルドが dbt の `target/manifest.json` を書いたときは、モデルの SQL（`sql`）と依存先（`depends_on`）、profiles.yml が読むだけで ATTACH する公開データセットのエイリアス（`catalogs`）も tabledoc が入れる。記述に書いた値が優先される。main への push で、前回のビルドから説明のファイル（tabledoc.yml・モデルの隣の `*.tabledoc.yml`・Markdown・docs/）と `.github/`（ワークフローは打ち切り時間の変更だけ）しか変わっていないときは、ビルドを実行せず、apply のデータのまま新しい説明でバージョンを作る（`dbt parse` で `target/manifest.json` だけを作り、tabledoc がモデルの隣の `*.tabledoc.yml` をテーブルに対応付ける。SQL と依存先は apply の先頭の `_tabledoc` から引き継ぐ。apply の先頭が `_tabledoc` を持たないバージョン（それより前の `_queria` や `_meta` だけを持つバージョンを含む）のときと、そのファイルを読めないときはビルドする）。説明も変わっていなければバージョンを作らない。どのコミットのコードでデータを作ったかは、各バージョンのメッセージの `Built-From: <SHA>` に記録する（`scripts/built_from.py`）。スケジュールと手動の実行は常にビルドする。main への push で起きた run は、run を起こしたコミットよりブランチが先に進み、その先頭のコミットにこのワークフローの run（待ち・実行中・成功）があるときは、ビルドの前と commit の前に止まり、何も push せずに成功で終える。新しい run が新しいコードでビルドするためである（`scripts/superseded.py`）。先頭のコミットにこのワークフローの run が無いとき（`paths-ignore` で起きなかったとき）・その run が失敗か取り消しで終わったとき・GitHub を読めないとき（非公開のリポジトリ）は、そのままビルドする。push で変わったディレクトリだけを `directory` に渡すワークフローは `changed_directories: true` を渡す。この場合は、そのディレクトリが先頭のコミットまでに変わったときだけ止まる
+- `scripts/checks.py`: ビルドが実行した dbt のテストの一覧を JSON で出す。`python scripts/checks.py target/manifest.json target/run_results.json`。1 件は、テストの名前（`name`）、SQL の先頭のコメント（`description`）、読むテーブル（`tables`）、結果（`status`）、かかった秒数（`seconds`）、実行した SQL（`sql`）。実行しなかったテストは含まない
+- `scripts/build-fdl.sh`: `refs/heads/apply` ブランチで `fdl clone` → ビルド → `fdl commit` → `fdl push` を回し、apply を main に取り込む。ここでの main はデータセットの既定のブランチ（HEAD が指すブランチ。変更していなければ `refs/heads/main`）を指す。apply ブランチにはこのコードから作ったバージョンだけが積まれる。main に前回のビルドより後の人の変更（`fdl clone` と `fdl push`、apply 以外のブランチのマージ）が無ければ `fdl merge` して main を進め、あれば main を変えずにビルドを失敗させる（`scripts/sync_branch.py`）。merge が衝突したときや main に push できないときも同じく失敗させる。このときは、人が main を clone して apply を `fdl merge` し、`fdl push` する。apply は main を取り込まないので、main で行や説明を変えると以後のビルドが毎回失敗する。説明はこのリポジトリのファイルで変更し、データの誤りは元データの公開元に報告する。commit の前に `tabledoc load`（[tabledoc](https://github.com/queria-io/tabledoc)）が説明を検査し、作業カタログの `_tabledoc` スキーマのテーブル（普通の DuckLake のテーブル）に書き直す。説明と README.md・テーブルのガイドなどのファイルは、データと同じバージョンに入る。主キー・asset 列・ビューが読む別のデータセットと、`_tabledoc` のテーブルや `FDL_UNDESCRIBED=hidden` で説明の無いテーブルにプロファイルを作らないことは、tabledoc が `fdl table` と `fdl dependency` で宣言する。それより前のバージョンの説明を持つ `_queria`・`_meta` スキーマは、load の後に削除する。あわせて `fdl commit --assets` に渡すファイル（README.md・テーブルのガイド・ドキュメントと、`FDL_ASSETS` のファイルへのリンク）を `.fdl/` の外の一時フォルダに書き出す。`.fdl/` の下には fdl だけが書く。ビルドが dbt の `target/manifest.json` を書いたときは、モデルの SQL（`sql`）と依存先（`depends_on`）、profiles.yml が読むだけで ATTACH する公開データセットのエイリアス（`catalogs`）も tabledoc が入れる。記述に書いた値が優先される。main への push で、前回のビルドから説明のファイル（tabledoc.yml・モデルの隣の `*.tabledoc.yml`・Markdown・docs/）と `.github/`（ワークフローは打ち切り時間の変更だけ）しか変わっていないときは、ビルドを実行せず、apply のデータのまま新しい説明でバージョンを作る（`dbt parse` で `target/manifest.json` だけを作り、tabledoc がモデルの隣の `*.tabledoc.yml` をテーブルに対応付ける。SQL と依存先は apply の先頭の `_tabledoc` から引き継ぐ。apply の先頭が `_tabledoc` を持たないバージョン（それより前の `_queria` や `_meta` だけを持つバージョンを含む）のときと、そのファイルを読めないときはビルドする）。説明も変わっていなければバージョンを作らない。どのコミットのコードでデータを作ったかは、各バージョンのメッセージの `Built-From: <SHA>` に記録する（`scripts/built_from.py`）。スケジュールと手動の実行は常にビルドし、run を起こしたコミットではなく、job が始まる時点のブランチの先頭のコードを使う。main への push で起きた run は、run を起こしたコミットよりブランチが先に進み、その先頭のコミットにこのワークフローの run（待ち・実行中・成功）があるときは、ビルドの前と commit の前に止まり、何も push せずに成功で終える。新しい run が新しいコードでビルドするためである（`scripts/superseded.py`）。先頭のコミットにこのワークフローの run が無いとき（`paths-ignore` で起きなかったとき）・その run が失敗か取り消しで終わったとき・GitHub を読めないとき（非公開のリポジトリ）は、そのままビルドする。push で変わったディレクトリだけを `directory` に渡すワークフローは `changed_directories: true` を渡す。この場合は、そのディレクトリが先頭のコミットまでに変わったときだけ止まる
 
 ## 取得の共通部品
 
@@ -90,12 +93,79 @@ with replacing(Path("data/places/place.ndjson")) as partial:
         raise RuntimeError("no rows")  # 前回の place.ndjson は残る
 ```
 
+### SDMX の配布元
+
+`sdmx.py` は、統計の交換形式 SDMX 2.1 の REST API（OECD・Eurostat・ECB など）から取る部品。取得は標準ライブラリ、Parquet への変換は DuckDB を使う。
+
+```python
+from shared import sdmx
+
+source = sdmx.Source("https://sdmx.oecd.org/public/rest", user_agent=USER_AGENT, interval=60)
+flow = next(f for f in sdmx.dataflows(source) if f.key == "OECD.SDD.TPS:DSD_PRICES@DF_PRICES_ALL")
+structure = sdmx.structure(source, flow)
+sdmx.download(source, flow, Path("data/prices/data.csv"))
+sdmx.convert(Path("data/prices/data.csv"), structure, Path("data/prices"), flow)
+```
+
+- 次元の列は統計ごとに違うので、`convert` がどの統計も同じ列の 4 つの Parquet（`series`・`observations`・`dimensions`・`codes`）にする。系列は `dataflow` と `series_key`（次元のコードを `.` でつないだもの）で結合する
+- 値が空の行は入れない。数値でない値があれば止める
+- `interval` はリクエストの間隔（秒）。回数の制限は配布元ごとに確かめて決める
+- ECB は SDMX-CSV の指定を受け付けないので、`Source` に `data_accept="text/csv"` を渡す
+
 - `fetch` / `content_length`: 5xx・429・接続断・タイムアウト・本文の途中切れ・TLS の失敗を、5 / 10 / 20 / 40 秒の間隔で4回まで再試行する。それ以外の 4xx はすぐ上げる。`timeout` / `retries` / `backoff` で変えられる
 - `RangeFile`: HTTP の Range で読むシーク可能なファイル。`zipfile.ZipFile(io.BufferedReader(RangeFile(url), 1 << 16))` のように渡すと、大きな zip の目次と必要なメンバーだけを読む。Range が効かずに 200 で全体が返ってきたら `RangeNotSupported` で止める。同じ配信元でも、要求を送る場所（手元と GitHub のランナー）で Range を無視することがあるので、受けた側は `download` に切り替える
 - `download`: 本文を少しずつファイルに書く。途中で切れたら最初から取り直し、書き終わるまでは置き換えない
 - `replacing` / `write_atomic`: 一時ファイル（`<名前>.part`）に書いてから置き換える。途中で失敗したときと、`with` の中で例外を投げたとき（0件だった、など）は前回の出力を残す。取得済みのファイルを `exists()` で飛ばすデータセットでは、書きかけのファイルが取得済みとして残らない
 
 データセットに新しく取得処理を書くときは、`urlopen` を直接呼ばずにこれを使う。テストは `uv run --no-project --python 3.13 python -m unittest discover -s tests` で流す。
+
+## 変わった単位だけの取り込み
+
+`ingest.py` は、統計表 1 つ・1 か月分などの単位に分けて、変わった単位だけを取得し、作業中のカタログの表の行を単位ごとに入れ替える部品。毎回全部を取り直せない配布元に使う。読むデータセットは `pyproject.toml` に `duckdb` を追加する（`write_batches` を使うときは `pyarrow` も）。
+
+```python
+from shared.ingest import ingest, write_batches
+
+ingest(
+    "e_stat._source.small_area",                                # カタログ.スキーマ.表
+    {table["@id"]: table["UPDATED_DATE"] for table in tables},  # 単位 → 版
+    lambda unit, out: write_batches(fetch_table(unit), out),    # 1 単位を out に Parquet で書く
+    max_minutes=60,
+)
+```
+
+- 版が前回と同じ単位は取得しない。版が `None` の単位は毎回取得する。`refresh=True` で全部を取り直す
+- `fetch` は 1 単位の行をすべて書く。行を dict で作るときは `write_rows(rows, out, schema)`、Arrow の表で作るときは `write_batches(tables, out)` を使う。0 件の単位は、0 行のファイルを書いても、何も書かなくてもよい。メモリは 1 単位分しか使わないので、大きい表は単位を細かくする
+- 行の入れ替えと版の記録は、単位ごとに 1 つのトランザクションで行う。`max_minutes` を過ぎると次の単位に進まず、残りは次の実行で取得する
+- `workers=4` のように指定すると、その数の単位を同時に取得する。行の入れ替えは 1 単位ずつ行う。配布元が同時の接続を制限していないかを確かめてから使う
+- 取得し終えた単位のファイルは `data/ingest/` に残り、やり直すときは取得せずに読む
+- 取得と入れ替えに 30 分（`save_minutes`）かけるごとに、終えた単位を `apply` ブランチのバージョンとして保存する。`main` には入れない。後の取得や dbt が失敗しても、次の実行は保存した続きから始まる。保存したバージョンには `Built-From` が無いので、次の実行は説明だけの変更でもビルドを省かない
+- 取得に失敗した単位と、行数が前回の半分未満（`min_rows`）に減った単位は、前の行を残して次に進み、次の実行で取り直す。戻り値の `failed` に入る。その数が単位の 1 割（`max_failed`）を超えたら止まる
+- 増えた列と STRUCT の項目は表に足す。型が変わったときは、その単位の前の行を残して止まる
+- `remove_missing=True` にすると、単位の一覧から無くなった単位の行を消し、`_units` に消した時刻を残す。その単位が一覧に戻ると、もう一度取得する。一覧が配布元の全部のときだけ指定する。取り込み済みの単位の 2 割（`max_removed`）を超えて消えるときは止まる
+- 日付で区切って取得する配布元は、`periods(date(2020, 1, 1), by="month", refetch_days=180)` で単位の一覧を作る。終わってから 180 日を過ぎた月は 1 度だけ、それより新しい月は毎回取得する。先の日付の予告も取るときは `ahead_days` を渡す
+- 公開中の表から載せ替えるときは、`ingest` の前に `seed` を呼ぶ。公開中の行を `_source` の表に入れ、取り込み済みの単位を取り直さない。表がもうあれば何もしない
+
+  ```python
+  seed(
+      "kokkai._source.speeches",
+      {unit: version for unit, version in units.items() if unit < "2026-12"},  # 行がすべてそろっている単位だけ
+      "select strftime(date, '%Y-%m') as _unit, speech_id as speechID from kokkai.minutes.speeches",  # 列の名前と型は fetch のファイルに合わせる
+  )
+  ```
+
+- `FDL_WORKING` が無い実行（PR のビルド確認）では、`target/<カタログ>.duckdb` に書く。単位の一覧の後ろから取得し、行のある単位が 1 つ（`sample`）そろったら終わる。`ci/profiles.yml` の `path` を同じファイルにすると、dbt がこの表を読む
+- 表には単位を入れた `_unit` 列が付く。同じスキーマの `_units` に、単位ごとの版・行数・取り込んだ時刻（`loaded_at`）・版を最後に確かめた時刻（`checked_at`）・配布元の一覧から無くなって行を消した時刻（`removed_at`）を記録する。dbt は `_source` の表を source として読む
+- `_source` のように名前が `_` で始まるスキーマの表は、説明を書かなければ、公開の一覧と検索に出ない（`scripts/hide_internal.py`）。SQL では読める
+- `fetch` が取得したファイルの記録のリストを返すと、同じスキーマの `_source_files` に、単位ごとに URL・掲載ページの URL・SHA-256・大きさ・取得した時刻などを記録する。記録は `fetch_file` の戻り値に `page_url` を足して作る。単位を入れ替えると記録も入れ替わる。`seed` で載せ替えた行には、取り直すまで記録が無い
+
+  ```python
+  def fetch_archive(unit, out):
+      with tempfile.TemporaryDirectory() as tmp:
+          source = fetch_file(urls[unit], Path(tmp) / "archive.zip")
+          write_batches(read_archive(Path(tmp) / "archive.zip"), out)
+      return [{**source, "page_url": PAGE}]
+  ```
 
 ## PDF の本文
 
@@ -167,6 +237,11 @@ jobs:
 `.github/workflows/sync.yml` を各データセットリポが
 `uses: queria-io/dataset-shared/.github/workflows/sync.yml@main` で呼ぶ。
 
+同じリポジトリの job は 1 つずつ実行する。1 つのリポジトリに複数のデータセットを置き、同時に
+作るときは、`concurrency_group` に範囲の名前を渡す。同じ名前を渡した job は 1 つずつ実行する。
+同じデータセットを作る job には、いつも同じ名前を渡す（同じデータセットに同時に書くと、
+後から書いた側の push が失敗する）。
+
 Apply を打ち切るまでの分数は `timeout_minutes` で決まる。既定は 90 分で、数えるのは
 job が走り出してからの時間（`concurrency` の待ち時間は入らない）。これを超える
 データセットは自分の実測値を呼び出し側から渡す。
@@ -223,6 +298,9 @@ jobs:
 
 データセットが多く、1 つずつ job にすると matrix の上限（256）を超えるときは、`directory` に空白か改行で区切って
 複数のディレクトリを渡す。1 つの job の中で順に実行し、失敗したディレクトリがあっても残りを実行してから job を失敗にする。
+
+ディレクトリの設定や説明をコードから書くリポは、そのコマンドを `prepare` で渡す（例 `uv run python scripts/generate.py`）。
+依存を入れた後、ビルドの前に 1 回だけリポジトリ直下（`working_directory` を渡したときはそのディレクトリ）で実行する。失敗したらビルドしない。
 
 自治体の main の `sync.yml` で `city_steps: true` を渡すと、1〜10 件の `cities/`・`prefectures/` の
 ディレクトリを入力順に `Apply target 1` から `Apply target 10` までのステップで処理する。

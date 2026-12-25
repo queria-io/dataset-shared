@@ -45,5 +45,18 @@ class PushMainTest(unittest.TestCase):
         self.assertEqual(self.attempt(error=f"PUT {REF}: 422"), (1, 1, 0))
         self.assertEqual(self.attempt(error="PUT versions/data: no answer in 120 s"), (1, 1, 0))
 
+    def answers(self, *errors):
+        """The exit code and the number of pushes when the host answers with each error in turn ("" is success)."""
+        results = [subprocess.CompletedProcess([], bool(error), stderr=error) for error in errors]
+        with patch.object(subprocess, "run", side_effect=results) as run, patch.object(push_main.time, "sleep") as sleep:
+            return push_main.push("work", REF), run.call_count, [call.args[0] for call in sleep.call_args_list]
+
+    def test_a_server_error_sends_the_same_push_again(self):
+        down = f"error: PUT {REF}: 500 Internal Server Error"
+        self.assertEqual(self.answers(down, ""), (0, 2, [60]))
+        self.assertEqual(self.answers(down, f"error: PUT {REF}: 503", ""), (0, 3, [60, 120]))
+        self.assertEqual(self.answers(down, down, down), (1, 3, [60, 120]))
+        self.assertEqual(self.answers(down, f"error: PUT {REF}: 412 has moved"), (1, 2, [60]))
+
     def test_retry_failure_stays_failed(self):
         self.assertEqual(self.attempt(retry=2), (2, 2, 1))

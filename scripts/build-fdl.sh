@@ -178,14 +178,15 @@ bring_into_main() {
         exit 1
         ;;
     esac
-    # Only a successful promotion has a frozen catalog. A superseded run
-    # also exits zero, but never reaches this point.
-    if [ "${FDL_EXPORT_MAIN:-}" = 1 ]; then
+    # With FDL_V2, the path of the fdl v2 binary, the version now on main is also
+    # published as FDL v2. Only a successful promotion has a frozen catalog, and a
+    # superseded run exits before this point. v1 stays published if this fails.
+    if [ -n "${FDL_V2:-}" ]; then
         local catalog="$main" version
         if [ "$decision" = new ]; then catalog="$work"; fi
         version="$(fdl_status "$catalog" base)"
         [[ "$version" =~ ^[0-9a-f-]{36}$ ]] || return 1
-        echo "main_version=$version" >> "$GITHUB_OUTPUT"
+        uv run --no-project --python 3.13 --script "$(dirname "$0")/publish_v2.py" "${remote%/}/" "$version" "$FDL_V2"
     fi
 }
 
@@ -231,6 +232,8 @@ QUERIA_USER_AGENT="${QUERIA_USER_AGENT:-queria-build/fdl-$(uv run python -c 'imp
 export QUERIA_USER_AGENT
 
 author="${FDL_AUTHOR:-$(git config user.name || echo build)}"
+# ingest.py saves the units it fetched as versions on apply during a long build.
+export FDL_AUTHOR="$author"
 
 # The Apply run by hand with push_version: the version a build committed and uploaded but
 # whose push did not move apply goes to apply as it is, and then into main. Nothing is
@@ -406,6 +409,8 @@ if [ "$status" != 0 ] && [ -n "$skipped" ]; then
     run_load || status=$?
 fi
 [ "$status" = 0 ] || exit "$status"
+# The tables the pipelines keep for themselves (_source and the like) stay out of Queria's lists.
+uv run python "$(dirname "$0")/hide_internal.py" "$work"
 # The description of earlier versions, in the _meta or _queria schema, is replaced by _tabledoc.
 uv run python - "$work" <<'PY'
 import sys

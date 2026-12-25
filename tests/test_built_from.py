@@ -165,6 +165,22 @@ class ChangedSinceTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "", "GITHUB_SHA": self.first}):
             self.assertIsNone(built_from.changed_since(self.first))
 
+    def test_records_the_commit_checked_out(self):
+        """A manual run started at self.first checks out the branch's head when its job starts."""
+        Path("main.py").write_text("print(2)\n")
+        head = self._commit()
+        self.assertEqual(self._changed(self.first), ["main.py"])
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_SHA": self.first}):
+            self.assertEqual(built_from.checkout_commit(), head)
+
+    def test_no_repository(self):
+        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_SHA": SHA}):
+            os.chdir(empty)
+            try:
+                self.assertIsNone(built_from.checkout_commit())
+            finally:
+                os.chdir(self.dir.name)
+
 
 class DatasetInFolderTest(unittest.TestCase):
     """A dataset in a folder of a repository that holds other code too."""
