@@ -48,6 +48,8 @@ MAX_PAGES = 120
 EDITION = re.compile(
     r"(昭和|平成|令和)\s*(元|\d{1,2})\s*(?:\([^)]*\))?\s*年|((?:19|20)\d\d)\s*(?:事務)?年|(?:年報|レポート|白書|リポート)\s*(20\d\d)"
 )
+OWN_EDITION = re.compile(r"(?:昭和|平成|令和)\s*(?:元|\d{1,2})\s*年(?:版|度)|(?:19|20)\d\d\s*年(?:版|度)")
+BACK_ISSUES = re.compile(r"年版?\s*[~〜]|バックナンバー|過去の")
 URL_YEAR = re.compile(r"/(20\d\d)/")
 WHOLE = re.compile(r"PDF|本文|全体|一括|全文|概要|要旨|ダウンロード|目次|本編|第\s*[\d一二三四五六七八九十IVX]+\s*[部章編]|白書|報告", re.IGNORECASE)
 SKIP = re.compile(r"English|Summary|英語|英文|正誤|修正|チラシ|ポスター|購入|アンケート|二次利用|出版", re.IGNORECASE)
@@ -83,11 +85,17 @@ def edition_links(paper: WhitePaper, site: Site) -> Iterator[dict]:
                 raise RuntimeError(f"掲載ページが無い: {url}")
             continue
         for link in page.links:
+            if edition is None and link.url not in pages and is_back_issues(link, url):
+                pages.add(link.url)
+                waiting.append((link.url, 0, None))
+                continue
             # 年版のページの中では年を読まない。前の年版との比較や、統計の年を年版と間違えるため
             year = edition or edition_of(link)
+            if edition and is_older(link.text, paper.first_edition):
+                continue
             if year is None or not paper.first_edition <= year <= date.today().year or SKIP.search(link.text) or ENGLISH.search(link.url):
                 continue
-            if depth == 0 and paper.section and paper.section not in f"{link.heading} {link.row}":
+            if edition is None and paper.section and paper.section not in f"{link.heading} {link.row}":
                 continue
             if is_pdf(link.url):
                 if link.url not in files:
@@ -100,7 +108,7 @@ def edition_links(paper: WhitePaper, site: Site) -> Iterator[dict]:
                 and link.url not in pages
                 and len(pages) < MAX_PAGES
                 and urlsplit(link.url).hostname == urlsplit(paper.url).hostname
-                and (depth == 0 or (below(url, link.url) and WHOLE.search(link.text)))
+                and (edition is None or (below(url, link.url) and WHOLE.search(link.text)))
             ):
                 pages.add(link.url)
                 waiting.append((link.url, depth + 1, year))
@@ -113,8 +121,22 @@ def edition_of(link: Link) -> int | None:
     return next(filter(None, found), int(year.group(1)) if year else None)
 
 
+def is_older(text: str, first_edition: int) -> bool:
+    """「令和2年版…」のように、対象より前の年版を名乗るリンクか。年版の前の年度を書く白書があるので 1 年は許す。"""
+    own = OWN_EDITION.search(unicodedata.normalize("NFKC", text))
+    year = own and find_edition(own.group())
+    return year is not None and year < first_edition - 1
+
+
+def is_back_issues(link: Link, page_url: str) -> bool:
+    """「昭和44年版~令和7年版」のような、過去の年版の一覧へのリンクか。"""
+    text = unicodedata.normalize("NFKC", link.text)
+    return bool(BACK_ISSUES.search(text)) and is_html(link.url) and below(page_url, link.url)
+
+
 def below(page: str, url: str) -> bool:
-    return url.startswith(page.rsplit("/", 1)[0] + "/")
+    folder = page.partition("//")[2].rsplit("/", 1)[0] + "/"
+    return url.partition("//")[2].startswith(folder)
 
 
 def link_row(paper: WhitePaper, link: Link, page_url: str, edition: int) -> dict:

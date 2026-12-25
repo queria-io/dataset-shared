@@ -21,8 +21,11 @@ from shared.white_papers import WhitePaper, edition_links, find_edition
 
 BASE = "https://www.example.go.jp/hakusho/"
 INDEX = """<h2>防災白書</h2><ul><li><a href="r07/index.html">令和7年版</a></li><li><a href="r01/index.html">令和元年版</a></li>
+<li><a href="past.html">昭和38年版〜令和6年版</a></li>
 <li><a href="r07/en.pdf">令和7年版 英語版</a></li></ul><h2>食育白書</h2><ul><li><a href="s07.pdf">令和7年版</a></li></ul>"""
-EDITION = """<h1>防災白書</h1><p><a href="pdf/1.pdf">第1章 2050年の姿(PDF/2MB)</a></p><p><a href="../index.html">一覧</a></p>"""
+EDITION = """<h1>防災白書</h1><p><a href="pdf/1.pdf">第1章 2050年の姿(PDF/2MB)</a></p><p><a href="../index.html">一覧</a></p>
+<p><a href="pdf/old.pdf">令和元年版 防災白書</a></p>"""
+PAST = """<h2>防災白書</h2><ul><li>令和6年版 本文(<a href="r06/all.pdf">PDF</a>)</li><li><a href="h30/all.pdf">平成30年版</a></li></ul>"""
 
 
 class FindEditionTest(unittest.TestCase):
@@ -41,12 +44,12 @@ class FindEditionTest(unittest.TestCase):
 
 class EditionLinksTest(unittest.TestCase):
     def test_follows_editions(self):
-        pages = {BASE + "index.html": INDEX, BASE + "r07/index.html": EDITION}
+        pages = {BASE + "index.html": INDEX, BASE + "r07/index.html": EDITION, BASE + "past.html": PAST}
         paper = WhitePaper("防災白書", BASE + "index.html", "防災白書")
         with mock.patch.object(council_materials, "fetch", lambda url, **_: pages[url].encode()):
-            links = list(edition_links(paper, Site("test", "", lambda _: False, "test", interval=0)))
-        self.assertEqual([(link["url"], link["meeting"]) for link in links], [(BASE + "r07/pdf/1.pdf", "2025")])
-        self.assertEqual(links[0]["title"], "第1章 2050年の姿")
+            links = sorted(edition_links(paper, Site("test", "", lambda _: False, "test", interval=0)), key=lambda link: link["url"])
+        self.assertEqual(sorted((link["url"], link["meeting"]) for link in links), [(BASE + "r06/all.pdf", "2024"), (BASE + "r07/pdf/1.pdf", "2025")])
+        self.assertEqual(links[1]["title"], "第1章 2050年の姿")
 
 
 if __name__ == "__main__":
