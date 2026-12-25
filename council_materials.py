@@ -50,7 +50,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
 from shared.fetch import fetch, fetch_file
-from shared.ingest import Result, ingest, write_rows
+from shared.ingest import Result, ingest, working_catalog, write_rows
 
 logger = logging.getLogger("pipelines")
 
@@ -359,8 +359,6 @@ def links_schema():
 
 def ingest_links(site: Site, *, max_minutes: float | None = None, workers: int = 1) -> dict[str, dict]:
     """会議ごとに PDF へのリンクを取り込み、取り込んだ全部の会議のリンクを URL → 行で返す。"""
-    from shared.ingest import working_catalog
-
     names = councils(site)
     table = f"{site.catalog}._source.council_links"
     ingest(
@@ -371,9 +369,22 @@ def ingest_links(site: Site, *, max_minutes: float | None = None, workers: int =
         save_minutes=None,
         workers=workers,
     )
-    with working_catalog(site.catalog) as con:
-        rows = con.execute(f"SELECT {', '.join(LINK_COLUMNS)} FROM {table} ORDER BY meeting_date NULLS FIRST, url").fetchall()
-    return {row[0]: dict(zip(LINK_COLUMNS, row)) for row in rows}
+    return stored_links(table, order="meeting_date")
+
+
+def stored_links(table: str, *, order: str) -> dict[str, dict]:
+    """取り込んだリンクを URL → 行で返す。order の新しい順に並べる。
+
+    FDL_WORKING が無い実行では ingest が後ろから取るので、逆に並べる。
+    """
+    direction = "DESC NULLS LAST" if os.environ.get("FDL_WORKING") else "ASC NULLS FIRST"
+    with working_catalog(table.split(".")[0]) as con:
+        rows = con.execute(f"SELECT {', '.join(LINK_COLUMNS)} FROM {table} ORDER BY {order} {direction}, url").fetchall()
+    # 同じ PDF が複数のページにあるときは、先に並ぶ行を使う
+    found: dict[str, dict] = {}
+    for row in rows:
+        found.setdefault(row[0], dict(zip(LINK_COLUMNS, row)))
+    return found
 
 
 def provider(title: str, pages: Iterable[str] = ()) -> str:
@@ -544,8 +555,6 @@ def ingest_files(site: Site, links: Mapping[str, Mapping], *, max_minutes: float
     """
     mixed = {link["page_url"] for link in links.values() if provider(link["title"]) == "other"}
     wanted = [url for url, link in links.items() if provider(link["title"]) != "other"]
-    if os.environ.get("FDL_WORKING"):
-        wanted.reverse()  # 開催日の新しい順。FDL_WORKING が無い実行では ingest が後ろから取る
 
     def fetch_unit(url: str, out: Path) -> list[dict]:
         time.sleep(site.interval)

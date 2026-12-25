@@ -226,6 +226,19 @@ ingest_files(SITE, ingest_links(SITE), max_minutes=120)
 
 使うデータセットは pyproject.toml に `pymupdf`・`pyarrow`・`ndlocr-lite` を追加する。
 
+### 白書
+
+`white_papers.py` は、白書の掲載ページから年版ごとの PDF を取り込む部品。取得と文字起こしは会議の資料と同じで、すべて原本をアセットにする。
+
+```python
+from shared.white_papers import WhitePaper, ingest_white_papers
+
+PAPERS = [WhitePaper("防災白書", "https://www.bousai.go.jp/kaigirep/hakusho/index.html")]
+ingest_white_papers("cao", PAPERS, user_agent=USER_AGENT, max_minutes=60)
+```
+
+`<catalog>._source.white_paper_links` と `white_paper_files` に書く。`council` に白書の名前、`meeting` に年版（西暦の 4 桁）が入る。1 つのページに複数の白書があるときは、見出しに含まれる語を 3 番目に渡す。令和3年版から取り込む。
+
 ### どのコミットの dataset-shared で動くか
 
 各データセットリポは共通のワークフローを `uses: queria-io/dataset-shared/.github/workflows/<name>@main` で呼ぶ。dataset-shared の main にマージした変更は、各データセットの次の Apply から使われる。各リポで固定を上げる作業は無い。

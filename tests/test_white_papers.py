@@ -1,0 +1,53 @@
+"""white_papers.py のテスト。ネットワークを使わない部分だけを確かめる。
+
+実行: uv run --no-project --python 3.13 --with duckdb --with pyarrow --with pymupdf python -m unittest tests.test_white_papers
+"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+# データセットリポと同じく shared パッケージとして読む
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_DIR = Path(tempfile.mkdtemp())
+(PACKAGE_DIR / "shared").symlink_to(ROOT)
+sys.path.insert(0, str(PACKAGE_DIR))
+
+from shared import council_materials, white_papers
+from shared.council_materials import Site
+from shared.white_papers import WhitePaper, edition_links, find_edition
+
+BASE = "https://www.example.go.jp/hakusho/"
+INDEX = """<h2>防災白書</h2><ul><li><a href="r07/index.html">令和7年版</a></li><li><a href="r01/index.html">令和元年版</a></li>
+<li><a href="r07/en.pdf">令和7年版 英語版</a></li></ul><h2>食育白書</h2><ul><li><a href="s07.pdf">令和7年版</a></li></ul>"""
+EDITION = """<h1>防災白書</h1><p><a href="pdf/1.pdf">第1章 2050年の姿(PDF/2MB)</a></p><p><a href="../index.html">一覧</a></p>"""
+
+
+class FindEditionTest(unittest.TestCase):
+    def test_forms(self):
+        for text, expected in {
+            "令和7年版": 2025,
+            "令和元年版": 2019,
+            "平成30年版": 2018,
+            "令和8(2026)年版": 2026,
+            "2024事務年度版": 2024,
+            "運輸安全委員会年報2026": 2026,
+            "第2章": None,
+        }.items():
+            self.assertEqual(find_edition(text), expected, text)
+
+
+class EditionLinksTest(unittest.TestCase):
+    def test_follows_editions(self):
+        pages = {BASE + "index.html": INDEX, BASE + "r07/index.html": EDITION}
+        paper = WhitePaper("防災白書", BASE + "index.html", "防災白書")
+        with mock.patch.object(council_materials, "fetch", lambda url, **_: pages[url].encode()):
+            links = list(edition_links(paper, Site("test", "", lambda _: False, "test", interval=0)))
+        self.assertEqual([(link["url"], link["meeting"]) for link in links], [(BASE + "r07/pdf/1.pdf", "2025")])
+        self.assertEqual(links[0]["title"], "第1章 2050年の姿")
+
+
+if __name__ == "__main__":
+    unittest.main()
