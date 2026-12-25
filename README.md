@@ -784,7 +784,7 @@ uv run --with pyyaml python shared/scripts/metric_values.py run .     # 公開�
 uv run --no-project --with pyyaml --with duckdb python shared/scripts/metric_values.py write out/ dataset-e-stat dataset-edinet
 ```
 
-- `metrics.parquet`: 指標ごとに 1 行。キー（`<データセット>.<スキーマ>.<表>.<指標>`）、題、定義の JSON
+- `metrics.parquet`: 指標ごとに 1 行。キー（`<データセット>.<スキーマ>.<表>.<指標>`）、題、定義の JSON、既定の値を計算した SQL（`sql`）、計算した日（`computed_on`）
 - `names.parquet`: 題と別名ごとに 1 行
 - `values.parquet`: 指標と軸の値ごとに 1 行。キー（`<指標のキー>|<軸の値>|…`）、最新の時点の値、1 つ前の値、直近 120 時点の JSON
 - 最新の時点の値が NULL の行は書かない

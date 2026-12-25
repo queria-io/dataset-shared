@@ -61,6 +61,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -278,6 +279,8 @@ def write(out: Path, declared: list[dict]) -> None:
             "title_ja": n["shown"]["title"]["ja"],
             "title_en": n["shown"]["title"]["en"],
             "definition": json.dumps({**n["shown"], "expr": value(n["metric"])}, ensure_ascii=False),
+            "sql": sql(n),
+            "computed_on": datetime.now(UTC).date().isoformat(),
         }
         for n in declared
     ]
