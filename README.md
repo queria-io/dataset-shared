@@ -224,6 +224,9 @@ ingest_files(SITE, ingest_links(SITE), max_minutes=120)
 - 文字の入っていないページと、記号に化けるページは、国立国会図書館の [NDLOCR-Lite](https://github.com/ndl-lab/ndlocr-lite)（CC BY 4.0）で読み、`transcription` を `ocr` にする
 - 1 秒に 1 回の頻度で取得する。原本は最後の commit で上げるので、途中の保存はしない。`max_minutes` で 1 回の長さを決め、残りは次の回に回す
 
+- 会議の一覧が複数のページに分かれているサイトは `Site(is_index=...)`、一覧の文字だけでは会議の名前が分からないサイトは `Site(name=...)`、たどるリンクを選ぶときは `Site(follows=...)` を渡す
+- 会議が数百あって毎回全部をたどれないサイトは、`ingest_links(SITE, skip_unchanged=True)` にする。会議のページのリンクが前回と同じ会議は飛ばす
+
 使うデータセットは pyproject.toml に `pymupdf`・`pyarrow`・`ndlocr-lite` を追加する。
 
 ### 白書
@@ -237,7 +240,7 @@ PAPERS = [WhitePaper("防災白書", "https://www.bousai.go.jp/kaigirep/hakusho/
 ingest_white_papers("cao", PAPERS, user_agent=USER_AGENT, max_minutes=60)
 ```
 
-`<catalog>._source.white_paper_links` と `white_paper_files` に書く。`council` に白書の名前、`meeting` に年版（西暦の 4 桁）が入る。1 つのページに複数の白書があるときは、見出しに含まれる語を 3 番目に渡す。令和3年版から取り込む。
+`<catalog>._source.white_paper_links` と `white_paper_files` に書く。`council` に白書の名前、`meeting` に年版（西暦の 4 桁）が入る。1 つのページに複数の白書があるときは、見出しに含まれる語を 3 番目に渡す。令和3年版から取り込む。掲載ページから過去の年版をたどれないときは、年版のページの URL を `edition_url` に渡す（`{reiwa}` に令和の年が入る）。
 
 ### どのコミットの dataset-shared で動くか
 

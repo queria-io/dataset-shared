@@ -54,6 +54,28 @@ class CouncilLinksTest(unittest.TestCase):
         self.assertEqual(found["議事要旨"]["meeting"], "第1回")
 
 
+class ReadPageTest(unittest.TestCase):
+    def test_nested_list(self):
+        html = """<h2>開催状況</h2><ul><li><p>第9回(2021年2月1日)</p><ul><li><a href="a.pdf">議事録</a></li>
+<li><a href="b.pdf">配布資料</a></li></ul></li></ul><p><a href="c.html">過去</a></p>"""
+        links = cm.read_page(html, BASE).links
+        self.assertEqual([link.heading for link in links], ["第9回(2021年2月1日)", "第9回(2021年2月1日)", "開催状況"])
+
+
+class CouncilListTest(unittest.TestCase):
+    def test_lists_and_names(self):
+        pages = {
+            BASE + "list.html": '<a href="list2.html">ほか</a><a href="s1.html">部会</a>',
+            BASE + "list2.html": '<a href="s2.html">委員会</a>',
+            BASE + "s1.html": '<title>審議会:部会</title><a href="x.pdf">議事録</a>',
+        }
+        options = {"is_index": lambda url: url.endswith("list2.html"), "name": lambda title: title}
+        listed = cm.Site("test", BASE + "list.html", lambda url: "/s" in url, "test", interval=0, **options)
+        with mock.patch.object(cm, "fetch", lambda url, **_: pages[url].encode()):
+            self.assertEqual(cm.councils(listed), {BASE + "s1.html": "部会", BASE + "s2.html": "委員会"})
+            self.assertEqual(next(cm.council_links(BASE + "s1.html", "部会", listed))["council"], "審議会:部会")
+
+
 class FindDateTest(unittest.TestCase):
     def test_eras(self):
         self.assertEqual(cm.find_date("令和元年 5月 1日"), date(2019, 5, 1))

@@ -31,6 +31,7 @@ PDF に文字が入っていないページ（スキャンや、文字を図形�
 使うデータセットは pyproject.toml に pymupdf・pyarrow・ndlocr-lite を追加する。
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -58,6 +59,7 @@ ASSETS = Path("data/assets")
 INTERVAL = 1.0
 MAX_DEPTH = 2
 MAX_PAGES = 500  # 1 つの会議でたどるページの上限
+SAMPLE_COUNCILS = 10  # FDL_WORKING が無い実行（ビルドの確認）で見る会議の数
 OCR_MAX_CHARS = 20  # 文字がこれより少ないページは文字認識にかける
 OCR_DPI = 200
 
@@ -118,8 +120,12 @@ class Site:
     index_url: str
     is_council: Callable[[str], bool]
     user_agent: str
-    # 会議のページからたどるページか。既定は会議のページと同じフォルダの下
-    follows: Callable[[str, str], bool] = lambda council, url: url.startswith(council.rsplit("/", 1)[0] + "/")
+    # 会議のページからたどるリンクか。既定は会議のページと同じフォルダの下
+    follows: Callable[[str, Link], bool] = lambda council, link: link.url.startswith(council.rsplit("/", 1)[0] + "/")
+    # 会議の一覧が複数のページに分かれているとき、index_url からたどる一覧のページか
+    is_index: Callable[[str], bool] = lambda _: False
+    # 会議のページの題名 → 会議の名前。一覧のリンクの文字が「計画部会」のように親の会議の名前を含まないときに使う
+    name: Callable[[str], str] | None = None
     extra_councils: Mapping[str, str] = field(default_factory=dict)  # 一覧に無い会議の URL → 名前
     interval: float = INTERVAL
 
@@ -136,6 +142,7 @@ class _Reader(HTMLParser):
         self.base = base
         self.row: list[str] = []
         self.in_row = 0  # tr・li の中では、その中の p や div で行を区切らない
+        self.outer: list[str | None] = []  # li に入る前の見出し
         self.pending: list[tuple[str, list[str], str, str | None]] = []
         self.links: list[Link] = []
         self.text: list[str] = []
@@ -154,8 +161,13 @@ class _Reader(HTMLParser):
         if tag in ("script", "style"):
             self.skip += 1
         elif tag in ("tr", "li"):
+            # 「第9回(2021年2月1日)」の下に「議事録」「配布資料」が並ぶ入れ子の一覧では、親の項目の文字を見出しとみなす
+            parent = squeeze("".join(self.row)) if tag == "li" and self.in_row else ""
             self.end_row()
             self.in_row += 1
+            if tag == "li":
+                self.heading = parent or self.heading
+                self.outer.append(self.heading)
         elif tag in BLOCKS and not self.in_row:
             self.end_row()
         if tag in BLOCKS or tag in ("td", "th", "br"):
@@ -193,6 +205,8 @@ class _Reader(HTMLParser):
         if tag in ("tr", "li"):
             self.end_row()
             self.in_row = max(0, self.in_row - 1)
+            if tag == "li" and self.outer:
+                self.heading = self.outer.pop()
         elif tag in BLOCKS and not self.in_row:
             self.end_row()
 
@@ -269,9 +283,13 @@ def get_page(url: str, site: Site) -> Page | None:
 
 def councils(site: Site) -> dict[str, str]:
     """会議のページの URL → 名前。同じページに複数の会議の名前があるときは最初の名前。"""
-    page = get_page(site.index_url, site)
+    index = get_page(site.index_url, site)
+    links = index.links if index else []
+    for url in dict.fromkeys(link.url for link in links if link.url != site.index_url and site.is_index(link.url)):
+        page = get_page(url, site)
+        links = links + (page.links if page else [])
     found: dict[str, str] = {}
-    for link in page.links if page else ():
+    for link in links:
         if site.is_council(link.url) and is_html(link.url) and link.url != site.index_url and link.text:
             found.setdefault(link.url, link.text)
     return found | dict(site.extra_councils)
@@ -292,7 +310,7 @@ def label_and_title(link: Link) -> tuple[str | None, str]:
     """
     title = SIZE.sub(" ", link.text).strip()
     before = SIZE.sub(" ", link.context).strip()
-    number = re.compile(r"^((?:参考|配[布付]|机上配[布付])?資料\s*[\d\-ー-]*(?:[((][^))]*[))])?)\s*[::]?\s*(.*)$")
+    number = re.compile(r"^((?:参考|配[布付]|机上配[布付])?資料\s*[\d\-ー-]*(?:[((][^))]*[))])?)[\s::_]*(.*)$")
     own, near = number.match(title), number.match(before)
     if own and own.group(2):
         return own.group(1).strip(), own.group(2)
@@ -315,6 +333,8 @@ def council_links(council_url: str, council: str, site: Site) -> Iterator[dict]:
             if depth == 0:
                 raise RuntimeError(f"会議のページが無い: {url}")
             continue
+        if depth == 0 and site.name:
+            council = site.name(page.title) or council
         if depth:
             day = day or find_date(page.text)
             meeting = meeting or find_meeting(page.title) or find_meeting(page.text.partition(page.title)[2][:300])
@@ -341,7 +361,7 @@ def council_links(council_url: str, council: str, site: Site) -> Iterator[dict]:
                 depth < MAX_DEPTH
                 and is_html(link.url)
                 and link.url not in seen_pages
-                and site.follows(council_url, link.url)
+                and site.follows(council_url, link)
             ):
                 if len(seen_pages) >= MAX_PAGES:
                     logger.warning("  %s: %d ページを超えた分はたどらない", council, MAX_PAGES)
@@ -357,13 +377,29 @@ def links_schema():
     return pa.schema([(name, pa.date32() if name == "meeting_date" else pa.string()) for name in LINK_COLUMNS])
 
 
-def ingest_links(site: Site, *, max_minutes: float | None = None, workers: int = 1) -> dict[str, dict]:
-    """会議ごとに PDF へのリンクを取り込み、取り込んだ全部の会議のリンクを URL → 行で返す。"""
+def page_version(url: str, site: Site) -> str | None:
+    """会議のページのリンクから作るハッシュ。リンクが変わらなければ同じ値になる。"""
+    page = get_page(url, site)
+    links = sorted({(link.url, link.text) for link in page.links if is_pdf(link.url) or site.follows(url, link)}) if page else []
+    return hashlib.sha256(json.dumps(links).encode()).hexdigest() if page else None
+
+
+def ingest_links(
+    site: Site, *, max_minutes: float | None = None, workers: int = 1, skip_unchanged: bool = False
+) -> dict[str, dict]:
+    """会議ごとに PDF へのリンクを取り込み、取り込んだ全部の会議のリンクを URL → 行で返す。
+
+    skip_unchanged を付けると、会議のページのリンクが前回と同じ会議は、開催回のページをたどらない。
+    会議が数百あって毎回全部をたどれないサイトで使う。
+    """
     names = councils(site)
+    if not os.environ.get("FDL_WORKING"):
+        names = dict(list(names.items())[-SAMPLE_COUNCILS:])
+    versions = {url: page_version(url, site) for url in names} if skip_unchanged else dict.fromkeys(names)
     table = f"{site.catalog}._source.council_links"
     ingest(
         table,
-        dict.fromkeys(names),
+        versions,
         lambda unit, out: write_rows(council_links(unit, names[unit], site), out, links_schema()),
         max_minutes=max_minutes,
         save_minutes=None,
