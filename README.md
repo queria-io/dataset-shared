@@ -667,6 +667,61 @@ dbt はモデルのフォルダの yml をすべて構文解析するので、`.
 配布されるのは `tabledoc load` がカタログの `_tabledoc` スキーマに書くテーブルで、その入力はこれらのファイルだけ。
 ビルドと保守の手順は README.md ではなく CONTRIBUTING.md に書く（README.md はデータセットの概要として Queria に表示される）。
 
+## 指標の定義
+
+テーブルから出せる指標（完全失業率・人口など）は、そのテーブルの `*.tabledoc.yml` に書く。値の式は `metrics` に、
+見せ方は `annotations.queria.metrics` に、指標の名前をキーにして書く。
+
+```yaml
+metrics:
+  - name: unemployment_rate
+    expr: "avg(value) filter (where indicator_code = '08' and frequency = '月次')"
+annotations:
+  queria:
+    metrics:
+      unemployment_rate:
+        title: {ja: 完全失業率, en: Unemployment rate}
+        aliases: [失業率]
+        unit: {ja: "%", en: "%"}
+        time: {column: time, label: time_name}
+        by: [{column: area_code, label: area_name}]
+        default: {area_code: "00000"}
+        chart: [trend]
+        caveats: {ja: 原数値です。, en: Not seasonally adjusted.}
+```
+
+- 指標の条件は `metrics` の `expr` に全部書く（`avg(value) filter (where indicator_code = '08')`。`agg` は書かない）。`metrics` だけを読んでも同じ値になるようにするため。1 つの列から複数の指標が出る表は、指標ごとに `metrics` の名前を分ける
+- `where`（省略可）: 読む行を減らすために、同じ条件をもう一度書く。`expr` に同じ条件が無いと `check` が失敗する
+- `time`: 時点の順に並ぶ列（`column`）と、表示に使う列（`label`）。時点の列が無い表は `label: {ja, en}` に時点を書く
+- `by`: 指標を分けられる列。列名か、コードと名前が別の列なら `{column, label}`
+- `rollup`: 階層になっている列を広い順に書く（都道府県、市区町村）。列なし・1 列目まで・2 列目まで、の高さごとに値を計算する。割合は下の行から足し直せないので、高さごとに式を計算し直す。互いに独立な軸（性別・年齢）は `by` に書く
+- `default`: 軸の値を指定しないときに見せる 1 つの値。全国の値のように 1 つに決まる指標だけに書く。書かない指標は順位で見せる
+- `chart`: `trend`・`rank`・`map`・`breakdown`・`none`。先頭が既定
+- 割合のように 2 つの集計から作る指標は、`agg` を書かず `expr` に式を書く（`sum(a) / sum(b)`）
+
+`scripts/metric_values.py` が定義を読む。
+
+```bash
+uv run --with pyyaml python shared/scripts/metric_values.py check .   # 定義の検査。問題があれば 1 行ずつ出して失敗する
+uv run --with pyyaml python shared/scripts/metric_values.py sql .     # 指標ごとの SQL を出す
+uv run --with pyyaml python shared/scripts/metric_values.py run .     # 公開中のデータで SQL を実行し、最新の時点の値を出す
+```
+
+`write` は、複数のリポジトリの指標と値を Parquet に書く（`duckdb` が要る）。
+
+```bash
+uv run --no-project --with pyyaml --with duckdb python shared/scripts/metric_values.py write out/ dataset-e-stat dataset-edinet
+```
+
+- `metrics.parquet`: 指標ごとに 1 行。キー（`<データセット>.<スキーマ>.<表>.<指標>`）、題、定義の JSON
+- `names.parquet`: 題と別名ごとに 1 行
+- `values.parquet`: 指標と軸の値ごとに 1 行。キー（`<指標のキー>|<軸の値>|…`）、最新の時点の値、1 つ前の値、直近 120 時点の JSON
+- 最新の時点の値が NULL の行は書かない
+- `default` のある指標は、既定の行と、既定の列を 1 つずつ開いた行（既定の品目の全地域、既定の地域の全品目）だけを書く
+
+`run` は `default` のある指標なら最新の時点の 1 行（値と 1 つ前の時点の値）、無い指標なら `by` の値ごとに最新の時点の 1 行を返す。`rollup` のある指標は、高さごとの行を返す（上の高さの行は下の列が NULL）。
+定義を足したら、`run` の値を配布元の公表値と比べる。
+
 ## Apply の実行記録
 
 dataset-municipalities、dataset-e-stat、dataset-houjin-bangou の main で共通の Apply を使うと、ジョブの対象一覧と各ディレクトリの開始、失敗、スキップ、ビルド完了を記録します。説明だけの反映や既存バージョンの再送はスキップです。ビルド完了だけでは、提供元の確認やデータの対象期間を判定しません。
