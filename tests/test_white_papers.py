@@ -1,0 +1,61 @@
+"""white_papers.py のテスト。ネットワークを使わない部分だけを確かめる。
+
+実行: uv run --no-project --python 3.13 --with duckdb --with pyarrow --with pymupdf python -m unittest tests.test_white_papers
+"""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+# データセットリポと同じく shared パッケージとして読む
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_DIR = Path(tempfile.mkdtemp())
+(PACKAGE_DIR / "shared").symlink_to(ROOT)
+sys.path.insert(0, str(PACKAGE_DIR))
+
+from shared import council_materials
+from shared.council_materials import Site
+from shared.white_papers import WhitePaper, edition_links, edition_pages, find_edition
+
+BASE = "https://www.example.go.jp/hakusho/"
+INDEX = """<h2>防災白書</h2><ul><li><a href="r07/index.html">令和7年版</a></li><li><a href="r01/index.html">令和元年版</a></li>
+<li><a href="past.html">昭和38年版〜令和6年版</a></li>
+<li><a href="r07/en.pdf">令和7年版 英語版</a></li></ul><h2>食育白書</h2><ul><li><a href="s07.pdf">令和7年版</a></li></ul>"""
+EDITION = """<h1>防災白書</h1><p><a href="pdf/1.pdf">第1章 2050年の姿(PDF/2MB)</a></p><p><a href="../index.html">一覧</a></p>
+<p><a href="pdf/old.pdf">令和元年版 防災白書</a></p>"""
+PAST = """<h2>防災白書</h2><ul><li>令和6年版 本文(<a href="r06/all.pdf">PDF</a>)</li><li><a href="h30/all.pdf">平成30年版</a></li></ul>"""
+
+
+class FindEditionTest(unittest.TestCase):
+    def test_forms(self):
+        for text, expected in {
+            "令和7年版": 2025,
+            "令和元年版": 2019,
+            "平成30年版": 2018,
+            "令和8(2026)年版": 2026,
+            "2024事務年度版": 2024,
+            "運輸安全委員会年報2026": 2026,
+            "第2章": None,
+        }.items():
+            self.assertEqual(find_edition(text), expected, text)
+
+
+class EditionLinksTest(unittest.TestCase):
+    def test_follows_editions(self):
+        pages = {BASE + "index.html": INDEX, BASE + "r07/index.html": EDITION, BASE + "past.html": PAST}
+        paper = WhitePaper("防災白書", BASE + "index.html", "防災白書")
+        with mock.patch.object(council_materials, "fetch", lambda url, **_: pages[url].encode()):
+            links = sorted(edition_links(paper, Site("test", "", lambda _: False, "test", interval=0)), key=lambda link: link["url"])
+        self.assertEqual(sorted((link["url"], link["meeting"]) for link in links), [(BASE + "r06/all.pdf", "2024"), (BASE + "r07/pdf/1.pdf", "2025")])
+        self.assertEqual(links[1]["title"], "第1章 2050年の姿")
+
+    def test_edition_url(self):
+        paper = WhitePaper("防災白書", BASE + "index.html", edition_url=BASE + "r{previous}/r{reiwa}/index.html")
+        pages = edition_pages(paper)
+        self.assertEqual(pages[-1], (BASE + "r02/r03/index.html", 1, 2021))
+
+
+if __name__ == "__main__":
+    unittest.main()

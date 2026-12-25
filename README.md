@@ -202,6 +202,46 @@ build_plans_parquet(user_agent=USER_AGENT, pdf_dir=Path("data/plans"), parquet_d
 - サイトが移転してシートの URL が転送のお知らせになっているときは、`moved`（シートの URL の先頭 → 移転先の URL の先頭の辞書）を渡す。移転先が `hosts` のサイトになる URL も集め、移転先から取得する。`url` はシートの URL のまま、取得した URL は `fetched_url` に入る
 - 通常の HTTP クライアントでは取得できないサイトは、`fetch`（URL と保存先を受け、`fetch_file` と同じ形の行を返す関数。取得できない URL は `None`）を渡す。省くと `fetch_plan(user_agent)` で、`shared/fetch.py` の `fetch_file` を使う
 
+## 会議の資料
+
+`council_materials.py` は、府省のサイトの会議のページから、資料の PDF の一覧・原本・文字起こしを取り込む部品。`ingest` で変わった分だけを取り込む。
+
+```python
+from shared.council_materials import Site, ingest_files, ingest_links
+
+SITE = Site(
+    catalog="cas",
+    index_url="https://www.cas.go.jp/jp/seisakukaigi/index.html",
+    is_council=lambda url: url.startswith("https://www.cas.go.jp/jp/seisaku"),
+    user_agent=USER_AGENT,
+)
+ingest_files(SITE, ingest_links(SITE), max_minutes=120)
+```
+
+- `<catalog>._source.council_links`: 1 行が会議のページにある PDF へのリンク 1 つ。会議・回・開催日・題名を持つ。会議ごとに毎回取り直す
+- `<catalog>._source.council_files`: 1 行が取得した PDF 1 つ。ページごとの文字起こしを `pages` に持つ。同じ URL は 1 度だけ取得し、掲載が終わっても残す
+- 府省が作った資料（`provider = 'government'`）だけ、原本を `data/assets/<sha256>.pdf` に置き、文字起こしを持つ。企業・団体・有識者が出した資料（`other`）と、作成者が分からない資料（`unknown`）は題名とリンクだけにする。題名と 1 ページ目の文字で見分けるので、誤ることがある。どちらにも作成者の名前が無い資料は、同じ掲載ページに府省以外の提出資料が無ければ府省の資料とみなす
+- 文字の入っていないページと、記号に化けるページは、国立国会図書館の [NDLOCR-Lite](https://github.com/ndl-lab/ndlocr-lite)（CC BY 4.0）で読み、`transcription` を `ocr` にする
+- 1 秒に 1 回の頻度で取得する。原本は最後の commit で上げるので、途中の保存はしない。`max_minutes` で 1 回の長さを決め、残りは次の回に回す
+
+- 会議の一覧が複数のページに分かれているサイトは `Site(is_index=...)`、一覧の文字だけでは会議の名前が分からないサイトは `Site(name=...)`、たどるリンクを選ぶときは `Site(follows=...)` を渡す
+- 会議が数百あって毎回全部をたどれないサイトは、`ingest_links(SITE, skip_unchanged=True)` にする。会議のページのリンクが前回と同じ会議は飛ばす
+
+使うデータセットは pyproject.toml に `pymupdf`・`pyarrow`・`ndlocr-lite` を追加する。
+
+### 白書
+
+`white_papers.py` は、白書の掲載ページから年版ごとの PDF を取り込む部品。取得と文字起こしは会議の資料と同じで、すべて原本をアセットにする。
+
+```python
+from shared.white_papers import WhitePaper, ingest_white_papers
+
+PAPERS = [WhitePaper("防災白書", "https://www.bousai.go.jp/kaigirep/hakusho/index.html")]
+ingest_white_papers("cao", PAPERS, user_agent=USER_AGENT, max_minutes=60)
+```
+
+`<catalog>._source.white_paper_links` と `white_paper_files` に書く。`council` に白書の名前、`meeting` に年版（西暦の 4 桁）が入る。1 つのページに複数の白書があるときは、見出しに含まれる語を 3 番目に渡す。令和3年版から取り込む。掲載ページから過去の年版をたどれないときは、年版のページの URL を `edition_url` に渡す（`{reiwa}` に令和の年、`{previous}` にその前の年が入る）。
+
 ### どのコミットの dataset-shared で動くか
 
 各データセットリポは共通のワークフローを `uses: queria-io/dataset-shared/.github/workflows/<name>@main` で呼ぶ。dataset-shared の main にマージした変更は、各データセットの次の Apply から使われる。各リポで固定を上げる作業は無い。
