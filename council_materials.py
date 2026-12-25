@@ -1,0 +1,555 @@
+"""府省のサイトの会議のページから、資料の PDF の一覧・原本・文字起こしを取り込む共通部品。
+
+各データセットリポからは `shared/` に置いた dataset-shared 経由で読む:
+
+    from shared.council_materials import Site, ingest_files, ingest_links
+
+    SITE = Site(
+        catalog="cas",
+        index_url="https://www.cas.go.jp/jp/seisakukaigi/index.html",
+        is_council=lambda url: url.startswith("https://www.cas.go.jp/jp/seisaku"),
+        user_agent=USER_AGENT,
+    )
+    links = ingest_links(SITE)
+    ingest_files(SITE, links, max_minutes=120)
+
+1. ingest_links: 会議の一覧から会議のページを開き、同じフォルダの下のページを 2 段までたどって、PDF への
+   リンクを集める。単位は会議のページで、毎回取り直す。<catalog>._source.council_links に、リンクの文字・会議・
+   回・開催日を書く
+2. ingest_files: まだ取得していない PDF を取得し、ページごとに文字起こしする。単位は PDF の URL で、1 度だけ取得する。
+   <catalog>._source.council_files に 1 行 1 PDF で書く。原本は data/assets/<sha256>.pdf に置く
+
+府省の利用規約が対象にするのは府省が作ったものだけなので、資料を provider で分ける:
+
+- government: 府省が作った資料。原本をアセットにし、文字起こしを持つ
+- other: 企業・団体・有識者が出した資料。題名とリンクだけを持つ
+- unknown: 題名と本文から作成者が分からない資料。題名とリンクだけを持つ
+
+PDF に文字が入っていないページ（スキャンや、文字を図形にしたスライド）は、国立国会図書館の NDLOCR-Lite
+（CC BY 4.0）で文字にする。transcription に pdf（PDF の文字）か ocr（文字認識）を入れる。
+
+使うデータセットは pyproject.toml に pymupdf・pyarrow・ndlocr-lite を追加する。
+"""
+
+import json
+import logging
+import os
+import re
+import subprocess
+import tempfile
+import time
+import unicodedata
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
+from datetime import date
+from functools import cache
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import quote, urldefrag, urljoin, urlsplit
+
+from shared.fetch import fetch, fetch_file
+from shared.ingest import Result, ingest, write_rows
+
+logger = logging.getLogger("pipelines")
+
+ASSETS = Path("data/assets")
+INTERVAL = 1.0
+MAX_DEPTH = 2
+MAX_PAGES = 500  # 1 つの会議でたどるページの上限
+OCR_MAX_CHARS = 20  # 文字がこれより少ないページは文字認識にかける
+OCR_DPI = 200
+
+BLOCKS = {"tr", "li", "p", "dd", "dt", "div", "h1", "h2", "h3", "h4", "h5", "table", "ul", "ol", "dl"}
+HEADINGS = {"h1", "h2", "h3", "h4", "h5"}
+ERAS = {"昭和": 1925, "平成": 1988, "令和": 2018}
+DATE = re.compile(r"(昭和|平成|令和|20|19)\s*(元|\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+MEETING = re.compile(r"第\s*\d+\s*回")
+SIZE = re.compile(r"\s*[((\[]\s*(?:PDF|pdf)[^))\]]*[))\]]\s*|\s*\[\s*PDF[^\]]*\]\s*")
+
+BODIES = (
+    "内閣官房|内閣府|内閣法制局|人事院|警察庁|個人情報保護委員会|公正取引委員会|金融庁|消費者庁|こども家庭庁|デジタル庁|復興庁|"
+    "総務省|消防庁|法務省|出入国在留管理庁|公安調査庁|外務省|財務省|国税庁|文部科学省|スポーツ庁|文化庁|厚生労働省|"
+    "農林水産省|林野庁|水産庁|経済産業省|資源エネルギー庁|特許庁|中小企業庁|国土交通省|観光庁|気象庁|海上保安庁|環境省|"
+    "原子力規制庁|原子力規制委員会|防衛省|防衛装備庁|会計検査院"
+)
+# 府省の職の名前と、会議の事務局が作る文書の種類
+OFFICIAL = re.compile(
+    rf"{BODIES}|大臣|副大臣|政務官|官房長官|総理|事務局|各府省|各省庁|関係府省|関係省庁|"
+    r"議事次第|議事要旨|議事概要|議事録|議事要録|出席者|座席|構成員(?!提出)|名簿|開催要[領綱]|設置要[領綱]|設置について|開催について|"
+    r"根拠|運営要[領綱]|運営規程|運営について|決定|申合せ|申し合わせ|閣議|報道発表|答申|諮問|正誤表|用語集|白書|"
+    r"基本計画|行動計画|基本方針|ガイドライン|指針|審議会.*報告|委員会.*報告|会議資料"
+)
+# 1 ページ目に出てくる府省の名前。スライドの隅に英語だけで書く府省がある
+SIGNED = re.compile(rf"{BODIES}|閣議決定|本部決定|会議決定|関係省庁|MinistryofLand|MinistryofHealth|DigitalAgency|答申|諮問|審議会")
+OUTSIDE = re.compile(
+    r"株式会社|\(株\)|㈱|有限会社|合同会社|\(同\)|\(福\)|\(一社\)|\(公社\)|\(一財\)|\(公財\)|社団法人|財団法人|"
+    r"特定非営利|NPO|大学|学院|高専|協会|協議会提出|連合会|連盟|連合提出|会議所|同友会|経団連|知事|市長|町長|村長|区長|"
+    r"(?:委員|構成員|参考人|有識者|座長|議員|会長|社長|理事長|教授|代表|弁護士|氏|様)\s*(?:御|ご)?(?:提出|説明|発表|配布|資料|プレゼン)|"
+    r"民間議員|ヒアリング資料|プレゼン資料"
+)
+BUNDLE = re.compile(r"次第.*資料|資料一式|一括|全体版|資料.*まとめ")
+
+PART = re.compile(r"[\W\d_]*(?:本文|概要|全文|全体版|要旨|別紙|別添|参考|目次|表紙|その)?[\W\d_]*")
+
+LINK_COLUMNS = "url page_url council_url council meeting meeting_date heading label title".split()
+
+
+@dataclass(frozen=True)
+class Link:
+    url: str
+    text: str  # リンクの文字
+    context: str  # 同じ行（tr・li・p など）にある、リンクより前の文字
+    heading: str | None  # 直前の見出し
+    row: str  # 同じ行の文字の全体
+
+
+@dataclass(frozen=True)
+class Page:
+    title: str  # h1、無ければ title
+    text: str
+    links: list[Link]
+
+
+@dataclass(frozen=True)
+class Site:
+    catalog: str
+    index_url: str
+    is_council: Callable[[str], bool]
+    user_agent: str
+    # 会議のページからたどるページか。既定は会議のページと同じフォルダの下
+    follows: Callable[[str, str], bool] = lambda council, url: url.startswith(council.rsplit("/", 1)[0] + "/")
+    extra_councils: Mapping[str, str] = field(default_factory=dict)  # 一覧に無い会議の URL → 名前
+    interval: float = INTERVAL
+
+
+def squeeze(text: str) -> str:
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text)).strip()
+
+
+class _Reader(HTMLParser):
+    """リンクと、その行・見出しの文字を集める。script と style は読まない。"""
+
+    def __init__(self, base: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base = base
+        self.row: list[str] = []
+        self.in_row = 0  # tr・li の中では、その中の p や div で行を区切らない
+        self.pending: list[tuple[str, list[str], str, str | None]] = []
+        self.links: list[Link] = []
+        self.text: list[str] = []
+        self.heading: str | None = None
+        self.collect: dict[str, list[str]] = {}
+        self.names: dict[str, str] = {}
+        self.anchor: tuple[str, list[str], str] | None = None
+        self.skip = 0
+
+    def end_row(self) -> None:
+        row = squeeze("".join(self.row))
+        self.links += [Link(url, squeeze("".join(text)), before, heading, row) for url, text, before, heading in self.pending]
+        self.pending, self.row = [], []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("script", "style"):
+            self.skip += 1
+        elif tag in ("tr", "li"):
+            self.end_row()
+            self.in_row += 1
+        elif tag in BLOCKS and not self.in_row:
+            self.end_row()
+        if tag in BLOCKS or tag in ("td", "th", "br"):
+            self.row.append(" ")
+            self.text.append("\n")
+        if tag in HEADINGS or tag == "title":
+            self.collect[tag] = []
+        href = dict(attrs).get("href")
+        if tag == "a" and href:
+            self.close_anchor()
+            self.anchor = (href, [], squeeze("".join(self.row)))
+
+    def close_anchor(self) -> None:
+        if self.anchor:
+            href, text, before = self.anchor
+            try:
+                url = urldefrag(urljoin(self.base, href.strip()))[0]
+            except ValueError:
+                url = ""
+            if url.startswith("http"):
+                self.pending.append((url, text, before, self.heading))
+        self.anchor = None
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style"):
+            self.skip = max(0, self.skip - 1)
+        if tag == "a":
+            self.close_anchor()
+        if tag in self.collect:
+            name = squeeze("".join(self.collect.pop(tag)))
+            if name:
+                self.names.setdefault(tag, name)
+                if tag != "title":
+                    self.heading = name
+        if tag in ("tr", "li"):
+            self.end_row()
+            self.in_row = max(0, self.in_row - 1)
+        elif tag in BLOCKS and not self.in_row:
+            self.end_row()
+
+    def handle_data(self, data: str) -> None:
+        if self.skip:
+            return
+        self.row.append(data)
+        if "title" not in self.collect:
+            self.text.append(data)
+        for parts in self.collect.values():
+            parts.append(data)
+        if self.anchor:
+            self.anchor[1].append(data)
+
+
+def read_page(html: str, url: str) -> Page:
+    reader = _Reader(url)
+    reader.feed(html)
+    reader.close()
+    reader.close_anchor()
+    reader.end_row()
+    name = reader.names.get("h1") or re.split(r"[|｜]", reader.names.get("title", ""))[0].strip()
+    return Page(name, unicodedata.normalize("NFKC", "".join(reader.text)), reader.links)
+
+
+def decode(body: bytes) -> str:
+    """HTML の本文。meta の charset で読み、書いていなければ UTF-8、読めなければ CP932 とみなす。"""
+    named = re.search(rb"charset=[\"']?\s*([\w-]+)", body[:4000], re.I)
+    names = [named.group(1).decode().lower()] if named else []
+    for name in [*names, "utf-8", "cp932", "euc_jp"]:
+        try:
+            return body.decode({"shift_jis": "cp932", "shift-jis": "cp932", "x-sjis": "cp932"}.get(name, name))
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return body.decode(names[0] if names else "utf-8", "replace")
+
+
+def find_date(text: str) -> date | None:
+    """文の中で最初に出てくる年月日。和暦と西暦を読む。"""
+    for era, year, month, day in DATE.findall(unicodedata.normalize("NFKC", text)):
+        number = 1 if year == "元" else int(year)
+        try:
+            return date(ERAS[era] + number if era in ERAS else int(era) * 100 + number, int(month), int(day))
+        except ValueError:
+            continue
+    return None
+
+
+def find_meeting(text: str) -> str | None:
+    found = MEETING.search(text)
+    return re.sub(r"\s", "", found.group()) if found else None
+
+
+def is_pdf(url: str) -> bool:
+    return urlsplit(url).path.lower().endswith(".pdf")
+
+
+def is_html(url: str) -> bool:
+    name = urlsplit(url).path.rsplit("/", 1)[-1].lower()
+    return "." not in name or name.endswith((".html", ".htm"))
+
+
+def get_page(url: str, site: Site) -> Page | None:
+    """url のページ。リンク切れ（429 以外の 4xx）は None を返す。"""
+    time.sleep(site.interval)
+    try:
+        body = fetch(quote(url, safe="%/:=&?~#+!$,;'@()*[]"), user_agent=site.user_agent)
+    except HTTPError as error:
+        if error.code >= 500 or error.code == 429:
+            raise
+        return None
+    return read_page(decode(body), url)
+
+
+def councils(site: Site) -> dict[str, str]:
+    """会議のページの URL → 名前。同じページに複数の会議の名前があるときは最初の名前。"""
+    page = get_page(site.index_url, site)
+    found: dict[str, str] = {}
+    for link in page.links if page else ():
+        if site.is_council(link.url) and is_html(link.url) and link.url != site.index_url and link.text:
+            found.setdefault(link.url, link.text)
+    return found | dict(site.extra_councils)
+
+
+def readable(title: str, link: Link) -> str:
+    """「本文」「概要」「1~50」のように、それだけでは何の資料か分からない題名に、直前の文字か見出しを付ける。"""
+    if not PART.fullmatch(title):
+        return title
+    before = squeeze(DATE.sub(" ", SIZE.sub(" ", link.context)))[:80] or link.heading or ""
+    return f"{before} {title}".strip()
+
+
+def label_and_title(link: Link) -> tuple[str | None, str]:
+    """資料番号と題名。リンクの文字からファイルの種類と大きさを除く。
+
+    リンクの文字が「資料1」や「PDF」だけなら、同じ行の前にある文字を題名にする。
+    """
+    title = SIZE.sub(" ", link.text).strip()
+    before = SIZE.sub(" ", link.context).strip()
+    number = re.compile(r"^((?:参考|配[布付]|机上配[布付])?資料\s*[\d\-ー-]*(?:[((][^))]*[))])?)\s*[::]?\s*(.*)$")
+    own, near = number.match(title), number.match(before)
+    if own and own.group(2):
+        return own.group(1).strip(), own.group(2)
+    if near and near.group(1) and not own and title:
+        return near.group(1).strip(), title
+    if (own or not title or title.upper() == "PDF") and before:
+        rest = near.group(2) if near and near.group(2) else before
+        return (own or near or [None, None])[1], rest
+    return None, title
+
+
+def council_links(council_url: str, council: str, site: Site) -> Iterator[dict]:
+    """会議のページと、その下のページにある PDF へのリンク。同じ PDF は最初に出てきたものだけ。"""
+    waiting = deque([(council_url, 0, None, None)])
+    seen_pages, seen_files = {council_url}, set()
+    while waiting:
+        url, depth, day, meeting = waiting.popleft()
+        page = get_page(url, site)
+        if page is None:
+            if depth == 0:
+                raise RuntimeError(f"会議のページが無い: {url}")
+            continue
+        if depth:
+            day = day or find_date(page.text)
+            meeting = meeting or find_meeting(page.title) or find_meeting(page.text.partition(page.title)[2][:300])
+        for link in page.links:
+            # 行に回も日付も無いときだけ、直前の見出しを見る（見出しは次の見出しまで続くので、別の回のことがある）
+            near = link.row if find_date(link.row) or find_meeting(link.row) else link.heading or ""
+            link_day = find_date(near) or day
+            link_meeting = find_meeting(near) or (meeting if link_day == day else None)
+            if is_pdf(link.url) and link.url not in seen_files:
+                seen_files.add(link.url)
+                label, title = label_and_title(link)
+                yield {
+                    "url": link.url,
+                    "page_url": url,
+                    "council_url": council_url,
+                    "council": council,
+                    "meeting": link_meeting,
+                    "meeting_date": link_day,
+                    "heading": link.heading,
+                    "label": label,
+                    "title": readable(title, link) or link.url.rsplit("/", 1)[-1],
+                }
+            elif (
+                depth < MAX_DEPTH
+                and is_html(link.url)
+                and link.url not in seen_pages
+                and site.follows(council_url, link.url)
+            ):
+                if len(seen_pages) >= MAX_PAGES:
+                    logger.warning("  %s: %d ページを超えた分はたどらない", council, MAX_PAGES)
+                    site = replace(site, follows=lambda *_: False)
+                    continue
+                seen_pages.add(link.url)
+                waiting.append((link.url, depth + 1, link_day, link_meeting))
+
+
+def links_schema():
+    import pyarrow as pa
+
+    return pa.schema([(name, pa.date32() if name == "meeting_date" else pa.string()) for name in LINK_COLUMNS])
+
+
+def ingest_links(site: Site, *, max_minutes: float | None = None, workers: int = 1) -> dict[str, dict]:
+    """会議ごとに PDF へのリンクを取り込み、取り込んだ全部の会議のリンクを URL → 行で返す。"""
+    from shared.ingest import working_catalog
+
+    names = councils(site)
+    table = f"{site.catalog}._source.council_links"
+    ingest(
+        table,
+        dict.fromkeys(names),
+        lambda unit, out: write_rows(council_links(unit, names[unit], site), out, links_schema()),
+        max_minutes=max_minutes,
+        save_minutes=None,
+        workers=workers,
+    )
+    with working_catalog(site.catalog) as con:
+        rows = con.execute(f"SELECT {', '.join(LINK_COLUMNS)} FROM {table} ORDER BY meeting_date NULLS FIRST, url").fetchall()
+    return {row[0]: dict(zip(LINK_COLUMNS, row)) for row in rows}
+
+
+def provider(title: str, pages: Iterable[str] = ()) -> str:
+    """資料を作ったのが府省か（government）、それ以外か（other）、分からないか（unknown）。
+
+    題名で分からないときは、1 ページ目の先頭の文字を見る。議事次第と配布資料を 1 つにまとめた PDF は、
+    どれか 1 ページの先頭に府省以外の作成者の名前があれば other にする。
+    """
+    title = unicodedata.normalize("NFKC", title)
+    heads = [re.sub(r"\s+", "", page)[:300] for page in pages]
+    if OUTSIDE.search(title):
+        return "other"
+    if BUNDLE.search(title):
+        if any(OUTSIDE.search(head[:120]) for head in heads):
+            return "other"
+    elif OFFICIAL.search(title):
+        return "government"
+    if not heads:
+        return "unknown"
+    # 題名のすぐ近くにある名前を作成者とみなす。府省の名前が先にあれば府省の資料
+    signed, outside = SIGNED.search(heads[0]), OUTSIDE.search(heads[0][:120])
+    if outside and not (signed and signed.start() < outside.start()):
+        return "other"
+    return "government" if signed else "unknown"
+
+
+@cache
+def _cid_map(user_agent: str) -> dict[int, str]:
+    from shared.pdf_text import load_cid_map
+
+    return load_cid_map(user_agent)
+
+
+def ocr(path: Path, numbers: list[int]) -> dict[int, str]:
+    """PDF のページ番号 → NDLOCR-Lite で読んだ文字。"""
+    import pymupdf
+
+    if not numbers:
+        return {}
+    with tempfile.TemporaryDirectory() as folder:
+        images, texts = Path(folder, "images"), Path(folder, "texts")
+        images.mkdir()
+        texts.mkdir()
+        with pymupdf.open(path) as document:
+            for number in numbers:
+                document[number - 1].get_pixmap(dpi=OCR_DPI).save(images / f"{number}.png")
+        subprocess.run(
+            ["ndlocr-lite", "--sourcedir", images, "--output", texts, "--json-only"], check=True, stdout=subprocess.DEVNULL
+        )
+        return {
+            number: "\n".join(
+                line["text"] for block in json.loads((texts / f"{number}.json").read_text())["contents"] for line in block
+            )
+            for number in numbers
+            if (texts / f"{number}.json").exists()
+        }
+
+
+def unreadable(text: str) -> bool:
+    """PDF の文字がほとんど無いか、対応表の無いフォントで記号に化けている。"""
+    text = re.sub(r"\s", "", text)
+    return len(text) < OCR_MAX_CHARS or sum(map(str.isalnum, text)) < len(text) / 2
+
+
+def transcribe(path: Path, pages: list) -> list[dict]:
+    """ページごとの文字起こし。pages（pdf_text.Page）のうち、文字を読めないページは文字認識で読む。"""
+    sparse = [page.page for page in pages if unreadable(page.text)]
+    read = ocr(path, sparse)
+    return [
+        {
+            "page": page.page,
+            "page_label": page.label,
+            "text": unicodedata.normalize("NFKC", read[page.page]) if read.get(page.page) else page.text,
+            "transcription": "ocr" if read.get(page.page) else "pdf",
+            "cid_repaired_chars": page.cid_repaired_chars,
+        }
+        for page in pages
+    ]
+
+
+def files_schema():
+    import pyarrow as pa
+
+    page = [
+        ("page", pa.int32()),
+        ("page_label", pa.string()),
+        ("text", pa.string()),
+        ("transcription", pa.string()),
+        ("cid_repaired_chars", pa.int32()),
+    ]
+    text = [(name, pa.string()) for name in LINK_COLUMNS if name != "meeting_date"]
+    return pa.schema(
+        [
+            *text,
+            ("meeting_date", pa.date32()),
+            ("provider", pa.string()),
+            ("sha256", pa.string()),
+            ("asset_sha256", pa.string()),
+            ("bytes", pa.int64()),
+            ("page_count", pa.int32()),
+            ("retrieved_at", pa.string()),
+            ("pages", pa.list_(pa.struct(page))),
+        ]
+    )
+
+
+def fetch_material(link: Mapping, out: Path, user_agent: str, assets: Path = ASSETS) -> list[dict]:
+    """PDF を 1 つ取得して out に 1 行の Parquet を書き、取得元のファイルの記録を返す。
+
+    リンク切れ・PDF でない応答・開けない PDF は、何も書かずに空のリストを返す。
+    """
+    import pymupdf
+    from shared.pdf_text import pdf_pages
+
+    partial = out / "file.part"
+    try:
+        source = fetch_file(quote(link["url"], safe="%/:=&?~#+!$,;'@()*[]"), partial, user_agent=user_agent)
+    except HTTPError as error:
+        if error.code >= 500 or error.code == 429:
+            raise
+        logger.info("  HTTP %d: %s", error.code, link["url"])
+        return []
+    try:
+        with partial.open("rb") as file:
+            if file.read(4) != b"%PDF":
+                logger.info("  PDF ではない応答: %s", link["url"])
+                return []
+        with pymupdf.open(partial, filetype="pdf") as document:
+            if document.needs_pass:
+                logger.info("  パスワードの要る PDF: %s", link["url"])
+                return []
+        plain = pdf_pages(partial.read_bytes(), _cid_map(user_agent))
+        kind = provider(link["title"], [page.text for page in plain])
+        pages = transcribe(partial, plain) if kind != "other" else []
+        # スキャンの PDF は、文字認識で読んだ文字でもう一度見分ける
+        kind = provider(link["title"], [page["text"] for page in pages]) if kind == "unknown" else kind
+        official = kind == "government"
+        if official:
+            assets.mkdir(parents=True, exist_ok=True)
+            partial.replace(assets / f"{source['sha256']}.pdf")
+    except (pymupdf.FileDataError, pymupdf.EmptyFileError) as error:
+        logger.info("  開けない PDF: %s (%s)", link["url"], error)
+        return []
+    finally:
+        partial.unlink(missing_ok=True)
+    row = {
+        **link,
+        "provider": kind,
+        "sha256": source["sha256"],
+        "asset_sha256": source["sha256"] if official else None,
+        "bytes": source["bytes"],
+        "page_count": len(plain),
+        "retrieved_at": source["retrieved_at"],
+        "pages": pages if official else [],
+    }
+    write_rows([row], out, files_schema())
+    return [{**source, "page_url": link["page_url"]}]
+
+
+def ingest_files(site: Site, links: Mapping[str, Mapping], *, max_minutes: float | None = None) -> Result:
+    """links のうち、題名で府省以外の資料と分かるものを除いた PDF を、新しい開催日のものから取り込む。
+
+    原本は fdl commit が最後に 1 度だけ上げるので、途中の保存はしない（原本の無い行を保存しないため）。
+    """
+    wanted = [url for url, link in links.items() if provider(link["title"]) != "other"]
+    if os.environ.get("FDL_WORKING"):
+        wanted.reverse()  # 開催日の新しい順。FDL_WORKING が無い実行では ingest が後ろから取る
+
+    def fetch_unit(url: str, out: Path) -> list[dict]:
+        time.sleep(site.interval)
+        return fetch_material(links[url], out, site.user_agent)
+
+    return ingest(
+        f"{site.catalog}._source.council_files",
+        dict.fromkeys(wanted, "1"),
+        fetch_unit,
+        max_minutes=max_minutes,
+        save_minutes=None,
+    )

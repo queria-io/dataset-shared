@@ -1,0 +1,144 @@
+"""council_materials.py のテスト。ネットワークと文字認識を使わない部分だけを確かめる。
+
+実行: uv run --no-project --python 3.13 --with duckdb --with pyarrow --with pymupdf python -m unittest tests.test_council_materials
+"""
+
+import sys
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest import mock
+
+# データセットリポと同じく shared パッケージとして読む
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_DIR = Path(tempfile.mkdtemp())
+(PACKAGE_DIR / "shared").symlink_to(ROOT)
+sys.path.insert(0, str(PACKAGE_DIR))
+
+from shared import council_materials as cm
+
+BASE = "https://www.example.go.jp/council/"
+COUNCIL = """<title>総合会議|例</title><h1>総合会議</h1><h2>開催根拠</h2>
+<ul><li><a href="pdf/konkyo.pdf">開催根拠(PDF/67KB)</a></li></ul><h2>開催状況</h2>
+<table><tr><td>第1回</td><td>令和5年 4月 6日</td><td><a href="dai1/index.html">議事次第・配付資料</a></td>
+<td><a href="dai1/yousi.pdf">議事要旨(PDF/438KB)</a></td></tr></table>
+<a href="https://other.example.jp/x.html">外部</a>"""
+MEETING = """<h1>総合会議 議事次第</h1><p>令和5年4月6日(木)</p><h2>資料</h2>
+<table><tr><td>資料1</td><td><a href="siryou1.pdf">国土交通大臣提出資料(PDF/245KB)</a></td></tr>
+<tr><td>資料2</td><td><a href="siryou2.pdf">(株)○○製作所提出資料(PDF/910KB)</a></td></tr></table>
+<a href="../index.html">戻る</a>"""
+
+
+def site(**options) -> cm.Site:
+    return cm.Site("test", BASE + "list.html", lambda url: url.startswith(BASE), "test", interval=0, **options)
+
+
+class CouncilLinksTest(unittest.TestCase):
+    def links(self) -> list[dict]:
+        pages = {BASE + "index.html": COUNCIL, BASE + "dai1/index.html": MEETING}
+        with mock.patch.object(cm, "fetch", lambda url, **_: pages[url].encode()):
+            return list(cm.council_links(BASE + "index.html", "総合会議", site()))
+
+    def test_follows_meetings(self):
+        found = {link["url"].removeprefix(BASE): link for link in self.links()}
+        self.assertEqual(set(found), {"pdf/konkyo.pdf", "dai1/yousi.pdf", "dai1/siryou1.pdf", "dai1/siryou2.pdf"})
+        first = found["dai1/siryou1.pdf"]
+        self.assertEqual((first["label"], first["title"]), ("資料1", "国土交通大臣提出資料"))
+        self.assertEqual((first["meeting"], first["meeting_date"]), ("第1回", date(2023, 4, 6)))
+        self.assertEqual(first["page_url"], BASE + "dai1/index.html")
+
+    def test_basis_has_no_date(self):
+        found = {link["title"]: link for link in self.links()}
+        self.assertIsNone(found["開催根拠"]["meeting_date"])
+        self.assertEqual(found["議事要旨"]["meeting"], "第1回")
+
+
+class FindDateTest(unittest.TestCase):
+    def test_eras(self):
+        self.assertEqual(cm.find_date("令和元年 5月 1日"), date(2019, 5, 1))
+        self.assertEqual(cm.find_date("平成30年１２月８日(土)"), date(2018, 12, 8))
+        self.assertEqual(cm.find_date("2026年10月28日"), date(2026, 10, 28))
+        self.assertIsNone(cm.find_date("令和5年度"))
+
+
+class ProviderTest(unittest.TestCase):
+    def test_titles(self):
+        for title, expected in {
+            "斉藤国土交通大臣提出資料": "government",
+            "議事要旨": "government",
+            "(株)○○製作所提出資料": "other",
+            "○○委員提出資料": "other",
+            "○○大学 ○○教授 説明資料": "other",
+            "全国知事会提出資料": "other",
+            "参考データ集": "unknown",
+        }.items():
+            self.assertEqual(cm.provider(title), expected, title)
+
+    def test_reads_pages_when_title_is_unclear(self):
+        self.assertEqual(cm.provider("資料1", ["我が国の現状\n令和6年5月\n内閣官房"]), "government")
+        self.assertEqual(cm.provider("資料1", ["我が国の現状\n○○株式会社"]), "other")
+
+    def test_bundle_with_outside_material(self):
+        pages = ["議事次第\n内閣官房", "取組の紹介\n○○株式会社"]
+        self.assertEqual(cm.provider("議事次第・資料", pages), "other")
+        self.assertEqual(cm.provider("議事次第・資料", pages[:1]), "government")
+
+
+class UnreadableTest(unittest.TestCase):
+    def test_pages_for_ocr(self):
+        self.assertTrue(cm.unreadable("資料 4"))
+        self.assertTrue(cm.unreadable("!\"#$%&'()*+ ,-./01 !\"#$%&'()*+"))
+        self.assertFalse(cm.unreadable("我が国の人口は、2008年をピークに減少しています。"))
+
+
+class TitleTest(unittest.TestCase):
+    def title(self, text: str, context: str) -> str:
+        return cm.readable(text, cm.Link("u", text, context, "開催状況", context))
+
+    def test_parts_get_the_name_in_the_row(self):
+        self.assertEqual(cm.readable("開催根拠", cm.Link("u", "開催根拠", "", None, "")), "開催根拠")
+        self.assertEqual(self.title("(1~30)", "平成26年6月17日 行動計画"), "行動計画 (1~30)")
+        self.assertEqual(self.title("本文", ""), "開催状況 本文")
+
+
+class DecodeTest(unittest.TestCase):
+    def test_charsets(self):
+        self.assertEqual(cm.decode('<meta charset="Shift_JIS">観光'.encode("cp932")), '<meta charset="Shift_JIS">観光')
+        self.assertEqual(cm.decode("観光".encode("cp932")), "観光")
+
+
+class FetchMaterialTest(unittest.TestCase):
+    def material(self, title: str, text: str) -> tuple[dict, list[Path]]:
+        import pyarrow.parquet as pq
+        import pymupdf
+
+        folder = Path(tempfile.mkdtemp())
+        document = pymupdf.open()
+        document.new_page().insert_text((72, 72), text, fontname="japan")
+        data = document.tobytes()
+
+        def fetch_file(url, path, **_):
+            path.write_bytes(data)
+            return {"url": url, "sha256": "abc", "bytes": len(data), "retrieved_at": "2026-12-25T00:00:00+00:00"}
+
+        link = dict.fromkeys(cm.LINK_COLUMNS) | {"url": BASE + "a.pdf", "title": title, "page_url": BASE}
+        with mock.patch.object(cm, "fetch_file", fetch_file), mock.patch.object(cm, "_cid_map", lambda _: {}):
+            cm.fetch_material(link, folder, "test", folder / "assets")
+        return pq.read_table(folder / "rows.parquet").to_pylist()[0], list((folder / "assets").glob("*"))
+
+    def test_government_file_is_an_asset_with_text(self):
+        row, assets = self.material("議事要旨", "内閣官房が作成した議事要旨の本文です。文字は二十文字を超えます。")
+        self.assertEqual((row["provider"], row["asset_sha256"]), ("government", "abc"))
+        self.assertEqual([path.name for path in assets], ["abc.pdf"])
+        self.assertIn("議事要旨", row["pages"][0]["text"])
+        self.assertEqual(row["pages"][0]["transcription"], "pdf")
+
+    def test_outside_file_keeps_only_the_link(self):
+        row, assets = self.material("資料1", "○○株式会社の取組の説明資料です。文字は二十文字を超えます。")
+        self.assertEqual((row["provider"], row["asset_sha256"], row["pages"]), ("other", None, []))
+        self.assertEqual(assets, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
