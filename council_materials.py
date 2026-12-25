@@ -93,7 +93,7 @@ BUNDLE = re.compile(r"次第.*資料|資料一式|一括|全体版|資料.*ま�
 
 PART = re.compile(r"[\W\d_]*(?:本文|概要|全文|全体版|要旨|別紙|別添|参考|目次|表紙|その)?[\W\d_]*")
 
-LINK_COLUMNS = "url page_url council_url council meeting meeting_date heading label title".split()
+LINK_COLUMNS = ["url", "page_url", "council_url", "council", "meeting", "meeting_date", "heading", "label", "title"]
 
 
 @dataclass(frozen=True)
@@ -220,7 +220,7 @@ def read_page(html: str, url: str) -> Page:
 
 def decode(body: bytes) -> str:
     """HTML の本文。meta の charset で読み、書いていなければ UTF-8、読めなければ CP932 とみなす。"""
-    named = re.search(rb"charset=[\"']?\s*([\w-]+)", body[:4000], re.I)
+    named = re.search(rb"charset=[\"']?\s*([\w-]+)", body[:4000], re.IGNORECASE)
     names = [named.group(1).decode().lower()] if named else []
     for name in [*names, "utf-8", "cp932", "euc_jp"]:
         try:
