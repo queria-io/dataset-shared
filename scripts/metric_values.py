@@ -24,6 +24,9 @@ the metric's name as the key:
 - `where` keeps the rows the number counts (a SQL condition)
 - `time` is the column that orders the periods, and `label` the column shown for it
 - `by` lists the columns the number can be split by (a name, or `{column, label}`)
+- `rollup` lists columns that form a hierarchy, widest first (prefecture, then city). The
+  number is computed at every height: with no column, with the first, with the first two, ...
+  so a ratio is computed again at each height and not added up from the rows below
 - `default` fixes the `by` columns to the one value shown when no value is asked for.
   A number without it has no single value: it is shown as a ranking
 - `chart` lists the charts the number can be drawn as; the first one is the default
@@ -67,11 +70,15 @@ def table_name(path: Path, dataset: str) -> str:
     return f"{dataset}.{schema}.{stem}"
 
 
-def by_columns(shown: dict) -> list[dict]:
+def by_columns(shown: dict, key: str = "by") -> list[dict]:
     return [
         {"column": by, "label": by} if isinstance(by, str) else {"label": by["column"], **by}
-        for by in shown.get("by") or []
+        for by in shown.get(key) or []
     ]
+
+
+def parts(by: dict) -> list[str]:
+    return list(dict.fromkeys([by["column"], by["label"]]))
 
 
 def numbers(repo: Path) -> list[dict]:
@@ -96,15 +103,15 @@ def numbers(repo: Path) -> list[dict]:
 def problems(number: dict) -> list[str]:
     shown, columns = number["shown"], number["columns"]
     time = shown.get("time") or {}
-    named = [by["column"] for by in by_columns(shown)]
+    named = [by["column"] for key in ("by", "rollup") for by in by_columns(shown, key)]
     return [
         *(["no metric of this name in metrics:"] if not number["metric"] else []),
         *(f"agg is not read: {agg}" for agg in [(number["metric"] or {}).get("agg")] if agg and agg not in AGGREGATES),
         *(f"{key} needs ja and en" for key in ("title", "unit") if not {"ja", "en"} <= set(shown.get(key) or {})),
         *(["time needs a column or a label"] if not (time.get("column") or time.get("label")) else []),
         *([f"time.column is not a column: {time['column']}"] if time.get("column") and time["column"] not in columns else []),
-        *(f"by is not a column: {column}" for column in named if column not in columns),
-        *(f"default is not in by: {column}" for column in shown.get("default") or {} if column not in named),
+        *(f"by or rollup is not a column: {column}" for column in named if column not in columns),
+        *(f"default is not in by or rollup: {column}" for column in shown.get("default") or {} if column not in named),
         *(["chart is empty"] if not shown.get("chart") else []),
         *(f"chart is not one of {', '.join(CHARTS)}: {chart}" for chart in shown.get("chart") or [] if chart not in CHARTS),
     ]
@@ -120,35 +127,43 @@ def quoted(text: object) -> str:
 
 
 def sql(number: dict) -> str:
-    """One row per period (and per value of the `by` columns that `default` leaves open)."""
+    """One row per period, per value of the `by` columns that `default` leaves open, and per height of `rollup`."""
     shown, time = number["shown"], number["shown"].get("time") or {}
     fixed = shown.get("default") or {}
     open_by = [by for by in by_columns(shown) if by["column"] not in fixed]
-    keys = [
-        *(part for by in open_by for part in dict.fromkeys([by["column"], by["label"]])),
+    heights = [by for by in by_columns(shown, "rollup") if by["column"] not in fixed]
+    periods = [
         *([f"{time['column']} AS period"] if time.get("column") else []),
         *([f"{time['label']} AS period_label"] if isinstance(time.get("label"), str) else []),
     ]
+    keys = [*(part for by in [*heights, *open_by] for part in parts(by)), *periods]
     conditions = [
         *([f"({shown['where']})"] if shown.get("where") else []),
         *(f"{column} = {quoted(wanted)}" for column, wanted in fixed.items()),
+    ]
+    groups = [
+        *(part for by in open_by for part in parts(by)),
+        *(part.split(" AS ")[0] for part in periods),
+        *([f"ROLLUP({', '.join('(' + ', '.join(parts(by)) + ')' for by in heights)})"] if heights else []),
     ]
     return "\n".join(
         [
             f"SELECT {', '.join([*keys, value(number['metric']) + ' AS value'])}",
             f"FROM {number['table']}",
             *([f"WHERE {' AND '.join(conditions)}"] if conditions else []),
-            *(["GROUP BY ALL"] if keys else []),
+            *([f"GROUP BY {', '.join(groups)}"] if groups else []),
             *(["ORDER BY period"] if time.get("column") else []),
         ]
     )
 
 
 def latest(number: dict) -> str:
-    """The newest period's row of each value of the open `by` columns, with the row before it."""
+    """The newest period's row of each value of the open columns, with the row before it."""
     shown = number["shown"]
     fixed = shown.get("default") or {}
-    open_by = [by["column"] for by in by_columns(shown) if by["column"] not in fixed]
+    open_by = [
+        by["column"] for key in ("rollup", "by") for by in by_columns(shown, key) if by["column"] not in fixed
+    ]
     if not (shown.get("time") or {}).get("column"):
         return sql(number)
     over = f"({'PARTITION BY ' + ', '.join(open_by) + ' ' if open_by else ''}ORDER BY period)"

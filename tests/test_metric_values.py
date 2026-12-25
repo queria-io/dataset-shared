@@ -62,6 +62,15 @@ class MetricValuesTest(unittest.TestCase):
         statement = metric_values.latest(number)
         self.assertIn("SELECT area_code, area_name, time AS period", statement)
         self.assertIn("PARTITION BY area_code", statement)
+        self.assertIn("GROUP BY area_code, area_name, time, time_name", statement)
+
+    def test_rollup_computes_every_height(self):
+        table = TABLE.replace('        default: {area_code: "00000"}\n', "").replace(
+            "by: [{column: area_code, label: area_name}]", "rollup: [{column: area_code, label: area_name}]"
+        )
+        [number] = metric_values.numbers(repo(table))
+        self.assertEqual(metric_values.problems(number), [])
+        self.assertIn("GROUP BY time, time_name, ROLLUP((area_code, area_name))", metric_values.sql(number))
 
     def test_an_expression_without_agg_is_used_as_written(self):
         self.assertEqual(metric_values.value({"expr": "sum(a) / sum(b)"}), "sum(a) / sum(b)")
@@ -79,8 +88,8 @@ class MetricValuesTest(unittest.TestCase):
             [
                 "no metric of this name in metrics:",
                 "title needs ja and en",
-                "by is not a column: nowhere",
-                "default is not in by: area_code",
+                "by or rollup is not a column: nowhere",
+                "default is not in by or rollup: area_code",
                 "chart is not one of trend, rank, map, breakdown, none: pie",
             ],
         )
