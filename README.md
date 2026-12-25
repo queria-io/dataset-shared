@@ -220,7 +220,7 @@ ingest_files(SITE, ingest_links(SITE), max_minutes=120)
 
 - `<catalog>._source.council_links`: 1 行が会議のページにある PDF へのリンク 1 つ。会議・回・開催日・題名を持つ。会議ごとに毎回取り直す
 - `<catalog>._source.council_files`: 1 行が取得した PDF 1 つ。ページごとの文字起こしを `pages` に持つ。同じ URL は 1 度だけ取得し、掲載が終わっても残す
-- 府省が作った資料（`provider = 'government'`）だけ、原本を `data/assets/<sha256>.pdf` に置き、文字起こしを持つ。企業・団体・有識者が出した資料（`other`）と、作成者が分からない資料（`unknown`）は題名とリンクだけにする。見分けるのは題名と 1 ページ目の文字なので、誤ることがある
+- 府省が作った資料（`provider = 'government'`）だけ、原本を `data/assets/<sha256>.pdf` に置き、文字起こしを持つ。企業・団体・有識者が出した資料（`other`）と、作成者が分からない資料（`unknown`）は題名とリンクだけにする。題名と 1 ページ目の文字で見分けるので、誤ることがある。どちらにも作成者の名前が無い資料は、同じ掲載ページに府省以外の提出資料が無ければ府省の資料とみなす
 - 文字の入っていないページと、記号に化けるページは、国立国会図書館の [NDLOCR-Lite](https://github.com/ndl-lab/ndlocr-lite)（CC BY 4.0）で読み、`transcription` を `ocr` にする
 - 1 秒に 1 回の頻度で取得する。原本は最後の commit で上げるので、途中の保存はしない。`max_minutes` で 1 回の長さを決め、残りは次の回に回す
 

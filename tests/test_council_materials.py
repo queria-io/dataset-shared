@@ -109,7 +109,7 @@ class DecodeTest(unittest.TestCase):
 
 
 class FetchMaterialTest(unittest.TestCase):
-    def material(self, title: str, text: str) -> tuple[dict, list[Path]]:
+    def material(self, title: str, text: str, **options) -> tuple[dict, list[Path]]:
         import pyarrow.parquet as pq
         import pymupdf
 
@@ -124,7 +124,7 @@ class FetchMaterialTest(unittest.TestCase):
 
         link = dict.fromkeys(cm.LINK_COLUMNS) | {"url": BASE + "a.pdf", "title": title, "page_url": BASE}
         with mock.patch.object(cm, "fetch_file", fetch_file), mock.patch.object(cm, "_cid_map", lambda _: {}):
-            cm.fetch_material(link, folder, "test", folder / "assets")
+            cm.fetch_material(link, folder, "test", folder / "assets", **options)
         return pq.read_table(folder / "rows.parquet").to_pylist()[0], list((folder / "assets").glob("*"))
 
     def test_government_file_is_an_asset_with_text(self):
@@ -138,6 +138,11 @@ class FetchMaterialTest(unittest.TestCase):
         row, assets = self.material("資料1", "○○株式会社の取組の説明資料です。文字は二十文字を超えます。")
         self.assertEqual((row["provider"], row["asset_sha256"], row["pages"]), ("other", None, []))
         self.assertEqual(assets, [])
+
+    def test_unsigned_file_follows_the_page_it_is_on(self):
+        text = "業務の改善の進め方をまとめた資料です。文字は二十文字を超えます。"
+        self.assertEqual(self.material("改善の進め方", text)[0]["provider"], "unknown")
+        self.assertEqual(self.material("改善の進め方", text, all_official=True)[0]["provider"], "government")
 
 
 if __name__ == "__main__":

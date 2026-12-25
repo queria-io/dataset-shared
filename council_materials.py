@@ -23,7 +23,7 @@
 
 - government: 府省が作った資料。原本をアセットにし、文字起こしを持つ
 - other: 企業・団体・有識者が出した資料。題名とリンクだけを持つ
-- unknown: 題名と本文から作成者が分からない資料。題名とリンクだけを持つ
+- unknown: 作成者が分からず、同じ掲載ページに府省以外の提出資料がある資料。題名とリンクだけを持つ
 
 PDF に文字が入っていないページ（スキャンや、文字を図形にしたスライド）は、国立国会図書館の NDLOCR-Lite
 （CC BY 4.0）で文字にする。transcription に pdf（PDF の文字）か ocr（文字認識）を入れる。
@@ -480,10 +480,13 @@ def files_schema():
     )
 
 
-def fetch_material(link: Mapping, out: Path, user_agent: str, assets: Path = ASSETS) -> list[dict]:
+def fetch_material(
+    link: Mapping, out: Path, user_agent: str, assets: Path = ASSETS, *, all_official: bool = False
+) -> list[dict]:
     """PDF を 1 つ取得して out に 1 行の Parquet を書き、取得元のファイルの記録を返す。
 
     リンク切れ・PDF でない応答・開けない PDF は、何も書かずに空のリストを返す。
+    all_official は、同じ掲載ページに府省以外の提出資料が無いこと。作成者の分からない資料も府省の資料とみなす。
     """
     import pymupdf
     from shared.pdf_text import pdf_pages
@@ -510,6 +513,7 @@ def fetch_material(link: Mapping, out: Path, user_agent: str, assets: Path = ASS
         pages = transcribe(partial, plain) if kind != "other" else []
         # スキャンの PDF は、文字認識で読んだ文字でもう一度見分ける
         kind = provider(link["title"], [page["text"] for page in pages]) if kind == "unknown" else kind
+        kind = "government" if kind == "unknown" and all_official else kind
         official = kind == "government"
         if official:
             assets.mkdir(parents=True, exist_ok=True)
@@ -538,13 +542,14 @@ def ingest_files(site: Site, links: Mapping[str, Mapping], *, max_minutes: float
 
     原本は fdl commit が最後に 1 度だけ上げるので、途中の保存はしない（原本の無い行を保存しないため）。
     """
+    mixed = {link["page_url"] for link in links.values() if provider(link["title"]) == "other"}
     wanted = [url for url, link in links.items() if provider(link["title"]) != "other"]
     if os.environ.get("FDL_WORKING"):
         wanted.reverse()  # 開催日の新しい順。FDL_WORKING が無い実行では ingest が後ろから取る
 
     def fetch_unit(url: str, out: Path) -> list[dict]:
         time.sleep(site.interval)
-        return fetch_material(links[url], out, site.user_agent)
+        return fetch_material(links[url], out, site.user_agent, all_official=links[url]["page_url"] not in mixed)
 
     return ingest(
         f"{site.catalog}._source.council_files",
