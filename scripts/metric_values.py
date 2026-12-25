@@ -31,6 +31,11 @@ the metric's name as the key:
   so a ratio is computed again at each height and not added up from the rows below
 - `scale` (optional) multiplies the metric into the unit that is shown: a column in
   thousands of persons with `scale: 1000` is shown in persons, and `unit` names the shown unit
+- `unit` may name columns when the unit differs by row: `unit: {columns: {ja: unit_ja, en: unit_en}}`.
+  Their values go with each value
+- a `by` column whose values are names of vocabulary indicators says so with `vocabulary: indicators`
+  (`{column: indicator, label: title_ja, vocabulary: indicators}`): a reader takes the titles and
+  other names of each value from vocabulary, so they are not written again here
 - `default` fixes the `by` columns to the one value shown when no value is asked for.
   A number without it has no single value: it is shown as a ranking
 - `chart` lists the charts the number can be drawn as; the first one is the default
@@ -93,6 +98,11 @@ def by_columns(shown: dict, key: str = "by") -> list[dict]:
     ]
 
 
+def unit_columns(shown: dict) -> list[str]:
+    """The columns that hold the unit, when it differs by row (`unit: {columns: {ja: unit_ja, en: unit_en}}`)."""
+    return list(dict.fromkeys(((shown.get("unit") or {}).get("columns") or {}).values()))
+
+
 def parts(by: dict) -> list[str]:
     return list(dict.fromkeys([by["column"], by["label"]]))
 
@@ -128,7 +138,13 @@ def problems(number: dict) -> list[str]:
             else []
         ),
         *(f"agg is not read: {agg}" for agg in [(number["metric"] or {}).get("agg")] if agg and agg not in AGGREGATES),
-        *(f"{key} needs ja and en" for key in ("title", "unit") if not {"ja", "en"} <= set(shown.get(key) or {})),
+        *(["title needs ja and en"] if not {"ja", "en"} <= set(shown.get("title") or {}) else []),
+        *(
+            ["unit needs ja and en, or columns with ja and en"]
+            if not {"ja", "en"} <= set((shown.get("unit") or {}).get("columns") or shown.get("unit") or {})
+            else []
+        ),
+        *(f"unit.columns is not a column: {column}" for column in unit_columns(shown) if column not in columns),
         *(["time needs a column or a label"] if not (time.get("column") or time.get("label")) else []),
         *([f"time.column is not a column: {time['column']}"] if time.get("column") and time["column"] not in columns else []),
         *(f"by or rollup is not a column: {column}" for column in named if column not in columns),
@@ -168,13 +184,14 @@ def sql(number: dict, fixed: dict | None = None) -> str:
         *([f"{time['column']} AS period"] if time.get("column") else []),
         *([f"{time['label']} AS period_label"] if isinstance(time.get("label"), str) else []),
     ]
-    keys = [*(part for by in [*heights, *open_by] for part in parts(by)), *periods]
+    keys = [*(part for by in [*heights, *open_by] for part in parts(by)), *unit_columns(shown), *periods]
     conditions = [
         *([f"({shown['where']})"] if shown.get("where") else []),
         *(f"{column} = {quoted(wanted)}" for column, wanted in fixed.items()),
     ]
     groups = [
         *(part for by in open_by for part in parts(by)),
+        *unit_columns(shown),
         *(part.split(" AS ")[0] for part in periods),
         *([f"ROLLUP({', '.join('(' + ', '.join(parts(by)) + ')' for by in heights)})"] if heights else []),
     ]
@@ -220,7 +237,7 @@ def series(number: dict, fixed: dict) -> str:
         quoted(fixed[by["column"]]) if by["column"] in fixed else f"coalesce(CAST({by['column']} AS VARCHAR), '')"
         for by in columns
     ]
-    axes = [f"{quoted(part)}, {part}" for by in is_open for part in parts(by)]
+    axes = [f"{quoted(part)}, {part}" for part in [*(part for by in is_open for part in parts(by)), *unit_columns(shown)]]
     has_time = bool((shown.get("time") or {}).get("column"))
     has_label = isinstance((shown.get("time") or {}).get("label"), str)
     point = (
@@ -234,7 +251,7 @@ def series(number: dict, fixed: dict) -> str:
             f"  CAST(json_object({', '.join(axes)}) AS VARCHAR) AS axes,",
             f"  list({point}{' ORDER BY period' if has_time else ''})[-{PERIODS}:] AS series",
             f"FROM (\n{sql(number, fixed)}\n)",
-            f"GROUP BY {', '.join(['ALL'] if is_open else ['metric_key'])}",
+            "GROUP BY ALL",
         ]
     )
 
