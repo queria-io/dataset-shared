@@ -136,7 +136,7 @@ class PublishTest(unittest.TestCase):
         listing = json.dumps({"name": "shop", "resources": [new, old]}).encode()
         self.assertEqual(publish_v2.latest_entry("shop", lambda _key: listing), new)
 
-    def prepare(self, tables, parent, fetch):
+    def prepare(self, tables, parent, fetch, files=()):
         fdl = SimpleNamespace(
             diff=SimpleNamespace(indexed=lambda _store, _head: {"tables": tables}),
             layout=SimpleNamespace(version_metadata=lambda _head: "metadata"),
@@ -145,7 +145,7 @@ class PublishTest(unittest.TestCase):
         store = SimpleNamespace(get=lambda _key: b"catalog")
         with (
             patch.object(publish_v2, "current_v1", return_value=(store, HEAD)),
-            patch.object(publish_v2.describe_v2, "rows", return_value=()),
+            patch.object(publish_v2.describe_v2, "rows", return_value=({"files": files}, set())),
             patch.object(
                 publish_v2.describe_v2,
                 "convert",
@@ -170,6 +170,25 @@ class PublishTest(unittest.TestCase):
         content = b"ab"
         with self.assertRaisesRegex(ValueError, "differs"):
             self.prepare({"main.a": {"files": [file]}}, None, fetch)
+
+    def test_documents_are_checked_and_stay_in_the_dataset(self):
+        def fetch(key, path):
+            fetched.append(key)
+            path.write_bytes(b"abc")
+
+        fetched = []
+        sha = hashlib.sha256(b"abc").hexdigest()
+        self.prepare({"main.a": {"files": []}}, None, fetch, [{"path": "docs/a.md", "sha256": sha}])
+        self.assertEqual(fetched, ["assets/" + sha])
+        self.assertEqual((self.root / "docs/a.md").read_bytes(), b"abc")
+        for path, digest, message in (
+            ("b.md", "0" * 64, "differs"),
+            ("../b.md", sha, "cannot be at"),
+            ("/b.md", sha, "cannot be at"),
+            ("datapackage.json", sha, "cannot be at"),
+        ):
+            with self.subTest(path), self.assertRaisesRegex(ValueError, message):
+                publish_v2.download_documents(self.root, [{"path": path, "sha256": digest}], fetch)
 
     def test_downloads_the_description_and_the_tables_that_changed(self):
         def table(path):

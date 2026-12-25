@@ -35,6 +35,22 @@ def place(row):
     return tuple(row.get(k) or "" for k in ("schema_name", "table_name", "column_name"))
 
 
+def documents(found):
+    """The files that belong to the dataset, a schema or a table: those in its folder.
+    FDL v2 finds the README.md of the dataset and the files that a document links to."""
+    image = next((r["value"] for r in found["dataset"] if r["key"] == "image"), None)
+    tables = {(r["schema_name"], r["table_name"]) for r in found["tables"]}
+    schemas = {(r["schema_name"], "") for r in found["schemas"]} | {(s, "") for s, _ in tables}
+    out = {}
+    for path in sorted(r["path"] for r in found["files"]):
+        folder = tuple(path.split("/")[:-1])
+        at = (*folder, "", "")[:2]
+        if path in (image, "README.md") or len(folder) > 2 or at not in {("", "")} | schemas | tables:
+            continue
+        out.setdefault(at, []).append(path)
+    return image, out
+
+
 def present(row, *keys):
     return {k: row[k] for k in keys if row.get(k) not in (None, "", False)}
 
@@ -80,6 +96,11 @@ def convert(found, views=frozenset()):
         }
         return {k: v for k, v in out.items() if v}
 
+    image, papers = documents(found)
+
+    def listed_documents(at):
+        return {"documents": papers[at]} if at in papers else {}
+
     roles = {}
     for row in found["contributor_roles"]:
         roles.setdefault(row["contributor_id"], []).append(row["role"])
@@ -94,6 +115,8 @@ def convert(found, views=frozenset()):
         **{k: values[k] for k in DATASET if values.get(k)},
         **details(("", ""), values.get("temporal_start"), values.get("temporal_end")),
         **({"contributors": contributors} if contributors else {}),
+        **({"image": image} if image else {}),
+        **listed_documents(("", "")),
     }
 
     files = {}
@@ -105,6 +128,7 @@ def convert(found, views=frozenset()):
         record = dict(texts.get((name, "", ""), {}))
         if row.get("hidden") is not None:
             record["hidden"] = row["hidden"]
+        record.update(listed_documents((name, "")))
         if record:
             files[f"schemas/{name}.fdl.yml"] = {"$schema": SCHEMA.format("schema"), "schema": name, **record}
 
@@ -139,6 +163,7 @@ def convert(found, views=frozenset()):
             **details(at, row["temporal_start"], row["temporal_end"]),
             **({"columns": described} if described else {}),
             **({"metrics": metrics[at]} if at in metrics else {}),
+            **listed_documents(at),
         }
         if record:
             files["descriptions/{}/{}.fdl.yml".format(*at)] = {
@@ -146,18 +171,22 @@ def convert(found, views=frozenset()):
                 "table": ".".join(at),
                 **record,
             }
-    # FDL v2 takes a table's source file from a dbt manifest.
-    models = {
-        f"{r['schema_name']}.{r['table_name']}": {
+    # FDL v2 takes a table's source file and the tables that it is built from out of a
+    # dbt manifest. A view is not distributed, so the tables that it reads stand for it.
+    reads = {}
+    for row in found["table_dependencies"]:
+        reads.setdefault((row["schema_name"], row["table_name"]), []).append(row["depends_on"].lower())
+    models = {}
+    for row in found["tables"]:
+        at = (row["schema_name"], row["table_name"])
+        models[".".join(at).lower()] = {
             "resource_type": "model",
-            "schema": r["schema_name"],
-            "name": r["table_name"],
-            "original_file_path": r["source_path"],
-            "config": {"materialized": "table"},
+            "schema": at[0],
+            "name": at[1],
+            **({"original_file_path": row["source_path"]} if row["source_path"] else {}),
+            "config": {"materialized": "ephemeral" if at in views else "table"},
+            "depends_on": {"nodes": sorted(reads.get(at, []))},
         }
-        for r in found["tables"]
-        if r["source_path"] and (r["schema_name"], r["table_name"]) not in views
-    }
     if models:
         package["fdl:dbt"] = {"manifest": "target/manifest.json"}
         files["target/manifest.json"] = {"nodes": models}

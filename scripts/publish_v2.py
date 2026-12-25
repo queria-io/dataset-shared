@@ -140,10 +140,22 @@ def download(root, tables, fetch):
             raise ValueError(f"{file['path']} differs from the published version")
 
 
+def download_documents(root, files, fetch):
+    """Put the documents at their paths in the dataset, next to the written sources."""
+    for file in files:
+        path = root / file["path"]
+        if not path.resolve().is_relative_to(root.resolve()) or path.exists():
+            raise ValueError(f"A document cannot be at {file['path']}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fetch("assets/" + file["sha256"], path)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != file["sha256"]:
+            raise ValueError(f"{file['path']} differs from the published version")
+
+
 def prepare(root, remote, name, version, parent, fetch):
     """Write the sources of the commit: the catalog, the description and the data files
     of the tables that changed. `fdl commit` takes the hashes and profiles of the other
-    tables from the parent."""
+    tables from the parent. The documents are always downloaded."""
     from fdl import diff, layout, repo
 
     store, head = current_v1(remote, version)
@@ -154,12 +166,14 @@ def prepare(root, remote, name, version, parent, fetch):
     frozen.write_bytes(store.get(layout.version_metadata(head)))
     repo.check_catalog(frozen, head)
     download(root, [e for t, e in index["tables"].items() if t.startswith("_tabledoc.")], fetch)
-    package, files = describe_v2.convert(*describe_v2.rows(frozen, root / "tables"))
+    found, views = describe_v2.rows(frozen, root / "tables")
+    package, files = describe_v2.convert(found, views)
     if package["name"] != name:
         raise ValueError(f"The description names {package['name']}, not {name}")
     package["fdl:id"] = parent["fdl:id"] if parent else new_id()
     package["fdl:ducklake"] = {"catalog": frozen.name, "path": "tables/"}
     describe_v2.write(root, package, files)
+    download_documents(root, found["files"], fetch)
 
     hidden = {r.get("table") or r.get("schema") for r in files.values() if r.get("hidden")}
     known = {r["name"]: r for r in (parent or {}).get("resources", [])}
