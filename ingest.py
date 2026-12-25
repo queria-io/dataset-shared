@@ -22,6 +22,8 @@
   ので、次の回に取り直す。その数が単位の 1 割を超えたら止まる
 - remove_missing を指定すると、一覧から無くなった単位の行を消し、_units に消した時刻 (removed_at) を残す
 - 前回も今回も 0 件の単位は、版と checked_at だけを更新する
+- 取得に時間がかかるときは、save_minutes 分ごとに、入れ替え終えた単位を apply ブランチのバージョンとして
+  公開先に保存する。main には入れない。後の処理が失敗しても、次の回は保存した続きから始まる
 - 増えた列は表に足す。列の型が変わったら止まる
 - 公開中の表から載せ替えるときは、先に seed で表と版を埋めると、取り直さずに続きから始められる
 
@@ -35,6 +37,7 @@ import contextlib
 import logging
 import os
 import shutil
+import subprocess
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -51,6 +54,7 @@ FILES = Path("data/ingest")
 LOCAL = Path("target")
 UNIT = "_unit"
 VERSIONS = "_units"
+SAVE_TRIES = 2
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,14 @@ class Result:
     remaining: list[str] = field(default_factory=list)  # 時間切れで次の回に残した単位
     removed: list[str] = field(default_factory=list)  # 一覧から無くなり、行を消した単位
     failed: list[str] = field(default_factory=list)  # 取得できず、前の行を残した単位
+
+
+@dataclass
+class _Unsaved:
+    seconds: float = 0.0  # 最後の保存から、取得と入れ替えにかけた時間
+
+
+_unsaved = _Unsaved()
 
 
 def periods(
@@ -108,14 +120,44 @@ def working_catalog(alias: str) -> Iterator:
     try:
         con.execute("INSTALL ducklake; LOAD ducklake; INSTALL sqlite; LOAD sqlite; INSTALL httpfs; LOAD httpfs")
         fdl_read.refresh(con)
-        con.execute(
-            f"ATTACH {_text('ducklake:' + os.environ['FDL_WORKING'])} AS {_name(alias)} "
-            f"(DATA_PATH {_text(os.environ['FDL_DATA_PATH'])}, OVERRIDE_DATA_PATH true, "
-            f"META_TYPE 'sqlite', DATA_INLINING_ROW_LIMIT 0)"
-        )
+        _attach(con, alias)
         yield con
     finally:
         con.close()
+
+
+def _attach(con, alias: str) -> None:
+    con.execute(
+        f"ATTACH {_text('ducklake:' + os.environ['FDL_WORKING'])} AS {_name(alias)} "
+        f"(DATA_PATH {_text(os.environ['FDL_DATA_PATH'])}, OVERRIDE_DATA_PATH true, "
+        f"META_TYPE 'sqlite', DATA_INLINING_ROW_LIMIT 0)"
+    )
+
+
+def _fdl(*args: str) -> bool:
+    return subprocess.run(["fdl", *args]).returncode == 0
+
+
+def _save(con, alias: str) -> None:
+    """作業中のカタログをバージョンにして、作業中のブランチ (apply) に push する。
+
+    fdl push はカタログのファイルを作り直すので、そのあいだは切り離す。メッセージに Built-From を書かないので、
+    このバージョンが apply の先頭にあるあいだ、次の回はビルドを省かない (scripts/built_from.py)。
+    保存できなくても取得は続ける。push できなかった分は、次の保存かビルドの最後の commit に入る。
+    """
+    working = os.environ["FDL_WORKING"]
+    author = ["--author", os.environ["FDL_AUTHOR"]] if os.environ.get("FDL_AUTHOR") else []
+    con.execute(f"DETACH {_name(alias)}")
+    try:
+        saved = _fdl("commit", working, "-m", "Save the fetched units", *author) and any(
+            _fdl("push", working, "--no-profile") for _ in range(SAVE_TRIES)
+        )
+    finally:
+        _attach(con, alias)
+    if saved:
+        logger.info("  %s: ここまでに取得した分を保存した", alias)
+    else:
+        logger.warning("  %s: 途中の保存に失敗した。取得は続ける", alias)
 
 
 def write_batches(batches: Iterable, out: Path) -> None:
@@ -330,6 +372,7 @@ def ingest(
     refresh: bool = False,
     remove_missing: bool = False,
     max_minutes: float | None = None,
+    save_minutes: float | None = 30,
     workers: int = 1,
     max_failed: float = 0.1,
     min_rows: float = 0.5,
@@ -342,6 +385,8 @@ def ingest(
     refresh: 版が同じ単位も取り直す。配布元が版を変えずに直したときのずれを、定期的に直すため
     remove_missing: units に無い単位の行を消し、_units の removed_at に時刻を残す。units が配布元の全部のときだけ指定する
     max_minutes: この時間を過ぎたら次の単位に進まず、残りを次の回に回す
+    save_minutes: 取得と入れ替えにこの時間をかけるごとに、終えた単位を apply に保存する。None なら保存しない。
+        時間は、同じ実行で前に呼んだ ingest の分から続けて数える。scripts/build-fdl.sh の外では保存しない
     workers: 同時に取得する単位の数。2 以上なら fetch は複数のスレッドから呼ばれる
     max_failed: 取得できない単位が units のこの割合を超えたら止まる
     min_rows: 行数が前回のこの割合を下回った単位は、取得できなかったものとして扱う
@@ -363,6 +408,7 @@ def ingest(
                 refresh=refresh,
                 remove_missing=remove_missing,
                 max_minutes=max_minutes,
+                save_minutes=save_minutes,
                 workers=workers,
                 max_failed=max_failed,
                 min_rows=min_rows,
@@ -390,6 +436,8 @@ def ingest(
     empty: list[str] = []  # 前回も今回も 0 件の単位
     failed: list[str] = []
     filled = 0  # 入れ替えた単位のうち、行のあるもの
+    saves = save_minutes is not None and os.environ.get("FDL_WORKING") and os.environ.get("FDL_REMOTE")
+    since = time.monotonic() - _unsaved.seconds
     limit = float("inf") if os.environ.get("FDL_WORKING") else sample
 
     def fetch_unit(unit: str) -> Path:
@@ -423,6 +471,11 @@ def ingest(
             filled += rows > 0
             if filled >= limit:
                 break
+            if saves and time.monotonic() - since >= save_minutes * 60:
+                fdl_read.refresh(con)
+                _save(con, catalog)
+                since = time.monotonic()
+    _unsaved.seconds = time.monotonic() - since
     if removed:
         _remove(con, target, versions, removed)
     if unchanged:
