@@ -13,7 +13,7 @@ FRESHNESS_EXTRA adds datasets in the same form, for the ones that are not listed
 the file (one per line, or `;` between them).
 
 A dataset that cannot be read (a private one without QUERIA_API_KEY, a wrong name) is
-printed and not reported.
+printed with the reason and not reported. When no dataset can be read the check fails.
 
 Usage: python check_freshness.py [freshness.txt]
 DISCORD_WEBHOOK_URL receives the message. Without it the late datasets are printed and
@@ -40,21 +40,31 @@ def limits(text: str) -> dict[str, int]:
     return {name: int(days) for name, days in (row for row in rows if row)}
 
 
-def get(url: str) -> bytes:
-    key = os.environ.get("QUERIA_API_KEY")
+def get(url: str, key: str | None) -> bytes:
     headers = {"User-Agent": "dataset-shared", **({"Authorization": f"Bearer {key}"} if key else {})}
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
         return response.read()
 
 
-def published_at(name: str) -> datetime.datetime | None:
-    """When the version main points to was made. None when the dataset cannot be read."""
-    try:
-        version = get(f"{ROOT}/{name}/refs/heads/main").decode().strip()
-        made = json.loads(get(f"{ROOT}/{name}/versions/{version}/version.json"))["created_at"]
-    except (urllib.error.URLError, KeyError, ValueError):
-        return None
+def read(name: str, key: str | None) -> datetime.datetime:
+    version = get(f"{ROOT}/{name}/refs/heads/main", key).decode().strip()
+    made = json.loads(get(f"{ROOT}/{name}/versions/{version}/version.json", key))["created_at"]
     return datetime.datetime.fromisoformat(made.replace("Z", "+00:00"))
+
+
+def published_at(name: str) -> datetime.datetime | str:
+    """When the version main points to was made, or why the dataset cannot be read.
+
+    A public dataset is read without the key first: a key that is wrong or has expired
+    must not hide every dataset.
+    """
+    why = ""
+    for key in dict.fromkeys([None, os.environ.get("QUERIA_API_KEY") or None]):
+        try:
+            return read(name, key)
+        except (urllib.error.URLError, KeyError, ValueError) as error:
+            why = f"{'with' if key else 'without'} the key: {error}"
+    return why
 
 
 def late(ages: dict[str, int], limit: dict[str, int]) -> dict[str, int]:
@@ -75,11 +85,13 @@ def main(path: str) -> None:
     limit = limits(Path(path).read_text() + "\n" + os.environ.get("FRESHNESS_EXTRA", "").replace(";", "\n"))
     now = datetime.datetime.now(datetime.timezone.utc)
     dates = {name: published_at(name) for name in limit}
-    for name in sorted(name for name, made in dates.items() if made is None):
-        print(f"{name}: cannot be read")
-    ages = {name: (now - made).days for name, made in dates.items() if made}
+    for name, why in sorted((name, made) for name, made in dates.items() if isinstance(made, str)):
+        print(f"{name}: cannot be read ({why})")
+    ages = {name: (now - made).days for name, made in dates.items() if not isinstance(made, str)}
     for name, age in sorted(ages.items()):
         print(f"{name}: {age} days (limit {limit[name]})")
+    if not ages:
+        sys.exit("no dataset could be read, so nothing was checked")
     found = late(ages, limit)
     if not found:
         return
