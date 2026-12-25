@@ -193,11 +193,13 @@ bring_into_main() {
 }
 
 # A push run whose branch a newer run of this workflow builds (the head moved on and
-# the new head has a run waiting, running or done) stops without building or pushing.
+# the new head has a run waiting, running or done) stops without building.
 # Scheduled and manual runs always build.
 # The Apply does not cancel the run in progress, as cutting a push short leaves the
 # catalog half matched to its files; the runs that wait meanwhile stop here instead.
-# Asked before building and again before committing (scripts/superseded.py).
+# Asked once, before building (scripts/superseded.py). A run that has built pushes what it
+# built even when the branch moved on meanwhile: a long build is not thrown away, and the
+# newer run builds on top of it.
 stop_if_superseded() {
     local newer
     newer="$(uv run python "$(dirname "$0")/superseded.py")" || newer=
@@ -435,7 +437,6 @@ for schema in ("_meta", "_queria"):
         print(f"dropped the {schema} schema of earlier versions")
 PY
 
-stop_if_superseded pushing
 
 message="${FDL_MESSAGE:-$([ -n "$built" ] && echo "Update the description" || echo build)}"
 commit=(uv run fdl commit "$work" -m "$message${trailer:+$'\n\n'$trailer}" --author "$author" --assets "$assets")
