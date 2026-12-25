@@ -325,6 +325,9 @@ PY
     # A table that lost many of its rows or values since the last version stops the build
     # before fdl commit: FDL_ALLOW_SHRINK names the tables that may (README.md「行や値が大きく減ったとき」).
     python3 "$(dirname "$0")/check_shrink.py" check "$before"
+    # A file whose smallest or largest value the catalog holds wrongly makes queries lose rows, so it
+    # stops the build before fdl commit (README.md「統計が実際の値と違うとき」).
+    uv run python "$(dirname "$0")/check_stats.py" check "$before"
     trailer="$(uv run python "$(dirname "$0")/built_from.py" trailer)"
 }
 
