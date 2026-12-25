@@ -528,12 +528,19 @@ def files_schema():
 
 
 def fetch_material(
-    link: Mapping, out: Path, user_agent: str, assets: Path = ASSETS, *, all_official: bool = False
+    link: Mapping,
+    out: Path,
+    user_agent: str,
+    assets: Path = ASSETS,
+    *,
+    all_official: bool = False,
+    made_by: str | None = None,
 ) -> list[dict]:
     """PDF を 1 つ取得して out に 1 行の Parquet を書き、取得元のファイルの記録を返す。
 
     リンク切れ・PDF でない応答・開けない PDF は、何も書かずに空のリストを返す。
     all_official は、同じ掲載ページに府省以外の提出資料が無いこと。作成者の分からない資料も府省の資料とみなす。
+    made_by は、作成者が配布元から分かっているときの provider の値。題名と本文からの見分けをしない。
     """
     import pymupdf
     from shared.pdf_text import pdf_pages
@@ -556,7 +563,7 @@ def fetch_material(
                 logger.info("  パスワードの要る PDF: %s", link["url"])
                 return []
         plain = pdf_pages(partial.read_bytes(), _cid_map(user_agent))
-        kind = provider(link["title"], [page.text for page in plain])
+        kind = made_by or provider(link["title"], [page.text for page in plain])
         pages = transcribe(partial, plain) if kind != "other" else []
         # スキャンの PDF は、文字認識で読んだ文字でもう一度見分ける
         kind = provider(link["title"], [page["text"] for page in pages]) if kind == "unknown" else kind

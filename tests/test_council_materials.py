@@ -166,6 +166,13 @@ class FetchMaterialTest(unittest.TestCase):
         self.assertEqual(self.material("改善の進め方", text)[0]["provider"], "unknown")
         self.assertEqual(self.material("改善の進め方", text, all_official=True)[0]["provider"], "government")
 
+    def test_known_maker_is_not_guessed(self):
+        text = "○○株式会社の取組などを紹介する白書の全体です。文字は二十文字を超えます。"
+        self.assertEqual(self.material("令和7年版 白書 全体版", text)[0]["provider"], "other")
+        row, assets = self.material("令和7年版 白書 全体版", text, made_by="government")
+        self.assertEqual((row["provider"], row["asset_sha256"], len(row["pages"])), ("government", "abc", 1))
+        self.assertEqual(len(assets), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
