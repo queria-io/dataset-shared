@@ -1,11 +1,12 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["boto3==1.45.7", "duckdb==1.5.6", "fdl-cli==0.49.0"]
+# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.49.0"]
 # ///
 """Publish the version that a build put on v1's main as FDL v2 too, on the same data files."""
 
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -13,14 +14,18 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 from uuid import UUID
 
 import describe_v2
 import queria_token
 
-EXCHANGE = "https://queria.io/api/oidc/github/r2-credentials"
+QUERIA = "https://queria.io"
+EXCHANGE = QUERIA + "/api/oidc/github/r2-credentials"
 
 
 def credentials(dataset):
@@ -36,8 +41,31 @@ def credentials(dataset):
     return answer
 
 
+def show(dataset, commit):
+    """Make Queria show the commit, and its readers read it. If it fails, the next run
+    sends it again."""
+    token = queria_token._github_oidc_token(QUERIA)
+    if not token:
+        raise RuntimeError("GitHub OIDC is required to show FDL v2 on Queria")
+    token = queria_token._post(QUERIA + "/api/oidc/github/token", {"token": token})["token"]
+    if not token or "\n" in token or "\r" in token:
+        raise ValueError("Invalid temporary token")
+    print("::add-mask::" + token.replace("%", "%25"), flush=True)
+    request = Request(
+        f"{QUERIA}/api/datasets/{dataset}/publish",
+        json.dumps({"version_id": commit}).encode(),
+        {"Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": "dataset-shared"},
+    )
+    try:
+        with urlopen(request, timeout=120) as answer:
+            answer.read()
+    except HTTPError as error:
+        reason = error.read().decode(errors="replace")
+        raise RuntimeError(f"Queria does not show {commit}: {error.code} {reason}") from None
+
+
 def storage(auth):
-    """Read an object of the dataset, or download one to a file."""
+    """Read an object of the dataset, download one to a file, or ask for its media type."""
     import boto3
 
     store = urlsplit(auth["store"])
@@ -63,7 +91,10 @@ def storage(auth):
     def fetch(key, path):
         client.download_file(store.netloc, store.path[1:] + key, str(path))
 
-    return read, fetch
+    def media(key):
+        return client.head_object(Bucket=store.netloc, Key=store.path[1:] + key)["ContentType"]
+
+    return read, fetch, media
 
 
 def latest_entry(name, read):
@@ -80,28 +111,27 @@ def latest_entry(name, read):
     return entry
 
 
-def restore_parent(root, name, read):
-    """Make the latest version on the host the parent of the next commit.
+def restore_latest(root, name, read):
+    """Make the latest version the last commit here, which is pushed and published
+    again if there is nothing to commit.
 
     Returns its entry in the list and its manifest, both None before the first version."""
     entry = latest_entry(name, read)
     if entry is None:
         return None, None
-    parent = str(UUID(entry["fdl:commit"]))
-    key = f"commits/{parent}.json"
-    if key != entry["path"]:
+    commit = str(UUID(entry["fdl:commit"]))
+    if entry["path"] != f"commits/{commit}.json":
         raise ValueError("Unexpected commit path")
-    raw = read(key)
+    raw = read(entry["path"])
     if entry["hash"] != "sha256:" + hashlib.sha256(raw).hexdigest():
         raise ValueError("Parent checksum mismatch")
     manifest = json.loads(raw)
-    if manifest["name"] != name or manifest["fdl:commit"] != parent:
+    if manifest["name"] != name or manifest["fdl:commit"] != commit:
         raise ValueError("Unexpected dataset or commit")
-    state = root / ".fdl"
-    folder = state / "commits" / parent
+    folder = root / ".fdl/commits" / commit
     folder.mkdir(parents=True)
     (folder / "datapackage.json").write_bytes(raw)
-    (state / "HEAD").write_text(parent + "\n")
+    (root / ".fdl/HEAD").write_text(commit + "\n")
     return entry, manifest
 
 
@@ -124,12 +154,8 @@ def current_v1(remote, version):
     return store, head
 
 
-def data_paths(files):
-    return {p for f in files for p in (f["path"], (f.get("deletes") or {}).get("path")) if p}
-
-
 def download(root, tables, fetch):
-    """Put the data files of the tables where DuckLake and `fdl commit` read them."""
+    """Put the data files of the tables where DuckDB reads them."""
     files = [f for table in tables for f in table["files"]]
     files += [f["deletes"] for f in files if f.get("deletes")]
     for file in files:
@@ -140,10 +166,69 @@ def download(root, tables, fetch):
             raise ValueError(f"{file['path']} differs from the published version")
 
 
-def prepare(root, remote, name, version, parent, fetch):
-    """Write the sources of the commit: the catalog, the description and the data files
-    of the tables that changed. `fdl commit` takes the hashes and profiles of the other
-    tables from the parent."""
+def download_documents(root, files, fetch):
+    """Put the documents at their paths in the dataset, next to the written sources."""
+    for file in files:
+        path = root / file["path"]
+        if not path.resolve().is_relative_to(root.resolve()) or path.exists():
+            raise ValueError(f"A document cannot be at {file['path']}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fetch("assets/" + file["sha256"], path)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != file["sha256"]:
+            raise ValueError(f"{file['path']} differs from the published version")
+
+
+def connect(auth):
+    """A DuckDB connection that reads the files of the dataset in the store."""
+    import duckdb
+
+    endpoint = urlsplit(auth["endpoint"])
+    con = duckdb.connect()
+    con.execute("INSTALL ducklake; LOAD ducklake; INSTALL httpfs; LOAD httpfs")
+    options = {
+        "KEY_ID": auth["access_key_id"],
+        "SECRET": auth["secret_access_key"],
+        "SESSION_TOKEN": auth["session_token"],
+        "REGION": auth["region"],
+        "ENDPOINT": endpoint.netloc,
+        "USE_SSL": str(endpoint.scheme == "https").lower(),
+        "URL_STYLE": "path",
+    }
+    options = ", ".join(f"{name} '{value.replace("'", "''")}'" for name, value in options.items())
+    con.execute(f"CREATE SECRET (TYPE s3, {options})")
+    return con
+
+
+def download_assets(root, con, catalog, data, columns, known, fetch, media):
+    """Put the files that the asset columns name where `fdl commit` reads them,
+    without the `known` ones, which the latest version lists. `data` is where the data
+    files are."""
+    con.execute(f"ATTACH 'ducklake:{catalog}' AS l (READ_ONLY, DATA_PATH '{data}', OVERRIDE_DATA_PATH true)")
+    names = set()
+    for *table, column in columns:
+        schema, table, column = ('"' + n.replace('"', '""') + '"' for n in (*table, column))
+        names |= {sha for (sha,) in con.execute(f"SELECT DISTINCT {column} FROM l.{schema}.{table}").fetchall()}
+    folder = root / "data/assets"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def place(sha):
+        if not re.fullmatch("[0-9a-f]{64}", sha):
+            raise ValueError(f"Not a SHA-256: {sha}")
+        extension = mimetypes.guess_extension(media("assets/" + sha).split(";")[0]) or ""
+        path = folder / (sha + extension)
+        fetch("assets/" + sha, path)
+        with path.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != sha:
+                raise ValueError(f"assets/{sha} differs from its name")
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(place, sorted(names - known - {None})))
+
+
+def prepare(root, remote, name, version, auth, parent, fetch, media):
+    """Write the sources of the commit: the catalog, the description, the documents and
+    the files that rows name. The data files stay in the store, where `fdl commit --to`
+    reads those that the latest version lacks. Returns the documents of the version."""
     from fdl import diff, layout, repo
 
     store, head = current_v1(remote, version)
@@ -154,55 +239,72 @@ def prepare(root, remote, name, version, parent, fetch):
     frozen.write_bytes(store.get(layout.version_metadata(head)))
     repo.check_catalog(frozen, head)
     download(root, [e for t, e in index["tables"].items() if t.startswith("_tabledoc.")], fetch)
-    package, files = describe_v2.convert(*describe_v2.rows(frozen, root / "tables"))
+    found, views = describe_v2.rows(frozen, root / "tables")
+    package, files = describe_v2.convert(found, views)
     if package["name"] != name:
         raise ValueError(f"The description names {package['name']}, not {name}")
     package["fdl:id"] = parent["fdl:id"] if parent else new_id()
     package["fdl:ducklake"] = {"catalog": frozen.name, "path": "tables/"}
     describe_v2.write(root, package, files)
+    download_documents(root, found["files"], fetch)
 
-    hidden = {r.get("table") or r.get("schema") for r in files.values() if r.get("hidden")}
-    known = {r["name"]: r for r in (parent or {}).get("resources", [])}
-
-    def reusable(table, entry):
-        before = known.get(table)
-        if before is None or data_paths(before.get("fdl:files") or []) != {
-            "tables/" + p for p in data_paths(entry["files"])
-        }:
-            return False
-        # Hidden tables have no profile, so one that is now shown needs its data.
-        return "fdl:profile" in before or table in hidden or table.split(".")[0] in hidden
-
-    download(
-        root,
-        [e for t, e in index["tables"].items() if not t.startswith("_tabledoc.") and not reusable(t, e)],
-        fetch,
-    )
+    columns = [describe_v2.place(row) for row in found["columns"] if row.get("asset")]
+    if columns:
+        listed = (parent or {}).get("resources", [])
+        known = {r["path"].removeprefix("assets/") for r in listed if r.get("fdl:role") == "asset"}
+        with connect(auth) as con:
+            download_assets(root, con, frozen, auth["store"] + "tables/", columns, known, fetch, media)
+    return found["files"]
 
 
-def publish(root, binary, remote, name, version, auth, read, parent):
+def publish(root, binary, remote, dataset, name, version, store, parent, documents):
+    """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
     package = root / "datapackage.json"
     config = json.loads(package.read_bytes())
-    config["fdl:publish"] = {"remote": {"url": remote, "store": auth["store"]}}
+    config["fdl:publish"] = {"remote": {"url": remote, "store": store}}
     package.write_text(json.dumps(config))
     env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ}
-    commit = [binary, "commit", "-m", head.message]
-    subprocess.run(commit, cwd=root, env=dict(env, FDL_AUTHOR_NAME=head.author["name"]), check=True)
-    env = dict(
-        env,
-        AWS_ACCESS_KEY_ID=auth["access_key_id"],
-        AWS_SECRET_ACCESS_KEY=auth["secret_access_key"],
-        AWS_SESSION_TOKEN=auth["session_token"],
-        AWS_REGION=auth["region"],
-        AWS_ENDPOINT_URL=auth["endpoint"],
-    )
-    subprocess.run([binary, "push"], cwd=root, env=env, check=True)
+
+    def fdl(*args, **extra):
+        # Reading a large dataset can take most of the hour that credentials last.
+        auth = credentials(dataset)
+        extra.update(
+            AWS_ACCESS_KEY_ID=auth["access_key_id"],
+            AWS_SECRET_ACCESS_KEY=auth["secret_access_key"],
+            AWS_SESSION_TOKEN=auth["session_token"],
+            AWS_REGION=auth["region"],
+            AWS_ENDPOINT_URL=auth["endpoint"],
+        )
+        subprocess.run([binary, *args], cwd=root, env=env | extra, check=True)
+        return auth
+
+    fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"])
+    commit = (root / ".fdl/HEAD").read_text().strip()
+    manifest = json.loads((root / ".fdl/commits" / commit / "datapackage.json").read_bytes())
+    if "fdl:ducklakeCatalog" not in manifest:
+        raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
+    # `fdl commit` only warns if it cannot read a table, and the next run finds nothing
+    # to commit, so such a version would stay.
+    unread = [
+        r["name"]
+        for r in manifest["resources"]
+        if "fdl:unchecked" in r or (r.get("fdl:files") and not r.get("hidden") and "fdl:profile" not in r)
+    ]
+    if unread:
+        raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
+    # `fdl commit` leaves out a file that nothing describes or links to.
+    hashes = {r["name"]: r.get("hash") for r in manifest["resources"]}
+    lost = [d["path"] for d in documents if hashes.get(d["path"]) != "sha256:" + d["sha256"]]
+    if lost:
+        raise RuntimeError(f"The version lacks documents: {', '.join(lost)}")
+    read, *_ = storage(fdl("push"))
     current_v1(remote, version)
     if latest_entry(name, read) != parent:
         raise RuntimeError("The v2 versions changed during push")
     # Also run on an unchanged HEAD to repair an interrupted REST config update.
-    subprocess.run([binary, "publish"], cwd=root, env=env, check=True)
+    fdl("publish")
+    return commit
 
 
 def main(remote, version, binary):
@@ -213,13 +315,12 @@ def main(remote, version, binary):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         auth = credentials(dataset[1])
-        read, fetch = storage(auth)
-        entry, parent = restore_parent(root, name, read)
-        prepare(root, remote, name, version, parent, fetch)
-        # The first download of a large dataset can outlast the credentials.
-        auth = credentials(dataset[1])
-        read, _ = storage(auth)
-        publish(root, binary, remote, name, version, auth, read, entry)
+        read, fetch, media = storage(auth)
+        entry, parent = restore_latest(root, name, read)
+        documents = prepare(root, remote, name, version, auth, parent, fetch, media)
+        commit = publish(root, binary, remote, dataset[1], name, version, auth["store"], entry, documents)
+        if os.environ.get("FDL_V2_READERS") == "true":
+            show(dataset[1], commit)
 
 
 if __name__ == "__main__":

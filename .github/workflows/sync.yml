@@ -363,8 +363,8 @@ jobs:
           (vars.FDL_V2 == 'true' || vars.PLACES_FDL_V2 == 'true')
         continue-on-error: true
         env:
-          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.1/fdl-x86_64-unknown-linux-gnu.tar.gz
-          FDL_SHA256: "a2724f7d9b350d185778d7fd3d34f84f92715d8ef9ba98935108193418efe6cd"
+          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.4/fdl-x86_64-unknown-linux-gnu.tar.gz
+          FDL_SHA256: "9de1758135fea4ed275ee6f4e52fc8296a43277ac9c56c39a1bd4f1a7ccb532e"
         run: |
           dir="$RUNNER_TEMP/fdl-v2"
           echo "path=$dir/fdl" >> "$GITHUB_OUTPUT"
@@ -381,6 +381,7 @@ jobs:
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
           FDL_V2: ${{ steps.fdl-v2.outputs.path }}
+          FDL_V2_READERS: ${{ vars.FDL_V2_READERS }}
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}
           REINFOLIB_API_KEY: ${{ secrets.REINFOLIB_API_KEY }}
           EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}
