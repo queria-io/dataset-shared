@@ -65,6 +65,26 @@ class IngestTest(unittest.TestCase):
         self.assertEqual((result.loaded, result.unchanged), (["b", "c"], ["a"]))
         self.assertEqual(self.rows(), [("a", 1.0), ("b", 2.0), ("c", 1.0)])
 
+    def test_source_files_follow_their_units(self):
+        def fetch(unit, out):
+            self.fetch(unit, out)
+            return [{"url": f"https://example.com/{unit}{len(self.fetched)}", "bytes": 3, "retrieved_at": "2026-12-25T01:02:03+00:00"}]
+
+        files = "select unit, url, page_url, bytes, epoch(retrieved_at) from lake._source._source_files order by all"
+        ingest(TABLE, {"a": "1", "b": "1", "c": "1"}, fetch)
+        ingest(TABLE, {"a": "2", "b": "1"}, fetch, remove_missing=True, max_removed=0.5)
+        time = 1798160523.0
+        self.assertEqual(
+            self.rows(files),
+            [("a", "https://example.com/a4", None, 3, time), ("b", "https://example.com/b2", None, 3, time)],
+        )
+        self.run_ingest({"a": "3", "b": "1"})
+        self.assertEqual([row[0] for row in self.rows(files)], ["b"])
+
+    def test_source_files_are_not_made_without_records(self):
+        self.run_ingest({"a": "1"})
+        self.assertEqual(self.rows("select table_name from duckdb_tables() where table_name = '_source_files'"), [])
+
     def saving(self, returncode=0):
         """fdl の呼び出しを記録する。呼ばれたときに、カタログが切り離されているかも確かめる。"""
         calls = []

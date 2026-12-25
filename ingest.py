@@ -29,11 +29,14 @@
 
 表には単位を入れた _unit 列が付く。同じスキーマの _units に、単位ごとの版・行数・取り込んだ時刻
 (loaded_at)・版を最後に確かめた時刻 (checked_at)・一覧から無くなって消した時刻 (removed_at) を記録する。
+fetch が取得したファイルの記録（fetch.fetch_file が返す行に page_url を足したもの）のリストを返すと、
+同じスキーマの _source_files に単位ごとに記録する。
 DuckDB の接続は scripts/build-fdl.sh が渡す FDL_WORKING と FDL_DATA_PATH から開く。FDL_WORKING が無い
 実行（PR のビルド確認）では target/<カタログ>.duckdb に書き、units の後ろから、行のある単位が sample 個そろうまで取得する。
 """
 
 import contextlib
+import json
 import logging
 import os
 import shutil
@@ -55,6 +58,18 @@ LOCAL = Path("target")
 UNIT = "_unit"
 VERSIONS = "_units"
 SAVE_TRIES = 2
+SOURCE_FILES = "_source_files"
+SOURCE_COLUMNS = {
+    "url": "VARCHAR",
+    "page_url": "VARCHAR",
+    "sha256": "VARCHAR",
+    "bytes": "BIGINT",
+    "media_type": "VARCHAR",
+    "retrieved_at": "TIMESTAMPTZ",
+    "etag": "VARCHAR",
+    "last_modified": "VARCHAR",
+}
+Fetch = Callable[[str, Path], Iterable[Mapping] | None]
 
 
 @dataclass(frozen=True)
@@ -110,6 +125,7 @@ def working_catalog(alias: str) -> Iterator:
     if not os.environ.get("FDL_WORKING"):
         LOCAL.mkdir(parents=True, exist_ok=True)
         with duckdb.connect() as con:
+            con.execute("SET python_enable_replacements = false")
             con.execute(f"ATTACH {_text(str(LOCAL / f'{alias}.duckdb'))} AS {_name(alias)}")
             yield con
         return
@@ -118,6 +134,7 @@ def working_catalog(alias: str) -> Iterator:
 
     con = duckdb.connect(config={"custom_user_agent": os.environ.get("QUERIA_USER_AGENT", "")})
     try:
+        con.execute("SET python_enable_replacements = false")  # 表と同じ名前の Python の変数を読まない
         con.execute("INSTALL ducklake; LOAD ducklake; INSTALL sqlite; LOAD sqlite; INSTALL httpfs; LOAD httpfs")
         fdl_read.refresh(con)
         _attach(con, alias)
@@ -186,7 +203,7 @@ def write_rows(rows: Iterable[Mapping], out: Path, schema, size: int = 50_000) -
         logger.warning("  schema に無い項目は書かない: %s", ", ".join(sorted(unknown)))
 
 
-def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None, folder: Path) -> Path:
+def _fetched(fetch: Fetch, unit: str, version: str | None, folder: Path) -> Path:
     """unit のファイルを置いたフォルダ。同じ版を取得し終えていれば取得しない。"""
     out = folder / quote(unit, safe="")
     done = out / "version"
@@ -194,7 +211,8 @@ def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None,
         return out
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    fetch(unit, out)
+    sources = [{name: row.get(name) for name in SOURCE_COLUMNS} for row in fetch(unit, out) or ()]
+    (out / "sources.json").write_text(json.dumps(sources, ensure_ascii=False))
     done.write_text(version or "")
     return out
 
@@ -244,7 +262,7 @@ def _source(files: Path) -> str:
 
 def _replace(con, table: str, versions: str, unit: str, version: str | None, files: Path, rows: int) -> None:
     if not any(files.glob("*.parquet")):
-        _clear(con, table, versions, unit, version)
+        _clear(con, table, versions, unit, version, files)
         return
     source = _source(files)
     key = _text(unit)
@@ -262,19 +280,21 @@ def _replace(con, table: str, versions: str, unit: str, version: str | None, fil
         con.execute(f"DELETE FROM {table} WHERE {UNIT} = {key}")
         con.execute(f"INSERT INTO {table} BY NAME SELECT {key} AS {UNIT}, * FROM {source}")
         _record(con, versions, table, unit, version, rows)
+        _record_sources(con, versions, table, unit, files)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
         raise
 
 
-def _clear(con, table: str, versions: str, unit: str, version: str | None) -> None:
+def _clear(con, table: str, versions: str, unit: str, version: str | None, files: Path) -> None:
     """ファイルの無い（0 件の）単位。表は、行のある単位が来るまで作らない。"""
     con.execute("BEGIN")
     try:
         if _exists(con, table):
             con.execute(f"DELETE FROM {table} WHERE {UNIT} = ?", [unit])
         _record(con, versions, table, unit, version, 0)
+        _record_sources(con, versions, table, unit, files)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
@@ -290,12 +310,36 @@ def _record(con, versions: str, table: str, unit: str, version: str | None, rows
     )
 
 
+def _sources_table(versions: str) -> str:
+    return f"{versions.rpartition('.')[0]}.{_name(SOURCE_FILES)}"
+
+
+def _record_sources(con, versions: str, table: str, unit: str, files: Path) -> None:
+    """unit の取得元のファイルの記録を入れ替える。記録の表は、記録を返す単位が来るまで作らない。"""
+    path, target = files / "sources.json", _sources_table(versions)
+    sources = json.loads(path.read_text()) if path.exists() else []
+    if sources:
+        columns = ", ".join(f"{name} {kind}" for name, kind in SOURCE_COLUMNS.items())
+        con.execute(f"CREATE TABLE IF NOT EXISTS {target} (table_name VARCHAR, unit VARCHAR, {columns})")
+    if _exists(con, target):
+        con.execute(f"DELETE FROM {target} WHERE table_name = ? AND unit = ?", [table, unit])
+    if sources:
+        con.executemany(
+            f"INSERT INTO {target} (table_name, unit, {', '.join(SOURCE_COLUMNS)}) "
+            f"VALUES (?, ?, {', '.join('?' for _ in SOURCE_COLUMNS)})",
+            [[table, unit, *(row[name] for name in SOURCE_COLUMNS)] for row in sources],
+        )
+
+
 def _remove(con, table: str, versions: str, units: list[str]) -> None:
+    sources = _exists(con, _sources_table(versions))
     con.execute("BEGIN")
     try:
         for unit in units:
             con.execute(f"DELETE FROM {table} WHERE {UNIT} = ?", [unit])
             con.execute(f"UPDATE {versions} SET removed_at = now() WHERE table_name = ? AND unit = ?", [table, unit])
+            if sources:
+                con.execute(f"DELETE FROM {_sources_table(versions)} WHERE table_name = ? AND unit = ?", [table, unit])
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
@@ -367,7 +411,7 @@ def seed(table: str, units: Mapping[str, str | None], query: str, *, con=None) -
 def ingest(
     table: str,
     units: Mapping[str, str | None],
-    fetch: Callable[[str, Path], None],
+    fetch: Fetch,
     *,
     refresh: bool = False,
     remove_missing: bool = False,

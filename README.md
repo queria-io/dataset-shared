@@ -156,6 +156,15 @@ ingest(
 
 - `FDL_WORKING` が無い実行（PR のビルド確認）では、`target/<カタログ>.duckdb` に書く。単位の一覧の後ろから取得し、行のある単位が 1 つ（`sample`）そろったら終わる。`ci/profiles.yml` の `path` を同じファイルにすると、dbt がこの表を読む
 - 表には単位を入れた `_unit` 列が付く。同じスキーマの `_units` に、単位ごとの版・行数・取り込んだ時刻（`loaded_at`）・版を最後に確かめた時刻（`checked_at`）・配布元の一覧から無くなって行を消した時刻（`removed_at`）を記録する。dbt は `_source` の表を source として読む
+- `fetch` が取得したファイルの記録のリストを返すと、同じスキーマの `_source_files` に、単位ごとに URL・掲載ページの URL・SHA-256・大きさ・取得した時刻などを記録する。記録は `fetch_file` の戻り値に `page_url` を足して作る。単位を入れ替えると記録も入れ替わる。`seed` で載せ替えた行には、取り直すまで記録が無い
+
+  ```python
+  def fetch_archive(unit, out):
+      with tempfile.TemporaryDirectory() as tmp:
+          source = fetch_file(urls[unit], Path(tmp) / "archive.zip")
+          write_batches(read_archive(Path(tmp) / "archive.zip"), out)
+      return [{**source, "page_url": PAGE}]
+  ```
 
 ## PDF の本文
 
