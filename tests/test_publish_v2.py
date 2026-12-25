@@ -31,6 +31,18 @@ AUTH = dict(
 )
 
 
+FILES = {"fdl:files": [{"path": "tables/a.parquet"}]}
+COMMITTED = {
+    "fdl:ducklakeCatalog": {},
+    "resources": [
+        {"name": "main.a", "fdl:profile": {}} | FILES,
+        {"name": "main.raw", "hidden": True} | FILES,
+        {"name": "main.empty", "fdl:files": []},
+        {"name": "README.md", "fdl:role": "guide"},
+    ],
+}
+
+
 class PublishTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -167,7 +179,7 @@ class PublishTest(unittest.TestCase):
             patch.object(publish_v2, "current_v1", return_value=(None, HEAD)) as check,
             patch.dict(os.environ, {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": "bearer", "AWS_SESSION_TOKEN": "old"}),
         ):
-            self.assertEqual(self.publish(run, {"fdl:ducklakeCatalog": {}}), PARENT)
+            self.assertEqual(self.publish(run, COMMITTED), PARENT)
         self.assertEqual(check.call_args_list, [call(REMOTE, "version")] * 2)
         calls = run.call_args_list
         commit = ["fdl", "commit", "--to", "remote", "-m", "build"]
@@ -179,14 +191,24 @@ class PublishTest(unittest.TestCase):
             self.assertTrue(c.kwargs["check"])
         self.assertNotIn("test-secret", (self.root / "datapackage.json").read_text())
 
-    def test_a_commit_without_the_ducklake_catalog_is_not_pushed(self):
-        with (
-            patch.object(publish_v2.subprocess, "run") as run,
-            patch.object(publish_v2, "current_v1", return_value=(None, HEAD)),
-            self.assertRaisesRegex(RuntimeError, "not kept"),
+    def test_an_incomplete_commit_is_not_pushed(self):
+        for change, message in (
+            ({"fdl:ducklakeCatalog": None}, "not kept"),
+            ({"resources": [{"name": "main.b"} | FILES]}, "main.b"),
+            ({"resources": [{"name": "main.c", "hidden": True, "fdl:unchecked": ["key"]} | FILES]}, "main.c"),
         ):
-            self.publish(run, {})
-        self.assertEqual(run.call_count, 1)
+            manifest = {k: v for k, v in (COMMITTED | change).items() if v is not None}
+            with (
+                self.subTest(message),
+                tempfile.TemporaryDirectory() as root,
+                patch.object(self, "root", Path(root)),
+                patch.object(publish_v2.subprocess, "run") as run,
+                patch.object(publish_v2, "current_v1", return_value=(None, HEAD)),
+            ):
+                (self.root / "datapackage.json").write_text('{"name":"shop"}')
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.publish(run, manifest)
+                self.assertEqual(run.call_count, 1)
 
     def test_latest_is_the_highest_number(self):
         old = dict(self.entry, **{"fdl:version": "1.9.0"})
@@ -305,5 +327,5 @@ class PublishTest(unittest.TestCase):
             patch.object(publish_v2, "current_v1", side_effect=move),
         ):
             with self.assertRaisesRegex(RuntimeError, "changed during push"):
-                self.publish(run, {"fdl:ducklakeCatalog": {}})
+                self.publish(run, COMMITTED)
             self.assertEqual(run.call_count, 2)

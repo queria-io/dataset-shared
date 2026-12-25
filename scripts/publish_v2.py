@@ -283,6 +283,15 @@ def publish(root, binary, remote, dataset, name, version, store, parent):
     manifest = json.loads((root / ".fdl/commits" / commit / "datapackage.json").read_bytes())
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
+    # `fdl commit` only warns if it cannot read a table, and the next run finds nothing
+    # to commit, so such a version would stay.
+    unread = [
+        r["name"]
+        for r in manifest["resources"]
+        if "fdl:unchecked" in r or (r.get("fdl:files") and not r.get("hidden") and "fdl:profile" not in r)
+    ]
+    if unread:
+        raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     read, *_ = storage(fdl("push"))
     current_v1(remote, version)
     if latest_entry(name, read) != parent:
