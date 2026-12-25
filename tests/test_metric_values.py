@@ -20,7 +20,7 @@ columns:
   - {name: time_name}
   - {name: value}
 metrics:
-  - {name: rate, agg: average, expr: value}
+  - {name: rate, expr: "avg(value) filter (where kind = 'a')"}
 annotations:
   queria:
     metrics:
@@ -53,7 +53,7 @@ class MetricValuesTest(unittest.TestCase):
     def test_sql_fixes_the_default_and_keeps_the_newest_period(self):
         [number] = metric_values.numbers(repo(TABLE))
         statement = metric_values.latest(number)
-        self.assertIn("avg(value) AS value", statement)
+        self.assertIn("avg(value) filter (where kind = 'a') AS value", statement)
         self.assertIn("WHERE (kind = 'a') AND area_code = '00000'", statement)
         self.assertIn("ORDER BY period DESC) = 1", statement)
 
@@ -80,12 +80,16 @@ class MetricValuesTest(unittest.TestCase):
         self.assertIn("json_object('area_code', area_code, 'area_name', area_name)", opened)
         self.assertIn("ORDER BY period)[-120:] AS series", opened)
 
+    def test_where_must_be_in_the_expression(self):
+        [number] = metric_values.numbers(repo(TABLE.replace("where kind = 'a'", "where kind = 'b'")))
+        self.assertEqual(len(metric_values.problems(number)), 1)
+
     def test_an_expression_without_agg_is_used_as_written(self):
         self.assertEqual(metric_values.value({"expr": "sum(a) / sum(b)"}), "sum(a) / sum(b)")
 
     def test_problems(self):
         broken = (
-            TABLE.replace("name: rate, agg", "name: other, agg")
+            TABLE.replace("name: rate, expr", "name: other, expr")
             .replace(", en: Rate}", "}")
             .replace("column: area_code, label", "column: nowhere, label")
             .replace("[trend]", "[pie]")

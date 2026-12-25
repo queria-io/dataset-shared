@@ -6,7 +6,8 @@ the expression) plus how to show it, written under `annotations.queria.metrics` 
 the metric's name as the key:
 
     metrics:
-      - {name: unemployment_rate, agg: average, expr: value}
+      - name: unemployment_rate
+    expr: "avg(value) filter (where indicator_code = '08' and frequency = '月次')"
     annotations:
       queria:
         metrics:
@@ -14,14 +15,15 @@ the metric's name as the key:
             title: {ja: 完全失業率, en: Unemployment rate}
             aliases: [失業率]
             unit: {ja: "%", en: "%"}
-            where: "indicator_code = '08' and frequency = '月次'"
             time: {column: time, label: time_name}
             by: [{column: area_code, label: area_name}]
             default: {area_code: "00000"}
             chart: [trend]
             caveats: {ja: ..., en: ...}
 
-- `where` keeps the rows the number counts (a SQL condition)
+- the metric's `expr` holds every condition of the number, so a reader of `metrics` alone
+  gets the same value: `avg(value) filter (where indicator_code = '08')`, without `agg`
+- `where` (optional) repeats that condition to read fewer rows. It must also be in `expr`
 - `time` is the column that orders the periods, and `label` the column shown for it
 - `by` lists the columns the number can be split by (a name, or `{column, label}`)
 - `rollup` lists columns that form a hierarchy, widest first (prefecture, then city). The
@@ -118,6 +120,11 @@ def problems(number: dict) -> list[str]:
     named = [by["column"] for key in ("by", "rollup") for by in by_columns(shown, key)]
     return [
         *(["no metric of this name in metrics:"] if not number["metric"] else []),
+        *(
+            ["where is not in the metric's expr: write the condition there too (filter (where ...))"]
+            if number["metric"] and shown.get("where") and squeezed(shown["where"]) not in squeezed(number["metric"]["expr"])
+            else []
+        ),
         *(f"agg is not read: {agg}" for agg in [(number["metric"] or {}).get("agg")] if agg and agg not in AGGREGATES),
         *(f"{key} needs ja and en" for key in ("title", "unit") if not {"ja", "en"} <= set(shown.get(key) or {})),
         *(["time needs a column or a label"] if not (time.get("column") or time.get("label")) else []),
@@ -127,6 +134,10 @@ def problems(number: dict) -> list[str]:
         *(["chart is empty"] if not shown.get("chart") else []),
         *(f"chart is not one of {', '.join(CHARTS)}: {chart}" for chart in shown.get("chart") or [] if chart not in CHARTS),
     ]
+
+
+def squeezed(text: str) -> str:
+    return "".join(str(text).lower().split())
 
 
 def value(metric: dict) -> str:
@@ -164,6 +175,8 @@ def sql(number: dict, fixed: dict | None = None) -> str:
             f"FROM {number['table']}",
             *([f"WHERE {' AND '.join(conditions)}"] if conditions else []),
             *([f"GROUP BY {', '.join(groups)}"] if groups else []),
+            # A period the number's condition leaves empty (a yearly row of a monthly number) is not a period of it.
+            f"HAVING {value(number['metric'])} IS NOT NULL",
             *(["ORDER BY period"] if time.get("column") else []),
         ]
     )

@@ -674,7 +674,8 @@ dbt はモデルのフォルダの yml をすべて構文解析するので、`.
 
 ```yaml
 metrics:
-  - {name: unemployment_rate, agg: average, expr: value}
+  - name: unemployment_rate
+    expr: "avg(value) filter (where indicator_code = '08' and frequency = '月次')"
 annotations:
   queria:
     metrics:
@@ -682,7 +683,6 @@ annotations:
         title: {ja: 完全失業率, en: Unemployment rate}
         aliases: [失業率]
         unit: {ja: "%", en: "%"}
-        where: "indicator_code = '08' and frequency = '月次'"
         time: {column: time, label: time_name}
         by: [{column: area_code, label: area_name}]
         default: {area_code: "00000"}
@@ -690,7 +690,8 @@ annotations:
         caveats: {ja: 原数値です。, en: Not seasonally adjusted.}
 ```
 
-- `where`: 数字が数える行の条件（SQL）。1 つの列から複数の数字が出る表は、数字ごとに `metrics` の名前を分け、ここで行を選ぶ
+- 数字の条件は `metrics` の `expr` に全部書く（`avg(value) filter (where indicator_code = '08')`。`agg` は書かない）。`metrics` だけを読んでも同じ値になるようにするため。1 つの列から複数の数字が出る表は、数字ごとに `metrics` の名前を分ける
+- `where`（省略可）: 読む行を減らすために、同じ条件をもう一度書く。`expr` に同じ条件が無いと `check` が失敗する
 - `time`: 時点の順に並ぶ列（`column`）と、表示に使う列（`label`）。時点の列が無い表は `label: {ja, en}` に時点を書く
 - `by`: 数字を分けられる列。列名か、コードと名前が別の列なら `{column, label}`
 - `rollup`: 階層になっている列を広い順に書く（都道府県、市区町村）。列なし・1 列目まで・2 列目まで、の高さごとに値を計算する。割合は下の行から足し直せないので、高さごとに式を計算し直す。互いに独立な軸（性別・年齢）は `by` に書く
