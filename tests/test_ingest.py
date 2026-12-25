@@ -65,6 +65,70 @@ class IngestTest(unittest.TestCase):
         self.assertEqual((result.loaded, result.unchanged), (["b", "c"], ["a"]))
         self.assertEqual(self.rows(), [("a", 1.0), ("b", 2.0), ("c", 1.0)])
 
+    def test_source_files_follow_their_units(self):
+        def fetch(unit, out):
+            self.fetch(unit, out)
+            return [{"url": f"https://example.com/{unit}{len(self.fetched)}", "bytes": 3, "retrieved_at": "2026-12-25T01:02:03+00:00"}]
+
+        files = "select unit, url, page_url, bytes, epoch(retrieved_at) from lake._source._source_files order by all"
+        ingest(TABLE, {"a": "1", "b": "1", "c": "1"}, fetch)
+        ingest(TABLE, {"a": "2", "b": "1"}, fetch, remove_missing=True, max_removed=0.5)
+        time = 1798160523.0
+        self.assertEqual(
+            self.rows(files),
+            [("a", "https://example.com/a4", None, 3, time), ("b", "https://example.com/b2", None, 3, time)],
+        )
+        self.run_ingest({"a": "3", "b": "1"})
+        self.assertEqual([row[0] for row in self.rows(files)], ["b"])
+
+    def test_source_files_are_not_made_without_records(self):
+        self.run_ingest({"a": "1"})
+        self.assertEqual(self.rows("select table_name from duckdb_tables() where table_name = '_source_files'"), [])
+
+    def saving(self, returncode=0):
+        """fdl の呼び出しを記録する。呼ばれたときに、カタログが切り離されているかも確かめる。"""
+        calls = []
+
+        def run(command):
+            calls.append((command[1], self.attached.execute("select count(*) from duckdb_databases() where database_name = 'lake'").fetchone()[0]))
+            return unittest.mock.Mock(returncode=returncode)
+
+        original = module._save
+
+        def save(con, alias):
+            self.attached = con
+            original(con, alias)
+
+        os.environ["FDL_REMOTE"] = "/nowhere"
+        for patch in (
+            unittest.mock.patch.object(module.subprocess, "run", run),
+            unittest.mock.patch.object(module, "_save", save),
+            unittest.mock.patch.object(module._unsaved, "seconds", 0.0),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return calls
+
+    def test_fetched_units_are_saved_while_the_catalog_is_detached(self):
+        calls = self.saving()
+        self.run_ingest({"a": "1", "b": "1"}, save_minutes=0)
+        self.assertEqual(calls, [("commit", 0), ("push", 0)] * 2)
+        self.assertEqual(self.rows(), [("a", 1.0), ("b", 1.0)])
+
+    def test_fetching_goes_on_when_a_save_fails(self):
+        calls = self.saving(returncode=1)
+        self.assertEqual(self.run_ingest({"a": "1", "b": "1"}, save_minutes=0).loaded, ["a", "b"])
+        self.assertEqual(calls, [("commit", 0)] * 2)
+
+    def test_time_since_the_last_save_carries_over_to_the_next_table(self):
+        calls = self.saving()
+        self.run_ingest({"a": "1"})
+        self.assertEqual(calls, [])
+        module._unsaved.seconds += 30 * 60
+        self.run_ingest({"a": "2"})
+        self.assertEqual(calls, [("commit", 0), ("push", 0)])
+        self.assertLess(module._unsaved.seconds, 60)
+
     def test_failure_keeps_the_previous_rows_of_the_unit(self):
         self.run_ingest({"a": "1", "b": "1"})
         self.sql["b"] = "select 'b' as area, 'x' as value"

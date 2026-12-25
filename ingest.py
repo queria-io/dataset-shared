@@ -22,19 +22,25 @@
   ので、次の回に取り直す。その数が単位の 1 割を超えたら止まる
 - remove_missing を指定すると、一覧から無くなった単位の行を消し、_units に消した時刻 (removed_at) を残す
 - 前回も今回も 0 件の単位は、版と checked_at だけを更新する
+- 取得に時間がかかるときは、save_minutes 分ごとに、入れ替え終えた単位を apply ブランチのバージョンとして
+  公開先に保存する。main には入れない。後の処理が失敗しても、次の回は保存した続きから始まる
 - 増えた列は表に足す。列の型が変わったら止まる
 - 公開中の表から載せ替えるときは、先に seed で表と版を埋めると、取り直さずに続きから始められる
 
 表には単位を入れた _unit 列が付く。同じスキーマの _units に、単位ごとの版・行数・取り込んだ時刻
 (loaded_at)・版を最後に確かめた時刻 (checked_at)・一覧から無くなって消した時刻 (removed_at) を記録する。
+fetch が取得したファイルの記録（fetch.fetch_file が返す行に page_url を足したもの）のリストを返すと、
+同じスキーマの _source_files に単位ごとに記録する。
 DuckDB の接続は scripts/build-fdl.sh が渡す FDL_WORKING と FDL_DATA_PATH から開く。FDL_WORKING が無い
 実行（PR のビルド確認）では target/<カタログ>.duckdb に書き、units の後ろから、行のある単位が sample 個そろうまで取得する。
 """
 
 import contextlib
+import json
 import logging
 import os
 import shutil
+import subprocess
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -51,6 +57,19 @@ FILES = Path("data/ingest")
 LOCAL = Path("target")
 UNIT = "_unit"
 VERSIONS = "_units"
+SAVE_TRIES = 2
+SOURCE_FILES = "_source_files"
+SOURCE_COLUMNS = {
+    "url": "VARCHAR",
+    "page_url": "VARCHAR",
+    "sha256": "VARCHAR",
+    "bytes": "BIGINT",
+    "media_type": "VARCHAR",
+    "retrieved_at": "TIMESTAMPTZ",
+    "etag": "VARCHAR",
+    "last_modified": "VARCHAR",
+}
+Fetch = Callable[[str, Path], Iterable[Mapping] | None]
 
 
 @dataclass(frozen=True)
@@ -60,6 +79,14 @@ class Result:
     remaining: list[str] = field(default_factory=list)  # 時間切れで次の回に残した単位
     removed: list[str] = field(default_factory=list)  # 一覧から無くなり、行を消した単位
     failed: list[str] = field(default_factory=list)  # 取得できず、前の行を残した単位
+
+
+@dataclass
+class _Unsaved:
+    seconds: float = 0.0  # 最後の保存から、取得と入れ替えにかけた時間
+
+
+_unsaved = _Unsaved()
 
 
 def periods(
@@ -98,6 +125,7 @@ def working_catalog(alias: str) -> Iterator:
     if not os.environ.get("FDL_WORKING"):
         LOCAL.mkdir(parents=True, exist_ok=True)
         with duckdb.connect() as con:
+            con.execute("SET python_enable_replacements = false")
             con.execute(f"ATTACH {_text(str(LOCAL / f'{alias}.duckdb'))} AS {_name(alias)}")
             yield con
         return
@@ -106,16 +134,47 @@ def working_catalog(alias: str) -> Iterator:
 
     con = duckdb.connect(config={"custom_user_agent": os.environ.get("QUERIA_USER_AGENT", "")})
     try:
+        con.execute("SET python_enable_replacements = false")  # 表と同じ名前の Python の変数を読まない
         con.execute("INSTALL ducklake; LOAD ducklake; INSTALL sqlite; LOAD sqlite; INSTALL httpfs; LOAD httpfs")
         fdl_read.refresh(con)
-        con.execute(
-            f"ATTACH {_text('ducklake:' + os.environ['FDL_WORKING'])} AS {_name(alias)} "
-            f"(DATA_PATH {_text(os.environ['FDL_DATA_PATH'])}, OVERRIDE_DATA_PATH true, "
-            f"META_TYPE 'sqlite', DATA_INLINING_ROW_LIMIT 0)"
-        )
+        _attach(con, alias)
         yield con
     finally:
         con.close()
+
+
+def _attach(con, alias: str) -> None:
+    con.execute(
+        f"ATTACH {_text('ducklake:' + os.environ['FDL_WORKING'])} AS {_name(alias)} "
+        f"(DATA_PATH {_text(os.environ['FDL_DATA_PATH'])}, OVERRIDE_DATA_PATH true, "
+        f"META_TYPE 'sqlite', DATA_INLINING_ROW_LIMIT 0)"
+    )
+
+
+def _fdl(*args: str) -> bool:
+    return subprocess.run(["fdl", *args]).returncode == 0
+
+
+def _save(con, alias: str) -> None:
+    """作業中のカタログをバージョンにして、作業中のブランチ (apply) に push する。
+
+    fdl push はカタログのファイルを作り直すので、そのあいだは切り離す。メッセージに Built-From を書かないので、
+    このバージョンが apply の先頭にあるあいだ、次の回はビルドを省かない (scripts/built_from.py)。
+    保存できなくても取得は続ける。push できなかった分は、次の保存かビルドの最後の commit に入る。
+    """
+    working = os.environ["FDL_WORKING"]
+    author = ["--author", os.environ["FDL_AUTHOR"]] if os.environ.get("FDL_AUTHOR") else []
+    con.execute(f"DETACH {_name(alias)}")
+    try:
+        saved = _fdl("commit", working, "-m", "Save the fetched units", *author) and any(
+            _fdl("push", working, "--no-profile") for _ in range(SAVE_TRIES)
+        )
+    finally:
+        _attach(con, alias)
+    if saved:
+        logger.info("  %s: ここまでに取得した分を保存した", alias)
+    else:
+        logger.warning("  %s: 途中の保存に失敗した。取得は続ける", alias)
 
 
 def write_batches(batches: Iterable, out: Path) -> None:
@@ -144,7 +203,7 @@ def write_rows(rows: Iterable[Mapping], out: Path, schema, size: int = 50_000) -
         logger.warning("  schema に無い項目は書かない: %s", ", ".join(sorted(unknown)))
 
 
-def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None, folder: Path) -> Path:
+def _fetched(fetch: Fetch, unit: str, version: str | None, folder: Path) -> Path:
     """unit のファイルを置いたフォルダ。同じ版を取得し終えていれば取得しない。"""
     out = folder / quote(unit, safe="")
     done = out / "version"
@@ -152,7 +211,8 @@ def _fetched(fetch: Callable[[str, Path], None], unit: str, version: str | None,
         return out
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    fetch(unit, out)
+    sources = [{name: row.get(name) for name in SOURCE_COLUMNS} for row in fetch(unit, out) or ()]
+    (out / "sources.json").write_text(json.dumps(sources, ensure_ascii=False))
     done.write_text(version or "")
     return out
 
@@ -202,7 +262,7 @@ def _source(files: Path) -> str:
 
 def _replace(con, table: str, versions: str, unit: str, version: str | None, files: Path, rows: int) -> None:
     if not any(files.glob("*.parquet")):
-        _clear(con, table, versions, unit, version)
+        _clear(con, table, versions, unit, version, files)
         return
     source = _source(files)
     key = _text(unit)
@@ -220,19 +280,21 @@ def _replace(con, table: str, versions: str, unit: str, version: str | None, fil
         con.execute(f"DELETE FROM {table} WHERE {UNIT} = {key}")
         con.execute(f"INSERT INTO {table} BY NAME SELECT {key} AS {UNIT}, * FROM {source}")
         _record(con, versions, table, unit, version, rows)
+        _record_sources(con, versions, table, unit, files)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
         raise
 
 
-def _clear(con, table: str, versions: str, unit: str, version: str | None) -> None:
+def _clear(con, table: str, versions: str, unit: str, version: str | None, files: Path) -> None:
     """ファイルの無い（0 件の）単位。表は、行のある単位が来るまで作らない。"""
     con.execute("BEGIN")
     try:
         if _exists(con, table):
             con.execute(f"DELETE FROM {table} WHERE {UNIT} = ?", [unit])
         _record(con, versions, table, unit, version, 0)
+        _record_sources(con, versions, table, unit, files)
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
@@ -248,12 +310,36 @@ def _record(con, versions: str, table: str, unit: str, version: str | None, rows
     )
 
 
+def _sources_table(versions: str) -> str:
+    return f"{versions.rpartition('.')[0]}.{_name(SOURCE_FILES)}"
+
+
+def _record_sources(con, versions: str, table: str, unit: str, files: Path) -> None:
+    """unit の取得元のファイルの記録を入れ替える。記録の表は、記録を返す単位が来るまで作らない。"""
+    path, target = files / "sources.json", _sources_table(versions)
+    sources = json.loads(path.read_text()) if path.exists() else []
+    if sources:
+        columns = ", ".join(f"{name} {kind}" for name, kind in SOURCE_COLUMNS.items())
+        con.execute(f"CREATE TABLE IF NOT EXISTS {target} (table_name VARCHAR, unit VARCHAR, {columns})")
+    if _exists(con, target):
+        con.execute(f"DELETE FROM {target} WHERE table_name = ? AND unit = ?", [table, unit])
+    if sources:
+        con.executemany(
+            f"INSERT INTO {target} (table_name, unit, {', '.join(SOURCE_COLUMNS)}) "
+            f"VALUES (?, ?, {', '.join('?' for _ in SOURCE_COLUMNS)})",
+            [[table, unit, *(row[name] for name in SOURCE_COLUMNS)] for row in sources],
+        )
+
+
 def _remove(con, table: str, versions: str, units: list[str]) -> None:
+    sources = _exists(con, _sources_table(versions))
     con.execute("BEGIN")
     try:
         for unit in units:
             con.execute(f"DELETE FROM {table} WHERE {UNIT} = ?", [unit])
             con.execute(f"UPDATE {versions} SET removed_at = now() WHERE table_name = ? AND unit = ?", [table, unit])
+            if sources:
+                con.execute(f"DELETE FROM {_sources_table(versions)} WHERE table_name = ? AND unit = ?", [table, unit])
         con.execute("COMMIT")
     except BaseException:
         con.execute("ROLLBACK")
@@ -325,11 +411,12 @@ def seed(table: str, units: Mapping[str, str | None], query: str, *, con=None) -
 def ingest(
     table: str,
     units: Mapping[str, str | None],
-    fetch: Callable[[str, Path], None],
+    fetch: Fetch,
     *,
     refresh: bool = False,
     remove_missing: bool = False,
     max_minutes: float | None = None,
+    save_minutes: float | None = 30,
     workers: int = 1,
     max_failed: float = 0.1,
     min_rows: float = 0.5,
@@ -342,6 +429,8 @@ def ingest(
     refresh: 版が同じ単位も取り直す。配布元が版を変えずに直したときのずれを、定期的に直すため
     remove_missing: units に無い単位の行を消し、_units の removed_at に時刻を残す。units が配布元の全部のときだけ指定する
     max_minutes: この時間を過ぎたら次の単位に進まず、残りを次の回に回す
+    save_minutes: 取得と入れ替えにこの時間をかけるごとに、終えた単位を apply に保存する。None なら保存しない。
+        時間は、同じ実行で前に呼んだ ingest の分から続けて数える。scripts/build-fdl.sh の外では保存しない
     workers: 同時に取得する単位の数。2 以上なら fetch は複数のスレッドから呼ばれる
     max_failed: 取得できない単位が units のこの割合を超えたら止まる
     min_rows: 行数が前回のこの割合を下回った単位は、取得できなかったものとして扱う
@@ -363,6 +452,7 @@ def ingest(
                 refresh=refresh,
                 remove_missing=remove_missing,
                 max_minutes=max_minutes,
+                save_minutes=save_minutes,
                 workers=workers,
                 max_failed=max_failed,
                 min_rows=min_rows,
@@ -390,6 +480,8 @@ def ingest(
     empty: list[str] = []  # 前回も今回も 0 件の単位
     failed: list[str] = []
     filled = 0  # 入れ替えた単位のうち、行のあるもの
+    saves = save_minutes is not None and os.environ.get("FDL_WORKING") and os.environ.get("FDL_REMOTE")
+    since = time.monotonic() - _unsaved.seconds
     limit = float("inf") if os.environ.get("FDL_WORKING") else sample
 
     def fetch_unit(unit: str) -> Path:
@@ -423,6 +515,11 @@ def ingest(
             filled += rows > 0
             if filled >= limit:
                 break
+            if saves and time.monotonic() - since >= save_minutes * 60:
+                fdl_read.refresh(con)
+                _save(con, catalog)
+                since = time.monotonic()
+    _unsaved.seconds = time.monotonic() - since
     if removed:
         _remove(con, target, versions, removed)
     if unchanged:

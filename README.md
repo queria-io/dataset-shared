@@ -139,6 +139,7 @@ ingest(
 - 行の入れ替えと版の記録は、単位ごとに 1 つのトランザクションで行う。`max_minutes` を過ぎると次の単位に進まず、残りは次の実行で取得する
 - `workers=4` のように指定すると、その数の単位を同時に取得する。行の入れ替えは 1 単位ずつ行う。配布元が同時の接続を制限していないかを確かめてから使う
 - 取得し終えた単位のファイルは `data/ingest/` に残り、やり直すときは取得せずに読む
+- 取得と入れ替えに 30 分（`save_minutes`）かけるごとに、終えた単位を `apply` ブランチのバージョンとして保存する。`main` には入れない。後の取得や dbt が失敗しても、次の実行は保存した続きから始まる。保存したバージョンには `Built-From` が無いので、次の実行は説明だけの変更でもビルドを省かない
 - 取得に失敗した単位と、行数が前回の半分未満（`min_rows`）に減った単位は、前の行を残して次に進み、次の実行で取り直す。戻り値の `failed` に入る。その数が単位の 1 割（`max_failed`）を超えたら止まる
 - 増えた列と STRUCT の項目は表に足す。型が変わったときは、その単位の前の行を残して止まる
 - `remove_missing=True` にすると、単位の一覧から無くなった単位の行を消し、`_units` に消した時刻を残す。その単位が一覧に戻ると、もう一度取得する。一覧が配布元の全部のときだけ指定する。取り込み済みの単位の 2 割（`max_removed`）を超えて消えるときは止まる
@@ -155,6 +156,15 @@ ingest(
 
 - `FDL_WORKING` が無い実行（PR のビルド確認）では、`target/<カタログ>.duckdb` に書く。単位の一覧の後ろから取得し、行のある単位が 1 つ（`sample`）そろったら終わる。`ci/profiles.yml` の `path` を同じファイルにすると、dbt がこの表を読む
 - 表には単位を入れた `_unit` 列が付く。同じスキーマの `_units` に、単位ごとの版・行数・取り込んだ時刻（`loaded_at`）・版を最後に確かめた時刻（`checked_at`）・配布元の一覧から無くなって行を消した時刻（`removed_at`）を記録する。dbt は `_source` の表を source として読む
+- `fetch` が取得したファイルの記録のリストを返すと、同じスキーマの `_source_files` に、単位ごとに URL・掲載ページの URL・SHA-256・大きさ・取得した時刻などを記録する。記録は `fetch_file` の戻り値に `page_url` を足して作る。単位を入れ替えると記録も入れ替わる。`seed` で載せ替えた行には、取り直すまで記録が無い
+
+  ```python
+  def fetch_archive(unit, out):
+      with tempfile.TemporaryDirectory() as tmp:
+          source = fetch_file(urls[unit], Path(tmp) / "archive.zip")
+          write_batches(read_archive(Path(tmp) / "archive.zip"), out)
+      return [{**source, "page_url": PAGE}]
+  ```
 
 ## PDF の本文
 

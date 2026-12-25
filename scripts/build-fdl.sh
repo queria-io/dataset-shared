@@ -232,6 +232,8 @@ QUERIA_USER_AGENT="${QUERIA_USER_AGENT:-queria-build/fdl-$(uv run python -c 'imp
 export QUERIA_USER_AGENT
 
 author="${FDL_AUTHOR:-$(git config user.name || echo build)}"
+# ingest.py saves the units it fetched as versions on apply during a long build.
+export FDL_AUTHOR="$author"
 
 # The Apply run by hand with push_version: the version a build committed and uploaded but
 # whose push did not move apply goes to apply as it is, and then into main. Nothing is
