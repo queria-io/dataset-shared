@@ -84,6 +84,11 @@ class MetricValuesTest(unittest.TestCase):
         [number] = metric_values.numbers(repo(TABLE.replace("where kind = 'a'", "where kind = 'b'")))
         self.assertEqual(len(metric_values.problems(number)), 1)
 
+    def test_scale_multiplies_the_value(self):
+        [number] = metric_values.numbers(repo(TABLE.replace("        chart: [trend]", "        scale: 1000\n        chart: [trend]")))
+        self.assertEqual(metric_values.problems(number), [])
+        self.assertIn("(avg(value) filter (where kind = 'a')) * 1000 AS value", metric_values.sql(number))
+
     def test_an_expression_without_agg_is_used_as_written(self):
         self.assertEqual(metric_values.value({"expr": "sum(a) / sum(b)"}), "sum(a) / sum(b)")
 

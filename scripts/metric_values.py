@@ -29,6 +29,8 @@ the metric's name as the key:
 - `rollup` lists columns that form a hierarchy, widest first (prefecture, then city). The
   number is computed at every height: with no column, with the first, with the first two, ...
   so a ratio is computed again at each height and not added up from the rows below
+- `scale` (optional) multiplies the metric into the unit that is shown: a column in
+  thousands of persons with `scale: 1000` is shown in persons, and `unit` names the shown unit
 - `default` fixes the `by` columns to the one value shown when no value is asked for.
   A number without it has no single value: it is shown as a ranking
 - `chart` lists the charts the number can be drawn as; the first one is the default
@@ -131,6 +133,7 @@ def problems(number: dict) -> list[str]:
         *([f"time.column is not a column: {time['column']}"] if time.get("column") and time["column"] not in columns else []),
         *(f"by or rollup is not a column: {column}" for column in named if column not in columns),
         *(f"default is not in by or rollup: {column}" for column in shown.get("default") or {} if column not in named),
+        *(["scale is not a number"] if not isinstance(shown.get("scale", 1), (int, float)) else []),
         *(["chart is empty"] if not shown.get("chart") else []),
         *(f"chart is not one of {', '.join(CHARTS)}: {chart}" for chart in shown.get("chart") or [] if chart not in CHARTS),
     ]
@@ -147,6 +150,12 @@ def value(metric: dict) -> str:
 
 def quoted(text: object) -> str:
     return "'" + str(text).replace("'", "''") + "'"
+
+
+def shown_value(number: dict) -> str:
+    """The metric in the unit that is shown: `scale` turns thousands of persons into persons."""
+    scale = number["shown"].get("scale")
+    return f"({value(number['metric'])}) * {scale}" if scale else value(number["metric"])
 
 
 def sql(number: dict, fixed: dict | None = None) -> str:
@@ -171,7 +180,7 @@ def sql(number: dict, fixed: dict | None = None) -> str:
     ]
     return "\n".join(
         [
-            f"SELECT {', '.join([*keys, value(number['metric']) + ' AS value'])}",
+            f"SELECT {', '.join([*keys, shown_value(number) + ' AS value'])}",
             f"FROM {number['table']}",
             *([f"WHERE {' AND '.join(conditions)}"] if conditions else []),
             *([f"GROUP BY {', '.join(groups)}"] if groups else []),
