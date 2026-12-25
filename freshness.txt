@@ -19,6 +19,7 @@ wikipedia 3
 alltheplaces 10
 council_minutes 10
 e_gov 10
+gleif 10
 kensakusystem 10
 kokkai 10
 poi 10
