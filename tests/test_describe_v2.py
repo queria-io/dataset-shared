@@ -110,6 +110,14 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(nodes["main.staged"]["depends_on"], {"nodes": ["main.listed"]})
         self.assertEqual(nodes["main.staged"]["config"], {"materialized": "ephemeral"})
 
+    def test_code_systems_of_japan_get_the_country(self):
+        for before, after in (("city", "jp.city"), ("jp.city", "jp.city"), ("au.state", "au.state")):
+            with self.subTest(before):
+                renamed = f"UPDATE l._tabledoc.columns SET entity = '{before}' WHERE entity = 'order';"
+                _, files = describe_v2.convert(*self.catalog(renamed))
+                columns = files["descriptions/main/sales.fdl.yml"]["columns"]
+                self.assertEqual(columns[0], {"name": "id", "entity": after})
+
     def test_what_a_view_reads(self):
         con = duckdb.connect()
         for sql, names in (

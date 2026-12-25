@@ -6,6 +6,8 @@ import duckdb
 
 SCHEMA = "https://fdl.queria.io/schemas/{}/v1.json"
 DATASET = ("homepage", "repository", "language", "update_frequency")
+# The code systems of Japan that v1 descriptions name without the country.
+JAPAN = {"prefecture", "city", "town", "small_area", "mesh", "postal_code", "legal_entity"}
 
 
 def rows(catalog, data):
@@ -190,6 +192,8 @@ def convert(found, views):
                 **texts.get((*at, name), {}),
                 **present(column, "entity", "dimension", "granularity", "asset"),
             }
+            if record.get("entity") in JAPAN:
+                record["entity"] = f"jp.{record['entity']}"
             if record:
                 described.append({"name": name, **record})
         record = {
