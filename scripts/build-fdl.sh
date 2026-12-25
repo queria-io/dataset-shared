@@ -34,6 +34,9 @@
 #                separated by spaces, or * for every table (scripts/check_shrink.py)
 #   FDL_ASSETS   a folder with the files the asset columns point at (linked into the folder fdl commit --assets takes).
 #                Default: data/assets of the dataset's folder, when the build made it
+#   FDL_CREATE   public or private: make the dataset on Queria with that visibility when it is not there yet
+#                (scripts/create_dataset.py; the Apply passes it with create_dataset). Unset: a dataset
+#                that is not there stops the build
 #   FDL_UNDESCRIBED  hidden: tables with no description (no table file) are hidden from lists and search on Queria
 #   FDL_CHANGED_DIRECTORIES  1 when the workflow builds, on a push, only the directories the push
 #                changed: a newer run stops this one only if it changed this directory (superseded.py)
@@ -218,6 +221,9 @@ stop_if_superseded building
 # the branch starts where main is. "main" in this script is the dataset's default
 # branch, the branch HEAD names (refs/heads/main unless it was changed).
 rm -rf .fdl
+if [ -n "${FDL_CREATE:-}" ]; then
+    python3 "$(dirname "$0")/create_dataset.py" "$remote" "$FDL_CREATE"
+fi
 # Assigned first, so that set -e stops the build when the decision cannot be
 # read: cloning an apply branch that was never started would build from nothing.
 decision="$(uv run python "$(dirname "$0")/sync_branch.py" "$remote")"

@@ -99,6 +99,14 @@ on:
         required: false
         type: string
         default: ""
+      create_dataset:
+        # ディレクトリを足すだけでデータセットが増えるリポが渡す。無いデータセットを、ビルドの前に
+        # この公開範囲で作る (scripts/create_dataset.py)。あるデータセットの公開範囲は変えない。
+        # 省略時は作らず、データセットが無ければビルドが止まる
+        description: 無いデータセットを作るときの公開範囲 (public か private。空なら作らない)
+        required: false
+        type: string
+        default: ""
       changed_directories:
         # 呼び出し側が、main への push ではその push で変わったディレクトリだけを directory に
         # 渡すときに true にする。後の push の run は他のディレクトリを作らないので、この
@@ -283,6 +291,7 @@ jobs:
         working-directory: ${{ steps.cities.outputs.target1 }}
         env: &city-env
           QUERIA_API_KEY: ${{ secrets.QUERIA_API_KEY }}
+          FDL_CREATE: ${{ inputs.create_dataset }}
           FDL_SUPERSEDED_MARKER: ${{ runner.temp }}/city-superseded
         run: &city-build |
           "$GITHUB_WORKSPACE/shared/scripts/build-fdl.sh"
@@ -409,6 +418,7 @@ jobs:
           FDL_CHANGED_ONLY: ${{ inputs.changed_only && '1' || '' }}
           FDL_CHANGED_DIRECTORIES: ${{ inputs.changed_directories && '1' || '' }}
           FDL_PUSH_VERSION: ${{ inputs.push_version }}
+          FDL_CREATE: ${{ inputs.create_dataset }}
           DIRECTORIES: ${{ inputs.directory }}
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           # built_from.py と changed_models.py が、変わったパスをこのディレクトリから見る
