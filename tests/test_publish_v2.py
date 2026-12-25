@@ -76,18 +76,14 @@ class PublishTest(unittest.TestCase):
         )
 
     def test_queria_is_told_the_commit_only_if_asked(self):
-        def commit(root, *_):
-            (root / ".fdl").mkdir()
-            (root / ".fdl/HEAD").write_text(PARENT + "\n")
-
         for readers in ("", "true"):
             with (
                 patch.dict(os.environ, {"FDL_V2_READERS": readers}),
                 patch.object(publish_v2, "credentials", return_value=AUTH),
                 patch.object(publish_v2, "storage", return_value=(None, None, None)),
-                patch.object(publish_v2, "restore_parent", return_value=(None, None)),
+                patch.object(publish_v2, "restore_latest", return_value=(None, None)),
                 patch.object(publish_v2, "prepare"),
-                patch.object(publish_v2, "publish", side_effect=commit),
+                patch.object(publish_v2, "publish", return_value=PARENT),
                 patch.object(publish_v2, "show") as show,
             ):
                 publish_v2.main(REMOTE, "version", "fdl")
@@ -113,12 +109,31 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {"version_id": PARENT})
         self.assertEqual(request.get_header("Authorization"), "Bearer secret")
 
-    def publish(self):
-        entry, _ = publish_v2.restore_parent(self.root, "shop", self.read)
-        publish_v2.publish(self.root, "fdl", REMOTE, "shop", "version", AUTH, self.read, entry)
+    def publish(self, run, manifest):
+        """Publish with an `fdl` that writes the manifest when it commits."""
+
+        def fdl(command, **_):
+            if command[1] == "commit":
+                self.assertEqual((self.root / ".fdl/HEAD").read_text(), PARENT + "\n")
+                path = self.root / ".fdl/commits" / PARENT / "datapackage.json"
+                self.assertEqual(path.read_bytes(), self.raw)
+                path.write_text(json.dumps(manifest))
+
+        run.side_effect = fdl
+        entry, _ = publish_v2.restore_latest(self.root, "shop", self.read)
+        with (
+            patch.object(publish_v2, "credentials", return_value=AUTH) as asked,
+            patch.object(publish_v2, "storage", return_value=(self.read, None, None)),
+        ):
+            commit = publish_v2.publish(
+                self.root, "fdl", REMOTE, "queria/shop", "shop", "version", AUTH["store"], entry
+            )
+        # Each step gets its own credentials, since one can take most of their hour.
+        self.assertEqual(asked.call_args_list, [call("queria/shop")] * 3)
+        return commit
 
     def test_a_dataset_without_v2_starts_a_new_history(self):
-        self.assertEqual(publish_v2.restore_parent(self.root, "shop", lambda _key: None), (None, None))
+        self.assertEqual(publish_v2.restore_latest(self.root, "shop", lambda _key: None), (None, None))
         self.assertFalse((self.root / ".fdl").exists())
         self.assertRegex(publish_v2.new_id(), "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
@@ -139,34 +154,39 @@ class PublishTest(unittest.TestCase):
             {"path": "../other"},
         ):
             with patch.dict(self.entry, change), self.assertRaises(ValueError):
-                publish_v2.restore_parent(self.root, "shop", self.read)
+                publish_v2.restore_latest(self.root, "shop", self.read)
         self.raw = json.dumps({"name": "other", "fdl:commit": PARENT}).encode()
         self.entry["hash"] = "sha256:" + hashlib.sha256(self.raw).hexdigest()
         with self.assertRaises(ValueError):
-            publish_v2.restore_parent(self.root, "shop", self.read)
+            publish_v2.restore_latest(self.root, "shop", self.read)
         self.assertFalse((self.root / ".fdl").exists())
 
-    def test_restores_exact_parent_and_limits_credentials_to_storage_commands(self):
+    def test_commits_on_the_latest_version_with_credentials_for_the_store_only(self):
         with (
             patch.object(publish_v2.subprocess, "run") as run,
             patch.object(publish_v2, "current_v1", return_value=(None, HEAD)) as check,
             patch.dict(os.environ, {"ACTIONS_ID_TOKEN_REQUEST_TOKEN": "bearer", "AWS_SESSION_TOKEN": "old"}),
         ):
-            self.publish()
+            self.assertEqual(self.publish(run, {"fdl:ducklakeCatalog": {}}), PARENT)
         self.assertEqual(check.call_args_list, [call(REMOTE, "version")] * 2)
-        self.assertEqual((self.root / ".fdl/HEAD").read_text().strip(), PARENT)
-        self.assertEqual((self.root / ".fdl/commits" / PARENT / "datapackage.json").read_bytes(), self.raw)
         calls = run.call_args_list
-        self.assertEqual([c.args[0][1] for c in calls], ["commit", "push", "publish"])
-        self.assertEqual(calls[0].args[0][2:], ["-m", "build"])
+        commit = ["fdl", "commit", "--to", "remote", "-m", "build"]
+        self.assertEqual([c.args[0] for c in calls], [commit, ["fdl", "push"], ["fdl", "publish"]])
         self.assertEqual(calls[0].kwargs["env"]["FDL_AUTHOR_NAME"], "bot")
         for c in calls:
             self.assertNotIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN", c.kwargs["env"])
-            self.assertTrue(c.kwargs["check"])
-        self.assertNotIn("AWS_SESSION_TOKEN", calls[0].kwargs["env"])
-        for c in calls[1:]:
             self.assertEqual(c.kwargs["env"]["AWS_SESSION_TOKEN"], "test-token")
+            self.assertTrue(c.kwargs["check"])
         self.assertNotIn("test-secret", (self.root / "datapackage.json").read_text())
+
+    def test_a_commit_without_the_ducklake_catalog_is_not_pushed(self):
+        with (
+            patch.object(publish_v2.subprocess, "run") as run,
+            patch.object(publish_v2, "current_v1", return_value=(None, HEAD)),
+            self.assertRaisesRegex(RuntimeError, "not kept"),
+        ):
+            self.publish(run, {})
+        self.assertEqual(run.call_count, 1)
 
     def test_latest_is_the_highest_number(self):
         old = dict(self.entry, **{"fdl:version": "1.9.0"})
@@ -191,11 +211,12 @@ class PublishTest(unittest.TestCase):
             ),
             patch.dict(sys.modules, {"fdl": fdl}),
         ):
-            publish_v2.prepare(self.root, REMOTE, "shop", "version", parent, fetch, None)
+            publish_v2.prepare(self.root, REMOTE, "shop", "version", AUTH, parent, fetch, None)
         return json.loads((self.root / "datapackage.json").read_text())
 
-    def test_downloads_data_and_deletes_and_checks_their_size(self):
+    def test_downloads_the_description_and_checks_its_size(self):
         file = {"path": "a/b.parquet", "bytes": 3, "deletes": {"path": "a/d.parquet", "bytes": 3}}
+        other = {"path": "b/c.parquet", "bytes": 3}
         content = b"abc"
 
         def fetch(key, path):
@@ -203,11 +224,11 @@ class PublishTest(unittest.TestCase):
             fetched.append(key)
 
         fetched = []
-        self.prepare({"main.a": {"files": [file]}}, None, fetch)
+        self.prepare({"_tabledoc.a": {"files": [file]}, "main.a": {"files": [other]}}, None, fetch)
         self.assertEqual(fetched, ["tables/a/b.parquet", "tables/a/d.parquet"])
         content = b"ab"
         with self.assertRaisesRegex(ValueError, "differs"):
-            self.prepare({"main.a": {"files": [file]}}, None, fetch)
+            self.prepare({"_tabledoc.a": {"files": [file]}, "main.a": {"files": [other]}}, None, fetch)
 
     def test_documents_are_checked_and_stay_in_the_dataset(self):
         def fetch(key, path):
@@ -228,32 +249,6 @@ class PublishTest(unittest.TestCase):
             with self.subTest(path), self.assertRaisesRegex(ValueError, message):
                 publish_v2.download_documents(self.root, [{"path": path, "sha256": digest}], fetch)
 
-    def test_reads_a_table_again_if_other_columns_name_files(self):
-        files = [{"path": "main/photos/1.parquet", "bytes": 1}]
-        parent = {
-            "fdl:id": DATASET_ID,
-            "resources": [
-                {
-                    "name": "main.photos",
-                    "fdl:files": [{"path": "tables/main/photos/1.parquet"}],
-                    "fdl:profile": {"path": "profiles/a.json"},
-                    "schema": {"fields": [{"name": "photo", "asset": True}, {"name": "thumbnail"}]},
-                },
-                {"name": "assets/a", "path": "assets/a", "fdl:role": "asset", "fdl:about": ["main.photos"]},
-            ],
-        }
-
-        def fetch(_key, path):
-            path.write_bytes(b"x")
-
-        for names, asked in ((["photo"], False), (["photo", "thumbnail"], True)):
-            columns = [
-                {"schema_name": "main", "table_name": "photos", "column_name": name, "asset": True} for name in names
-            ]
-            with self.subTest(names), patch.object(publish_v2, "download_assets") as download:
-                self.prepare({"main.photos": {"files": files}}, parent, fetch, columns=columns)
-                self.assertEqual(download.called, asked)
-
     def test_downloads_the_files_that_rows_name(self):
         def fetch(key, path):
             path.write_bytes(files[key])
@@ -271,7 +266,12 @@ class PublishTest(unittest.TestCase):
 
         def download():
             columns = [("main", "photos", "sha 256")]
-            publish_v2.download_assets(self.root, catalog, columns, {shas[1]}, fetch, lambda _key: "image/png")
+            with duckdb.connect() as con:
+                con.execute("LOAD ducklake")
+                data = f"{self.root}/tables/"
+                publish_v2.download_assets(
+                    self.root, con, catalog, data, columns, {shas[1]}, fetch, lambda _key: "image/png"
+                )
 
         download()
         self.assertEqual([p.name for p in (self.root / "data/assets").iterdir()], [shas[0] + ".png"])
@@ -279,46 +279,20 @@ class PublishTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs"):
             download()
 
-    def test_downloads_the_description_and_the_tables_that_changed(self):
-        def table(path):
-            return {"files": [{"path": path, "bytes": 1}]}
-
-        tables = {
-            "main.same": table("main/same/1.parquet"),
-            "main.hidden": table("main/hidden/1.parquet"),
-            "main.shown": table("main/shown/1.parquet"),
-            "main.new": table("main/new/2.parquet"),
-            "_tabledoc.tables": table("_tabledoc/tables/3.parquet"),
-        }
-        parent = {
-            "fdl:id": DATASET_ID,
-            "resources": [
-                {
-                    "name": "main.same",
-                    "fdl:files": [{"path": "tables/main/same/1.parquet"}],
-                    "fdl:profile": {"path": "profiles/a.json"},
-                },
-                {"name": "main.hidden", "fdl:files": [{"path": "tables/main/hidden/1.parquet"}]},
-                {"name": "main.shown", "fdl:files": [{"path": "tables/main/shown/1.parquet"}]},
-                {"name": "main.new", "fdl:files": [{"path": "tables/main/new/1.parquet"}]},
-            ],
-        }
-        fetched = []
-
-        def fetch(key, path):
-            path.write_bytes(b"x")
-            fetched.append(key)
-
-        package = self.prepare(tables, parent, fetch)
-        self.assertEqual(
-            fetched,
-            [
-                "tables/_tabledoc/tables/3.parquet",
-                "tables/main/shown/1.parquet",
-                "tables/main/new/2.parquet",
-            ],
-        )
-        self.assertEqual(package["fdl:id"], DATASET_ID)
+    def test_known_files_are_those_of_the_latest_version(self):
+        resources = [{"name": "main.photos"}, {"path": "assets/a", "fdl:role": "asset"}, {"path": "assets/b"}]
+        column = {"schema_name": "main", "table_name": "photos", "column_name": "photo", "asset": True}
+        for parent, known in ((None, set()), ({"fdl:id": DATASET_ID, "resources": resources}, {"a"})):
+            with (
+                self.subTest(known),
+                patch.object(publish_v2, "connect"),
+                patch.object(publish_v2, "download_assets") as download,
+            ):
+                package = self.prepare({"main.photos": {"files": []}}, parent, None, columns=[column])
+                self.assertEqual(download.call_args.args[3], "s3://test/prefix/tables/")
+                self.assertEqual(download.call_args.args[5], known)
+            if parent:
+                self.assertEqual(package["fdl:id"], DATASET_ID)
 
     def test_concurrent_change_stops_before_publish(self):
         def move(_remote, _version):
@@ -331,5 +305,5 @@ class PublishTest(unittest.TestCase):
             patch.object(publish_v2, "current_v1", side_effect=move),
         ):
             with self.assertRaisesRegex(RuntimeError, "changed during push"):
-                self.publish()
+                self.publish(run, {"fdl:ducklakeCatalog": {}})
             self.assertEqual(run.call_count, 2)
