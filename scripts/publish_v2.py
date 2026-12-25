@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -37,7 +39,7 @@ def credentials(dataset):
 
 
 def storage(auth):
-    """Read an object of the dataset, or download one to a file."""
+    """Read an object of the dataset, download one to a file, or ask for its media type."""
     import boto3
 
     store = urlsplit(auth["store"])
@@ -63,7 +65,10 @@ def storage(auth):
     def fetch(key, path):
         client.download_file(store.netloc, store.path[1:] + key, str(path))
 
-    return read, fetch
+    def media(key):
+        return client.head_object(Bucket=store.netloc, Key=store.path[1:] + key)["ContentType"]
+
+    return read, fetch, media
 
 
 def latest_entry(name, read):
@@ -152,10 +157,41 @@ def download_documents(root, files, fetch):
             raise ValueError(f"{file['path']} differs from the published version")
 
 
-def prepare(root, remote, name, version, parent, fetch):
+def download_assets(root, catalog, columns, known, fetch, media):
+    """Put the files that the asset columns name where `fdl commit` reads them,
+    without the `known` ones, which the parent lists."""
+    import duckdb
+
+    con = duckdb.connect()
+    con.execute("INSTALL ducklake; LOAD ducklake")
+    con.execute(f"ATTACH 'ducklake:{catalog}' AS l (READ_ONLY, DATA_PATH '{root}/tables/', OVERRIDE_DATA_PATH true)")
+    names = set()
+    for *table, column in columns:
+        schema, table, column = ('"' + n.replace('"', '""') + '"' for n in (*table, column))
+        names |= {sha for (sha,) in con.execute(f"SELECT DISTINCT {column} FROM l.{schema}.{table}").fetchall()}
+    con.close()
+    folder = root / "data/assets"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def place(sha):
+        if not re.fullmatch("[0-9a-f]{64}", sha):
+            raise ValueError(f"Not a SHA-256: {sha}")
+        extension = mimetypes.guess_extension(media("assets/" + sha).split(";")[0]) or ""
+        path = folder / (sha + extension)
+        fetch("assets/" + sha, path)
+        with path.open("rb") as file:
+            if hashlib.file_digest(file, "sha256").hexdigest() != sha:
+                raise ValueError(f"assets/{sha} differs from its name")
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(place, sorted(names - known - {None})))
+
+
+def prepare(root, remote, name, version, parent, fetch, media):
     """Write the sources of the commit: the catalog, the description and the data files
     of the tables that changed. `fdl commit` takes the hashes and profiles of the other
-    tables from the parent. The documents are always downloaded."""
+    tables from the parent, and the files that their rows name. The documents are always
+    downloaded."""
     from fdl import diff, layout, repo
 
     store, head = current_v1(remote, version)
@@ -177,6 +213,12 @@ def prepare(root, remote, name, version, parent, fetch):
 
     hidden = {r.get("table") or r.get("schema") for r in files.values() if r.get("hidden")}
     known = {r["name"]: r for r in (parent or {}).get("resources", [])}
+    assets = {}
+    for row in found["columns"]:
+        if row.get("asset"):
+            assets.setdefault(f"{row['schema_name']}.{row['table_name']}", []).append(describe_v2.place(row))
+    listed = [r for r in known.values() if r.get("fdl:role") == "asset"]
+    carried = {table for r in listed for table in r["fdl:about"]}
 
     def reusable(table, entry):
         before = known.get(table)
@@ -184,14 +226,18 @@ def prepare(root, remote, name, version, parent, fetch):
             "tables/" + p for p in data_paths(entry["files"])
         }:
             return False
+        fields = before.get("schema", {}).get("fields", [])
+        columns = {field["name"] for field in fields if field.get("asset")}
+        if table in assets and (table not in carried or columns != {column for *_, column in assets[table]}):
+            return False
         # Hidden tables have no profile, so one that is now shown needs its data.
         return "fdl:profile" in before or table in hidden or table.split(".")[0] in hidden
 
-    download(
-        root,
-        [e for t, e in index["tables"].items() if not t.startswith("_tabledoc.") and not reusable(t, e)],
-        fetch,
-    )
+    changed = {t: e for t, e in index["tables"].items() if not t.startswith("_tabledoc.") and not reusable(t, e)}
+    download(root, changed.values(), fetch)
+    columns = [place for table, places in assets.items() if table in changed for place in places]
+    if columns:
+        download_assets(root, frozen, columns, {r["path"].removeprefix("assets/") for r in listed}, fetch, media)
 
 
 def publish(root, binary, remote, name, version, auth, read, parent):
@@ -227,12 +273,12 @@ def main(remote, version, binary):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         auth = credentials(dataset[1])
-        read, fetch = storage(auth)
+        read, fetch, media = storage(auth)
         entry, parent = restore_parent(root, name, read)
-        prepare(root, remote, name, version, parent, fetch)
+        prepare(root, remote, name, version, parent, fetch, media)
         # The first download of a large dataset can outlast the credentials.
         auth = credentials(dataset[1])
-        read, _ = storage(auth)
+        read, *_ = storage(auth)
         publish(root, binary, remote, name, version, auth, read, entry)
 
 

@@ -136,7 +136,7 @@ class PublishTest(unittest.TestCase):
         listing = json.dumps({"name": "shop", "resources": [new, old]}).encode()
         self.assertEqual(publish_v2.latest_entry("shop", lambda _key: listing), new)
 
-    def prepare(self, tables, parent, fetch, files=()):
+    def prepare(self, tables, parent, fetch, files=(), columns=()):
         fdl = SimpleNamespace(
             diff=SimpleNamespace(indexed=lambda _store, _head: {"tables": tables}),
             layout=SimpleNamespace(version_metadata=lambda _head: "metadata"),
@@ -145,7 +145,7 @@ class PublishTest(unittest.TestCase):
         store = SimpleNamespace(get=lambda _key: b"catalog")
         with (
             patch.object(publish_v2, "current_v1", return_value=(store, HEAD)),
-            patch.object(publish_v2.describe_v2, "rows", return_value=({"files": files}, {})),
+            patch.object(publish_v2.describe_v2, "rows", return_value=({"files": files, "columns": columns}, {})),
             patch.object(
                 publish_v2.describe_v2,
                 "convert",
@@ -153,7 +153,7 @@ class PublishTest(unittest.TestCase):
             ),
             patch.dict(sys.modules, {"fdl": fdl}),
         ):
-            publish_v2.prepare(self.root, REMOTE, "shop", "version", parent, fetch)
+            publish_v2.prepare(self.root, REMOTE, "shop", "version", parent, fetch, None)
         return json.loads((self.root / "datapackage.json").read_text())
 
     def test_downloads_data_and_deletes_and_checks_their_size(self):
@@ -189,6 +189,57 @@ class PublishTest(unittest.TestCase):
         ):
             with self.subTest(path), self.assertRaisesRegex(ValueError, message):
                 publish_v2.download_documents(self.root, [{"path": path, "sha256": digest}], fetch)
+
+    def test_reads_a_table_again_if_other_columns_name_files(self):
+        files = [{"path": "main/photos/1.parquet", "bytes": 1}]
+        parent = {
+            "fdl:id": DATASET_ID,
+            "resources": [
+                {
+                    "name": "main.photos",
+                    "fdl:files": [{"path": "tables/main/photos/1.parquet"}],
+                    "fdl:profile": {"path": "profiles/a.json"},
+                    "schema": {"fields": [{"name": "photo", "asset": True}, {"name": "thumbnail"}]},
+                },
+                {"name": "assets/a", "path": "assets/a", "fdl:role": "asset", "fdl:about": ["main.photos"]},
+            ],
+        }
+
+        def fetch(_key, path):
+            path.write_bytes(b"x")
+
+        for names, asked in ((["photo"], False), (["photo", "thumbnail"], True)):
+            columns = [
+                {"schema_name": "main", "table_name": "photos", "column_name": name, "asset": True} for name in names
+            ]
+            with self.subTest(names), patch.object(publish_v2, "download_assets") as download:
+                self.prepare({"main.photos": {"files": files}}, parent, fetch, columns=columns)
+                self.assertEqual(download.called, asked)
+
+    def test_downloads_the_files_that_rows_name(self):
+        def fetch(key, path):
+            path.write_bytes(files[key])
+
+        import duckdb
+
+        shas = [hashlib.sha256(text).hexdigest() for text in (b"a", b"b", b"c")]
+        files = {f"assets/{sha}": text for sha, text in zip(shas, (b"a", b"b", b"c"))}
+        catalog = self.root / "metadata.db"
+        with duckdb.connect() as con:
+            con.execute("INSTALL ducklake; LOAD ducklake")
+            con.execute(f"ATTACH 'ducklake:{catalog}' AS l (DATA_PATH '{self.root}/tables/')")
+            rows = ", ".join(f"('{sha}')" for sha in shas[:2])
+            con.execute(f'CREATE TABLE l.main.photos AS FROM (VALUES {rows}, (NULL)) t("sha 256")')
+
+        def download():
+            columns = [("main", "photos", "sha 256")]
+            publish_v2.download_assets(self.root, catalog, columns, {shas[1]}, fetch, lambda _key: "image/png")
+
+        download()
+        self.assertEqual([p.name for p in (self.root / "data/assets").iterdir()], [shas[0] + ".png"])
+        files[f"assets/{shas[0]}"] = b"other"
+        with self.assertRaisesRegex(ValueError, "differs"):
+            download()
 
     def test_downloads_the_description_and_the_tables_that_changed(self):
         def table(path):
