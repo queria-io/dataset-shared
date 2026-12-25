@@ -80,7 +80,8 @@ def body_problems(text: str) -> list[str]:
 
 
 def style_problems(text: str) -> list[str]:
-    plain = [s for s in sentences(text) if JAPANESE.search(s) and text.count(s + "。") and not POLITE.search(s)]
+    body = counted(text)
+    plain = [s for s in sentences(body) if JAPANESE.search(s) and body.count(s + "。") and not POLITE.search(s)]
     return [f"sentence does not end in です・ます: {plain[0][-20:]}"] if plain else []
 
 

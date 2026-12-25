@@ -73,6 +73,15 @@ class ColumnTest(unittest.TestCase):
         self.assertEqual(len(cd.column_problems(column, cd.LANGUAGES)), 2)
 
 
+class StyleProblemsTest(unittest.TestCase):
+    def test_source_paragraph_is_not_checked(self):
+        text = "統計です。\n\n出典：「国勢調査」（総務省統計局）。Queria が加工して作成。"
+        self.assertEqual(cd.style_problems(text), [])
+
+    def test_plain_ending_is_reported(self):
+        self.assertEqual(len(cd.style_problems("統計である。")), 1)
+
+
 class FindingsTest(unittest.TestCase):
     def test_reads_the_dataset_and_its_tables(self):
         with tempfile.TemporaryDirectory() as tmp:
