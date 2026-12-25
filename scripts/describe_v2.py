@@ -207,8 +207,8 @@ def convert(found, views):
                 "table": ".".join(at),
                 **record,
             }
-    # FDL v2 takes a table's source file and the tables that it is built from out of a
-    # dbt manifest. A view is not distributed, so the tables that it reads stand for it.
+    # FDL v2 takes a table's source file, its SQL and the tables that it is built from out
+    # of a dbt manifest. A view is not distributed, so the tables that it reads stand for it.
     # `table_dependencies` has none for views.
     reads = {}
     for row in found["table_dependencies"]:
@@ -221,11 +221,12 @@ def convert(found, views):
             "schema": at[0],
             "name": at[1],
             **({"original_file_path": row["source_path"]} if row["source_path"] else {}),
+            **({"compiled_code": row["sql"]} if row.get("sql") else {}),
             "config": {"materialized": "ephemeral" if at in views else "table"},
             "depends_on": {"nodes": sorted(name.lower() for name in views.get(at, reads.get(at, [])))},
         }
     if models:
-        package["fdl:dbt"] = {"manifest": "target/manifest.json"}
+        package["fdl:dbt"] = {"manifest": "target/manifest.json", "sql": True}
         files["target/manifest.json"] = {"nodes": models}
     return package, files
 
