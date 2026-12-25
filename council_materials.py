@@ -93,7 +93,7 @@ OUTSIDE = re.compile(
 )
 BUNDLE = re.compile(r"次第.*資料|資料一式|一括|全体版|資料.*まとめ")
 
-PART = re.compile(r"[\W\d_]*(?:本文|概要|全文|全体版|要旨|別紙|別添|参考|目次|表紙|その)?[\W\d_]*")
+PART = re.compile(r"[\W\d_]*(?:本文|概要|全文|全体版|要旨|別紙|別添|参考|目次|表紙|その|こちら)?[\W\d_]*")
 
 LINK_COLUMNS = ["url", "page_url", "council_url", "council", "meeting", "meeting_date", "heading", "label", "title"]
 

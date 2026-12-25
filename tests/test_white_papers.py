@@ -52,9 +52,9 @@ class EditionLinksTest(unittest.TestCase):
         self.assertEqual(links[1]["title"], "第1章 2050年の姿")
 
     def test_edition_url(self):
-        paper = WhitePaper("防災白書", BASE + "index.html", edition_url=BASE + "r{reiwa}/index.html")
+        paper = WhitePaper("防災白書", BASE + "index.html", edition_url=BASE + "r{previous}/r{reiwa}/index.html")
         pages = edition_pages(paper)
-        self.assertEqual(pages[-1], (BASE + "r03/index.html", 1, 2021))
+        self.assertEqual(pages[-1], (BASE + "r02/r03/index.html", 1, 2021))
 
 
 if __name__ == "__main__":

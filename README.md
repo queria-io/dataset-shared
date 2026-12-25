@@ -240,7 +240,7 @@ PAPERS = [WhitePaper("防災白書", "https://www.bousai.go.jp/kaigirep/hakusho/
 ingest_white_papers("cao", PAPERS, user_agent=USER_AGENT, max_minutes=60)
 ```
 
-`<catalog>._source.white_paper_links` と `white_paper_files` に書く。`council` に白書の名前、`meeting` に年版（西暦の 4 桁）が入る。1 つのページに複数の白書があるときは、見出しに含まれる語を 3 番目に渡す。令和3年版から取り込む。掲載ページから過去の年版をたどれないときは、年版のページの URL を `edition_url` に渡す（`{reiwa}` に令和の年が入る）。
+`<catalog>._source.white_paper_links` と `white_paper_files` に書く。`council` に白書の名前、`meeting` に年版（西暦の 4 桁）が入る。1 つのページに複数の白書があるときは、見出しに含まれる語を 3 番目に渡す。令和3年版から取り込む。掲載ページから過去の年版をたどれないときは、年版のページの URL を `edition_url` に渡す（`{reiwa}` に令和の年、`{previous}` にその前の年が入る）。
 
 ### どのコミットの dataset-shared で動くか
 

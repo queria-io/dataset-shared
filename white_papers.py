@@ -62,7 +62,7 @@ class WhitePaper:
     url: str
     section: str | None = None  # 1 つのページに複数の白書があるときの、見出しかリンクの文字に含まれる語
     first_edition: int = FIRST_EDITION
-    # 掲載ページから過去の年版をたどれないときの、年版のページの URL。{reiwa} に令和の年（2 桁）が入る
+    # 掲載ページから過去の年版をたどれないときの、年版のページの URL。{reiwa} に令和の年（2 桁）、{previous} にその前の年が入る
     edition_url: str | None = None
 
 
@@ -119,7 +119,8 @@ def edition_links(paper: WhitePaper, site: Site) -> Iterator[dict]:
 
 def edition_pages(paper: WhitePaper) -> list[tuple[str, int, int]]:
     years = range(date.today().year, paper.first_edition - 1, -1)
-    return [(paper.edition_url.format(reiwa=f"{year - ERAS['令和']:02}"), 1, year) for year in years]
+    numbers = [(year, year - ERAS["令和"]) for year in years]
+    return [(paper.edition_url.format(reiwa=f"{n:02}", previous=f"{n - 1:02}"), 1, year) for year, n in numbers]
 
 
 def edition_of(link: Link) -> int | None:
