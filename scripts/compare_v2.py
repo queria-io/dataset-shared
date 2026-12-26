@@ -40,7 +40,9 @@ def connect():
 
 
 def in_iceberg(kind):
-    return re.sub(r"\b\w+\b", lambda word: TYPES.get(word[0], word[0]), kind)
+    kind = re.sub(r"\b\w+\b", lambda word: TYPES.get(word[0], word[0]), kind)
+    # Iceberg names the coordinate system that a geometry has by default.
+    return re.sub(r"\bGEOMETRY\b(?!\()", "GEOMETRY('OGC:CRS84')", kind)
 
 
 def tables(con, catalog):
