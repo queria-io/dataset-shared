@@ -36,6 +36,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import multiprocessing
 import os
 import re
@@ -45,13 +46,14 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cache
 from html.parser import HTMLParser
+from itertools import batched, chain
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urldefrag, urljoin, urlsplit
@@ -64,12 +66,14 @@ logger = logging.getLogger("pipelines")
 ASSETS = Path("data/assets")
 INTERVAL = 1.0
 CONNECTIONS = 2  # 1 つのサイトから同時に取得する PDF の数
+GRACE_MINUTES = 10  # max_minutes を過ぎてから、始めた PDF の文字起こしを待つ長さ
 BATCH = 100  # 1 つのファイルにまとめて書く PDF の数
 MAX_DEPTH = 2
 MAX_PAGES = 500  # 1 つの会議でたどるページの上限
 SAMPLE_COUNCILS = 10  # FDL_WORKING が無い実行（ビルドの確認）で見る会議の数
 OCR_MAX_CHARS = 20  # 文字がこれより少ないページは文字認識にかける
 OCR_DPI = 200
+OCR_PAGES = 4  # 1 つのプロセスがまとめて文字認識するページの数。表の多いページは 1 ページに約 20 秒かかる
 LEADERS = re.compile(r"([\W_])\1{2,}")
 
 BLOCKS = {"tr", "li", "p", "dd", "dt", "div", "h1", "h2", "h3", "h4", "h5", "table", "ul", "ol", "dl"}
@@ -528,10 +532,14 @@ def unreadable(text: str) -> bool:
     return len(text) < OCR_MAX_CHARS or sum(map(str.isalnum, text)) < len(text) / 2
 
 
-def transcribe(path: Path, pages: list) -> list[dict]:
+def run_here(function: Callable, jobs: Sequence[tuple]) -> list:
+    return [function(*job) for job in jobs]
+
+
+def transcribe(path: Path, pages: list, run: Callable[[Callable, Sequence[tuple]], list] = run_here) -> list[dict]:
     """ページごとの文字起こし。pages（pdf_text.Page）のうち、文字を読めないページは文字認識で読む。"""
     sparse = [page.page for page in pages if unreadable(page.text)]
-    read = ocr(path, sparse)
+    read = dict(chain.from_iterable(part.items() for part in run(ocr, [(path, list(part)) for part in batched(sparse, OCR_PAGES)])))
     return [
         {
             "page": page.page,
@@ -570,13 +578,8 @@ def files_schema():
     )
 
 
-def read_material(
-    path: Path, title: str, user_agent: str, all_official: bool = False, made_by: str | None = None
-) -> tuple[str, int, list[dict]] | None:
-    """PDF の provider・ページ数・文字起こし。開けない PDF と、パスワードの要る PDF は None。
-
-    文字起こしは府省の資料だけが持つ。
-    """
+def embedded_pages(path: Path, user_agent: str) -> list | None:
+    """PDF に入っている文字（pdf_text.Page）。開けない PDF と、パスワードの要る PDF は None。"""
     import pymupdf
     from shared.pdf_text import pdf_pages
 
@@ -584,11 +587,28 @@ def read_material(
         with pymupdf.open(path, filetype="pdf") as document:
             if document.needs_pass:
                 return None
-        plain = pdf_pages(path.read_bytes(), _cid_map(user_agent))
-        kind = made_by or provider(title, [page.text for page in plain])
-        pages = transcribe(path, plain) if kind != "other" else []
+        return pdf_pages(path.read_bytes(), _cid_map(user_agent))
     except (pymupdf.FileDataError, pymupdf.EmptyFileError):
         return None
+
+
+def read_material(
+    path: Path,
+    title: str,
+    user_agent: str,
+    all_official: bool,
+    made_by: str | None,
+    run: Callable[[Callable, Sequence[tuple]], list] = run_here,
+) -> tuple[str, int, list[dict]] | None:
+    """PDF の provider・ページ数・文字起こし。開けない PDF と、パスワードの要る PDF は None。
+
+    文字起こしは府省の資料だけが持つ。
+    """
+    (plain,) = run(embedded_pages, [(path, user_agent)])
+    if plain is None:
+        return None
+    kind = made_by or provider(title, [page.text for page in plain])
+    pages = transcribe(path, plain, run) if kind != "other" else []
     # スキャンの PDF は、文字認識で読んだ文字でもう一度見分ける
     kind = provider(title, [page["text"] for page in pages]) if kind == "unknown" else kind
     kind = "government" if kind == "unknown" and all_official else kind
@@ -605,12 +625,14 @@ def _use_one_cpu(turn) -> None:
 
 
 class Readers:
-    """read_material を CPU の数のプロセスで動かす。PyMuPDF は複数のスレッドから使えない。
+    """PDF を読む処理を CPU の数のプロセスで動かす。PyMuPDF は複数のスレッドから使えない。
 
-    プロセスが落ちたら（壊れた PDF やメモリ不足）、作り直して 1 度だけやり直す。
+    プロセスが落ちたら（壊れた PDF やメモリ不足）、作り直して 1 度だけやり直す。deadline を過ぎても終わらない PDF は
+    TimeoutError にして、次の回に回す。1 つの長い PDF のために、Sync の制限時間を超えて全部を失わないため。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, deadline: float = math.inf) -> None:
+        self.deadline = deadline
         self.lock = threading.Lock()
         self.pool = self._start()
 
@@ -619,15 +641,26 @@ class Readers:
         context = multiprocessing.get_context("spawn")
         return ProcessPoolExecutor(os.cpu_count(), context, _use_one_cpu, (context.Value("i", 0),))
 
-    def __call__(self, *args) -> tuple[str, int, list[dict]] | None:
+    def __call__(self, function: Callable, jobs: Sequence[tuple]) -> list:
         pool = self.pool
         try:
-            return pool.submit(read_material, *args).result()
+            return self._run(pool, function, jobs)
         except BrokenProcessPool:
             with self.lock:
                 if self.pool is pool:
                     self.pool = self._start()
-            return self.pool.submit(read_material, *args).result()
+            return self._run(self.pool, function, jobs)
+
+    def _run(self, pool: ProcessPoolExecutor, function: Callable, jobs: Sequence[tuple]) -> list:
+        futures = [pool.submit(function, *job) for job in jobs]
+        left = None if self.deadline == math.inf else max(0, self.deadline - time.monotonic())
+        try:
+            if wait(futures, timeout=left).not_done:
+                raise TimeoutError("制限時間までに文字起こしが終わらない")
+            return [future.result() for future in futures]
+        finally:
+            for future in futures:
+                future.cancel()
 
     def close(self) -> None:
         self.pool.shutdown(cancel_futures=True)
@@ -658,14 +691,14 @@ def fetch_material(
     all_official: bool = False,
     made_by: str | None = None,
     access: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext,
-    read: Callable[..., tuple[str, int, list[dict]] | None] = read_material,
+    run: Callable[[Callable, Sequence[tuple]], list] = run_here,
 ) -> list[dict]:
     """PDF を 1 つ取得して out に 1 行の Parquet を書き、取得元のファイルの記録を返す。
 
     リンク切れ・PDF でない応答・開けない PDF は、何も書かずに空のリストを返す。
     all_official は、同じ掲載ページに府省以外の提出資料が無いこと。作成者の分からない資料も府省の資料とみなす。
     made_by は、作成者が配布元から分かっているときの provider の値。題名と本文からの見分けをしない。
-    access はサイトに接続する間だけ入る。read は read_material を別のプロセスで動かすときに渡す。
+    access はサイトに接続する間だけ入る。run は PDF を読む処理を別のプロセスで動かすときに渡す。
     """
     partial = out / "file.part"
     try:
@@ -681,7 +714,7 @@ def fetch_material(
             if file.read(4) != b"%PDF":
                 logger.info("  PDF ではない応答: %s", link["url"])
                 return []
-        found = read(partial, link["title"], user_agent, all_official, made_by)
+        found = read_material(partial, link["title"], user_agent, all_official, made_by, run)
         if found is None:
             logger.info("  開けないか、パスワードの要る PDF: %s", link["url"])
             return []
@@ -721,12 +754,13 @@ def ingest_materials(
     原本は fdl commit が最後に 1 度だけ上げるので、途中の保存はしない（原本の無い行を保存しないため）。
     """
     pace = Pace(site.interval)
-    with contextlib.closing(Readers()) as read:
+    deadline = math.inf if max_minutes is None else time.monotonic() + (max_minutes + GRACE_MINUTES) * 60
+    with contextlib.closing(Readers(deadline)) as run:
         result = ingest(
             table,
             units,
             lambda url, out: fetch_material(
-                links[url], out, site.user_agent, access=pace.access, read=read, **options(links[url])
+                links[url], out, site.user_agent, access=pace.access, run=run, **options(links[url])
             ),
             max_minutes=max_minutes,
             save_minutes=None,
