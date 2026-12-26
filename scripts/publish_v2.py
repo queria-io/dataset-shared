@@ -101,6 +101,7 @@ def show(dataset, commit):
 def storage(auth):
     """Read an object of the dataset, download one to a file, or ask for its media type."""
     import boto3
+    from botocore.config import Config
 
     store = urlsplit(auth["store"])
     if store.scheme != "s3" or not store.netloc or not store.path.strip("/") or not store.path.endswith("/"):
@@ -112,6 +113,9 @@ def storage(auth):
         aws_access_key_id=auth["access_key_id"],
         aws_secret_access_key=auth["secret_access_key"],
         aws_session_token=auth["session_token"],
+        # A large file is read in parts, and R2 answers each part with the SHA-256 of the
+        # whole file, which boto3 would compare with the part. The callers check the files.
+        config=Config(response_checksum_validation="when_required"),
     )
 
     def read(key):
