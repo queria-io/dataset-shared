@@ -50,6 +50,12 @@ FDL_V2=<fdl v2 のバイナリの絶対パス> scripts/build.sh
 
 認証情報は `POST /api/datasets/<handle>/<name>/store-credentials` が発行します。受け取れるのは queria の組織のメンバーだけです。Queria の画面・検索・API も v2 に切り替えるときは、`FDL_V2_READERS=true` を付けます。
 
+公開中の v1 と v2 の最新のバージョンは、次のコマンドで比べます。公開のデータセットだけを、認証なしで読みます。テーブルごとに行数・列と型・データファイルを比べます。v1 だけにあるビューと、カタログの中に残っている行も違いとして出します。違いがあれば終了コード 1 を返します。
+
+```bash
+uv run scripts/compare_v2.py places zipcode
+```
+
 次のデータセットは v2 の公開が失敗します。
 
 - 公開するビューがある。テーブルに変える
