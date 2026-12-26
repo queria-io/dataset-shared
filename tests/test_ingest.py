@@ -175,6 +175,28 @@ class IngestTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "空"):
             self.run_ingest({}, remove_missing=True)
 
+    def test_batch_replaces_units_in_one_transaction(self):
+        def fetch(unit: str, out: Path) -> list[dict]:
+            if unit != "empty":
+                with duckdb.connect() as con:
+                    con.sql(f"select '{unit}' as area").write_parquet(str(out / "0.parquet"))
+            return [{"url": f"https://example.go.jp/{unit}"}]
+
+        units = dict.fromkeys(["a", "b", "empty", "c", "d"], "1")
+        result = ingest(TABLE, units, fetch, workers=2, batch=2)
+        self.assertEqual(result.loaded, list(units))
+        self.assertEqual(self.rows(f"select _unit, area from {TABLE} order by 1"), [(u, u) for u in "abcd"])
+        self.assertEqual(self.rows("select unit, rows from lake._source._units order by 1")[-1], ("empty", 0))
+        # 2 つずつ書くので、a と b、c、d の 3 ファイルになる
+        files = self.rows("select file_count from ducklake_table_info('lake') where table_name = 'small_area'")
+        self.assertEqual(files, [(3,)])
+        self.assertEqual(ingest(TABLE, units, fetch, batch=2).unchanged, list(units))
+        with unittest.mock.patch.object(module, "MAX_FILES", 1):
+            module.compact(TABLE)
+        files = self.rows("select file_count from ducklake_table_info('lake') where table_name in ('small_area', '_units', '_source_files')")
+        self.assertEqual(files, [(1,)] * 3)
+        self.assertEqual(self.rows(f"select _unit, area from {TABLE} order by 1"), [(u, u) for u in "abcd"])
+
     def test_workers_fetch_at_the_same_time_and_insert_in_order(self):
         together = threading.Barrier(3, timeout=10)
 

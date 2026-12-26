@@ -3,12 +3,15 @@
 実行: uv run --no-project --python 3.13 --with duckdb --with pyarrow --with pymupdf python -m unittest tests.test_council_materials
 """
 
+import contextlib
 import sys
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
 from unittest import mock
+
+import duckdb
 
 # データセットリポと同じく shared パッケージとして読む
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +115,26 @@ class UnreadableTest(unittest.TestCase):
         self.assertTrue(cm.unreadable("資料 4"))
         self.assertTrue(cm.unreadable("!\"#$%&'()*+ ,-./01 !\"#$%&'()*+"))
         self.assertFalse(cm.unreadable("我が国の人口は、2008年をピークに減少しています。"))
+
+    def test_leaders_are_not_garbled(self):
+        self.assertFalse(cm.unreadable(f"第1章 我が国の人口の動向{'.' * 60} 3\n第2章 地域の取組{'. ' * 60} 12\n第3章 今後の課題{'・' * 60}25"))
+        self.assertTrue(cm.unreadable("." * 60))
+
+
+class ReadingVersionsTest(unittest.TestCase):
+    def test_only_pdfs_with_ocr_are_read_again(self):
+        with tempfile.TemporaryDirectory() as folder, duckdb.connect() as con:
+            con.execute(f"ATTACH '{folder}/lake.db' AS lake")
+            con.execute("CREATE SCHEMA lake._source")
+            con.execute("""CREATE TABLE lake._source.files AS SELECT * FROM (VALUES
+                ('text', [{'transcription': 'pdf'}]), ('scan', [{'transcription': 'pdf'}, {'transcription': 'ocr'}]),
+                ('again', [{'transcription': 'pdf'}]), ('other', NULL)) t(url, pages)""")
+            cm.stored_versions(con, "lake._source.files")
+            con.execute("""INSERT INTO lake._source._units (table_name, unit, version)
+                SELECT '"lake"."_source"."files"', url, if(url = 'again', '2', '1') FROM lake._source.files""")
+            with mock.patch.object(cm, "working_catalog", lambda _: contextlib.nullcontext(con)):
+                found = cm.reading_versions("lake._source.files", ["text", "scan", "again", "other", "new"], before="1", now="2")
+        self.assertEqual(found, {"text": "1", "scan": "2", "again": "2", "other": "1", "new": "2"})
 
 
 class TitleTest(unittest.TestCase):

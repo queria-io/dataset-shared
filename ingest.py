@@ -17,6 +17,8 @@
 - 消して入れるのと版の記録は、単位ごとに 1 つのトランザクションで行う。途中で止まっても、
   単位の一部だけが入った表にはならない
 - workers を指定すると、その数の単位を同時に取得する。書き込みは 1 つずつ行う
+- 小さい単位が何千もあるときは batch を指定する。その数の単位をまとめて 1 つのファイルに書くので、
+  公開先に上げるファイルと、次の回に読むファイルが減る
 - 取得し終えた単位のファイルは data/ingest/ に残る。やり直すと、版が同じなら取得せずに読む
 - 取得に失敗した単位と、行数が前回の半分未満に減った単位は、前の行を残して次に進む。版を記録しない
   ので、次の回に取り直す。その数が単位の 1 割を超えたら止まる
@@ -44,7 +46,7 @@ import subprocess
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from itertools import batched
@@ -58,6 +60,7 @@ LOCAL = Path("target")
 UNIT = "_unit"
 VERSIONS = "_units"
 SAVE_TRIES = 2
+MAX_FILES = 200  # compact は、ファイルがこれより多い表だけをまとめる
 SOURCE_FILES = "_source_files"
 SOURCE_COLUMNS = {
     "url": "VARCHAR",
@@ -217,21 +220,30 @@ def _fetched(fetch: Fetch, unit: str, version: str | None, folder: Path) -> Path
     return out
 
 
-def _fetch_ahead(fetch_unit: Callable[[str], Path], units: list[str], workers: int, deadline: float) -> Iterator[tuple[str, Future]]:
-    """単位と取得の結果を units の順に返す。取得は同時に workers 個まで進め、deadline を過ぎたら新しく始めない。"""
+def _fetch_ahead(
+    fetch_unit: Callable[[str], Path], units: list[str], workers: int, deadline: float, ahead: int = 1
+) -> Iterator[tuple[str, Future]]:
+    """単位と取得の結果を units の順に返す。取得は同時に workers 個まで進め、deadline を過ぎたら新しく始めない。
+
+    時間のかかる単位を待つ間も、workers が 2 以上なら ahead 個先まで取得を進める。
+    """
+    size = max(workers, ahead) if workers > 1 else 1
     waiting = deque(units)
     running: deque = deque()
     pool = ThreadPoolExecutor(workers)
     try:
         while waiting or running:
-            while waiting and len(running) < workers and time.monotonic() <= deadline:
+            active = [future for _, future in running if not future.done()]
+            while waiting and len(active) < workers and len(running) < size and time.monotonic() <= deadline:
                 unit = waiting.popleft()
                 running.append((unit, pool.submit(fetch_unit, unit)))
+                active.append(running[-1][1])
             if not running:
                 return
-            unit, future = running.popleft()
-            wait([future])
-            yield unit, future
+            if running[0][1].done():
+                yield running.popleft()
+            else:
+                wait(active, return_when=FIRST_COMPLETED)
     finally:
         pool.shutdown(cancel_futures=True)
 
@@ -260,53 +272,76 @@ def _source(files: Path) -> str:
     return f"read_parquet({_text(str(files / '*.parquet'))}, union_by_name = true)"
 
 
-def _replace(con, table: str, versions: str, unit: str, version: str | None, files: Path, rows: int) -> None:
-    if not any(files.glob("*.parquet")):
-        _clear(con, table, versions, unit, version, files)
+@dataclass(frozen=True)
+class Ready:
+    unit: str
+    version: str | None
+    files: Path
+    rows: int
+
+
+def _replace(con, table: str, versions: str, ready: list[Ready]) -> None:
+    """ready の単位の行と記録を、1 つのトランザクションで入れ替える。
+
+    ファイルの無い（0 件の）単位は、前の行を消して記録だけを書く。表は、行のある単位が来るまで作らない。
+    """
+    filled = [item for item in ready if any(item.files.glob("*.parquet"))]
+    for item in filled:
+        if UNIT in _columns(con, _source(item.files)):
+            raise RuntimeError(f"{item.unit}: 列の名前 {UNIT} は使えない")
+    rows = " UNION ALL BY NAME ".join(f"SELECT {_text(item.unit)} AS {UNIT}, * FROM {_source(item.files)}" for item in filled)
+    names = [item.unit for item in ready]
+    con.execute("BEGIN")
+    try:
+        if filled:
+            con.execute(f"CREATE TABLE IF NOT EXISTS {table} AS SELECT * FROM ({rows}) LIMIT 0")
+            existing = _columns(con, table)
+            for name, kind in _columns(con, f"({rows})").items():
+                added = _additions((name,), existing[name], kind) if name in existing else [((name,), kind)]
+                for path, column in added:
+                    con.execute(f"ALTER TABLE {table} ADD COLUMN {'.'.join(map(_name, path))} {column}")
+        if filled or _exists(con, table):
+            con.execute(f"DELETE FROM {table} WHERE list_contains(?::VARCHAR[], {UNIT})", [names])
+        if filled:
+            con.execute(f"INSERT INTO {table} BY NAME {rows}")
+        _record(con, versions, table, ready)
+        _record_sources(con, versions, table, ready)
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+
+
+def compact(table: str) -> None:
+    """ingest した表と記録の表の、小さいファイルをまとめる。行は変わらない。
+
+    1 単位が小さいまま何千回も取り込むと、読み込みと公開に時間がかかる。大きい単位の表は書き直す量が多いので、
+    ingest からは呼ばない。
+    """
+    if not os.environ.get("FDL_WORKING"):
         return
-    source = _source(files)
-    key = _text(unit)
-    incoming = _columns(con, source)
-    if UNIT in incoming:
-        raise RuntimeError(f"{unit}: 列の名前 {UNIT} は使えない")
-    con.execute("BEGIN")
-    try:
-        con.execute(f"CREATE TABLE IF NOT EXISTS {table} AS SELECT {key} AS {UNIT}, * FROM {source} LIMIT 0")
-        existing = _columns(con, table)
-        for name, kind in incoming.items():
-            added = _additions((name,), existing[name], kind) if name in existing else [((name,), kind)]
-            for path, column in added:
-                con.execute(f"ALTER TABLE {table} ADD COLUMN {'.'.join(map(_name, path))} {column}")
-        con.execute(f"DELETE FROM {table} WHERE {UNIT} = {key}")
-        con.execute(f"INSERT INTO {table} BY NAME SELECT {key} AS {UNIT}, * FROM {source}")
-        _record(con, versions, table, unit, version, rows)
-        _record_sources(con, versions, table, unit, files)
-        con.execute("COMMIT")
-    except BaseException:
-        con.execute("ROLLBACK")
-        raise
+    catalog, schema, name = table.split(".")
+    with working_catalog(catalog) as con:
+        files = dict(con.execute("SELECT table_name, file_count FROM ducklake_table_info(?)", [catalog]).fetchall())
+        for each in (name, VERSIONS, SOURCE_FILES):
+            if files.get(each, 0) > MAX_FILES:
+                con.execute("CALL ducklake_merge_adjacent_files(?, ?, schema => ?)", [catalog, each, schema])
+                logger.info("  %s: %d 個のファイルをまとめた", each, files[each])
 
 
-def _clear(con, table: str, versions: str, unit: str, version: str | None, files: Path) -> None:
-    """ファイルの無い（0 件の）単位。表は、行のある単位が来るまで作らない。"""
-    con.execute("BEGIN")
-    try:
-        if _exists(con, table):
-            con.execute(f"DELETE FROM {table} WHERE {UNIT} = ?", [unit])
-        _record(con, versions, table, unit, version, 0)
-        _record_sources(con, versions, table, unit, files)
-        con.execute("COMMIT")
-    except BaseException:
-        con.execute("ROLLBACK")
-        raise
+def stored_versions(con, table: str) -> dict[str, str]:
+    """取り込み済みの単位と、そのときのバージョン。"""
+    target, versions = _prepare(con, table)
+    return dict(con.execute(f"SELECT unit, version FROM {versions} WHERE table_name = ? AND removed_at IS NULL", [target]).fetchall())
 
 
-def _record(con, versions: str, table: str, unit: str, version: str | None, rows: int) -> None:
-    con.execute(f"DELETE FROM {versions} WHERE table_name = ? AND unit = ?", [table, unit])
+def _record(con, versions: str, table: str, ready: list[Ready]) -> None:
+    names = [item.unit for item in ready]
+    con.execute(f"DELETE FROM {versions} WHERE table_name = ? AND list_contains(?::VARCHAR[], unit)", [table, names])
     con.execute(
         f"INSERT INTO {versions} (table_name, unit, version, rows, loaded_at, checked_at) "
-        "VALUES (?, ?, ?, ?, now(), now())",
-        [table, unit, version, rows],
+        "SELECT ?, unnest(?::VARCHAR[]), unnest(?::VARCHAR[]), unnest(?::BIGINT[]), now(), now()",
+        [table, names, [item.version for item in ready], [item.rows for item in ready]],
     )
 
 
@@ -314,20 +349,29 @@ def _sources_table(versions: str) -> str:
     return f"{versions.rpartition('.')[0]}.{_name(SOURCE_FILES)}"
 
 
-def _record_sources(con, versions: str, table: str, unit: str, files: Path) -> None:
-    """unit の取得元のファイルの記録を入れ替える。記録の表は、記録を返す単位が来るまで作らない。"""
-    path, target = files / "sources.json", _sources_table(versions)
-    sources = json.loads(path.read_text()) if path.exists() else []
-    if sources:
+def _record_sources(con, versions: str, table: str, ready: list[Ready]) -> None:
+    """取得元のファイルの記録を入れ替える。記録の表は、記録を返す単位が来るまで作らない。"""
+    target = _sources_table(versions)
+    records = [
+        [item.unit, *(row[name] for name in SOURCE_COLUMNS)]
+        for item in ready
+        if (path := item.files / "sources.json").exists()
+        for row in json.loads(path.read_text())
+    ]
+    if records:
         columns = ", ".join(f"{name} {kind}" for name, kind in SOURCE_COLUMNS.items())
         con.execute(f"CREATE TABLE IF NOT EXISTS {target} (table_name VARCHAR, unit VARCHAR, {columns})")
     if _exists(con, target):
-        con.execute(f"DELETE FROM {target} WHERE table_name = ? AND unit = ?", [table, unit])
-    if sources:
-        con.executemany(
+        con.execute(
+            f"DELETE FROM {target} WHERE table_name = ? AND list_contains(?::VARCHAR[], unit)",
+            [table, [item.unit for item in ready]],
+        )
+    if records:
+        kinds = ["VARCHAR", *SOURCE_COLUMNS.values()]
+        con.execute(
             f"INSERT INTO {target} (table_name, unit, {', '.join(SOURCE_COLUMNS)}) "
-            f"VALUES (?, ?, {', '.join('?' for _ in SOURCE_COLUMNS)})",
-            [[table, unit, *(row[name] for name in SOURCE_COLUMNS)] for row in sources],
+            f"SELECT ?, {', '.join(f'unnest(?::{kind}[])' for kind in kinds)}",
+            [table, *map(list, zip(*records))],
         )
 
 
@@ -418,6 +462,7 @@ def ingest(
     max_minutes: float | None = None,
     save_minutes: float | None = 30,
     workers: int = 1,
+    batch: int = 1,
     max_failed: float = 0.1,
     min_rows: float = 0.5,
     max_removed: float = 0.2,
@@ -432,6 +477,7 @@ def ingest(
     save_minutes: 取得と入れ替えにこの時間をかけるごとに、終えた単位を apply に保存する。None なら保存しない。
         時間は、同じ実行で前に呼んだ ingest の分から続けて数える。scripts/build-fdl.sh の外では保存しない
     workers: 同時に取得する単位の数。2 以上なら fetch は複数のスレッドから呼ばれる
+    batch: まとめて入れ替える単位の数。1 つのトランザクションで書くので、途中で止まるとその分は前の行のまま残る
     max_failed: 取得できない単位が units のこの割合を超えたら止まる
     min_rows: 行数が前回のこの割合を下回った単位は、取得できなかったものとして扱う
     max_removed: remove_missing で消える単位が、取り込み済みのこの割合を超えたら止まる
@@ -454,6 +500,7 @@ def ingest(
                 max_minutes=max_minutes,
                 save_minutes=save_minutes,
                 workers=workers,
+                batch=batch,
                 max_failed=max_failed,
                 min_rows=min_rows,
                 max_removed=max_removed,
@@ -495,7 +542,16 @@ def ingest(
             raise RuntimeError(f"行数が {previous} から {rows} に減った")
         return rows
 
-    with contextlib.closing(_fetch_ahead(fetch_unit, wanted, workers, deadline)) as results:
+    ready: list[Ready] = []  # 取得し終えて、まだ入れ替えていない単位
+
+    def replace_ready() -> None:
+        if ready:
+            fdl_read.refresh(con)
+            _replace(con, target, versions, ready)
+            loaded.extend(item.unit for item in ready)
+            ready.clear()
+
+    with contextlib.closing(_fetch_ahead(fetch_unit, wanted, workers, deadline, 10 * batch)) as results:
         for unit, future in results:
             try:
                 files = future.result()
@@ -509,16 +565,18 @@ def ingest(
             if rows == 0 and unit in known and known[unit][1] == 0:
                 empty.append(unit)
                 continue
-            fdl_read.refresh(con)
-            _replace(con, target, versions, unit, units[unit], files, rows)
-            loaded.append(unit)
+            ready.append(Ready(unit, units[unit], files, rows))
+            if len(ready) >= batch:
+                replace_ready()
             filled += rows > 0
             if filled >= limit:
                 break
             if saves and time.monotonic() - since >= save_minutes * 60:
+                replace_ready()
                 fdl_read.refresh(con)
                 _save(con, catalog)
                 since = time.monotonic()
+    replace_ready()
     _unsaved.seconds = time.monotonic() - since
     if removed:
         _remove(con, target, versions, removed)
