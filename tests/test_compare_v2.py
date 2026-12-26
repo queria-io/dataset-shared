@@ -46,6 +46,16 @@ class DuckLakeTest(unittest.TestCase):
             found["main.t"]["files"] = []
         self.assertEqual(list(compare_v2.differences(after, before)), ["main.v: only in v1"])
 
+    def test_only_hidden_views_are_left_out(self):
+        self.con.execute("CREATE VIEW l.staged AS FROM l.t; CREATE VIEW l.shown AS FROM l.t")
+        self.assertEqual(compare_v2.distributed(self.con, "l").keys(), {"main.t", "main.staged", "main.shown"})
+        self.con.execute("CREATE SCHEMA l._tabledoc")
+        self.con.execute(
+            """CREATE TABLE l._tabledoc.tables AS FROM (VALUES ('main', 'staged', true), ('main', 't', true),
+            ('main', 'shown', false)) x(schema_name, table_name, hidden)"""
+        )
+        self.assertEqual(compare_v2.distributed(self.con, "l").keys(), {"main.t", "main.shown"})
+
     def test_rows_in_the_catalog_are_found(self):
         self.assertEqual(compare_v2.inlined(self.con, "l"), set())
         self.con.execute("CREATE TABLE l.deleted AS SELECT range AS id FROM range(1000)")

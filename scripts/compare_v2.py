@@ -58,7 +58,7 @@ def tables(con, catalog):
         name = ".".join('"' + part.replace('"', '""') + '"' for part in (catalog, schema, table))
         columns = [(c[0], in_iceberg(c[1])) for c in con.execute(f"DESCRIBE {name}").fetchall()]
         rows = 0 if view else con.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
-        found[f"{schema}.{table}"] = {"columns": columns, "rows": rows}
+        found[f"{schema}.{table}"] = {"columns": columns, "rows": rows, "view": view}
     return found
 
 
@@ -85,11 +85,30 @@ def inlined(con, catalog):
     return {table for table, deletes, data in names if any(map(holds_rows, [deletes, *(data or [])]))}
 
 
+def hidden(con, catalog):
+    """The tables and views that the descriptions hide."""
+    described = con.execute(
+        """SELECT count(*) FROM duckdb_columns() WHERE database_name = ? AND schema_name = '_tabledoc'
+        AND table_name = 'tables' AND column_name = 'hidden'""",
+        [catalog],
+    ).fetchone()[0]
+    if not described:
+        return set()
+    rows = con.execute(f"SELECT schema_name || '.' || table_name FROM {catalog}._tabledoc.tables WHERE hidden")
+    return {name for (name,) in rows.fetchall()}
+
+
+def distributed(con, catalog):
+    """The tables of v1 without its hidden views, which v2 leaves out."""
+    unseen = hidden(con, catalog)
+    return {name: t for name, t in tables(con, catalog).items() if not (t["view"] and name in unseen)}
+
+
 def v1(root):
     version = get(f"{root}/refs/heads/main").decode().strip()
     with connect() as con:
         con.execute(f"ATTACH 'ducklake:{root}/versions/{version}/metadata.db' AS l (READ_ONLY)")
-        found = tables(con, "l")
+        found = distributed(con, "l")
         files = con.execute(
             """SELECT s.schema_name || '.' || t.table_name, f.path, f.file_size_bytes
             FROM __ducklake_metadata_l.ducklake_data_file f
@@ -99,8 +118,8 @@ def v1(root):
         ).fetchall()
         for table in inlined(con, "l") & found.keys():
             files.append((table, "rows in the catalog", 0))
-    for table in found:
-        found[table]["files"] = sorted((p.rsplit("/", 1)[-1], n) for t, p, n in files if t == table)
+    for table, value in found.items():
+        value["files"] = sorted((p.rsplit("/", 1)[-1], n) for t, p, n in files if t == table)
     return version, found
 
 
