@@ -6,6 +6,7 @@
 import contextlib
 import sys
 import tempfile
+import time
 import unittest
 from datetime import date
 from pathlib import Path
@@ -84,6 +85,7 @@ class FindDateTest(unittest.TestCase):
         self.assertEqual(cm.find_date("令和元年 5月 1日"), date(2019, 5, 1))
         self.assertEqual(cm.find_date("平成30年１２月８日(土)"), date(2018, 12, 8))
         self.assertEqual(cm.find_date("2026年10月28日"), date(2026, 10, 28))
+        self.assertEqual(cm.find_date("(令和3年(2021年)11月4日開催)"), date(2021, 11, 4))
         self.assertIsNone(cm.find_date("令和5年度"))
 
 
@@ -119,6 +121,15 @@ class UnreadableTest(unittest.TestCase):
     def test_leaders_are_not_garbled(self):
         self.assertFalse(cm.unreadable(f"第1章 我が国の人口の動向{'.' * 60} 3\n第2章 地域の取組{'. ' * 60} 12\n第3章 今後の課題{'・' * 60}25"))
         self.assertTrue(cm.unreadable("." * 60))
+
+
+class ReadersTest(unittest.TestCase):
+    def test_runs_jobs_in_order_and_stops_at_the_deadline(self):
+        with contextlib.closing(cm.Readers()) as run:
+            self.assertEqual(run(max, [(1, 2), (4, 3)]), [2, 4])
+            run.deadline = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                run(time.sleep, [(1,)])
 
 
 class ReadingVersionsTest(unittest.TestCase):
