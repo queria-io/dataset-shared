@@ -18,6 +18,7 @@ wikipedia 3
 
 # 毎週
 alltheplaces 10
+cftc 10
 council_minutes 10
 e_gov 10
 gleif 10
