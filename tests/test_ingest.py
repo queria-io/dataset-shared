@@ -191,6 +191,11 @@ class IngestTest(unittest.TestCase):
         files = self.rows("select file_count from ducklake_table_info('lake') where table_name = 'small_area'")
         self.assertEqual(files, [(3,)])
         self.assertEqual(ingest(TABLE, units, fetch, batch=2).unchanged, list(units))
+        with unittest.mock.patch.object(module, "MAX_FILES", 1):
+            module.compact(TABLE)
+        files = self.rows("select file_count from ducklake_table_info('lake') where table_name in ('small_area', '_units', '_source_files')")
+        self.assertEqual(files, [(1,)] * 3)
+        self.assertEqual(self.rows(f"select _unit, area from {TABLE} order by 1"), [(u, u) for u in "abcd"])
 
     def test_workers_fetch_at_the_same_time_and_insert_in_order(self):
         together = threading.Barrier(3, timeout=10)

@@ -60,6 +60,7 @@ LOCAL = Path("target")
 UNIT = "_unit"
 VERSIONS = "_units"
 SAVE_TRIES = 2
+MAX_FILES = 200  # compact は、ファイルがこれより多い表だけをまとめる
 SOURCE_FILES = "_source_files"
 SOURCE_COLUMNS = {
     "url": "VARCHAR",
@@ -309,6 +310,23 @@ def _replace(con, table: str, versions: str, ready: list[Ready]) -> None:
     except BaseException:
         con.execute("ROLLBACK")
         raise
+
+
+def compact(table: str) -> None:
+    """ingest した表と記録の表の、小さいファイルをまとめる。行は変わらない。
+
+    1 単位が小さいまま何千回も取り込むと、読み込みと公開に時間がかかる。大きい単位の表は書き直す量が多いので、
+    ingest からは呼ばない。
+    """
+    if not os.environ.get("FDL_WORKING"):
+        return
+    catalog, schema, name = table.split(".")
+    with working_catalog(catalog) as con:
+        files = dict(con.execute("SELECT table_name, file_count FROM ducklake_table_info(?)", [catalog]).fetchall())
+        for each in (name, VERSIONS, SOURCE_FILES):
+            if files.get(each, 0) > MAX_FILES:
+                con.execute("CALL ducklake_merge_adjacent_files(?, ?, schema => ?)", [catalog, each, schema])
+                logger.info("  %s: %d 個のファイルをまとめた", each, files[each])
 
 
 def stored_versions(con, table: str) -> dict[str, str]:

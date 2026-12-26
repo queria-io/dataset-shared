@@ -57,7 +57,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
 from shared.fetch import fetch, fetch_file
-from shared.ingest import Result, ingest, stored_versions, working_catalog, write_rows
+from shared.ingest import Result, compact, ingest, stored_versions, working_catalog, write_rows
 
 logger = logging.getLogger("pipelines")
 
@@ -722,7 +722,7 @@ def ingest_materials(
     """
     pace = Pace(site.interval)
     with contextlib.closing(Readers()) as read:
-        return ingest(
+        result = ingest(
             table,
             units,
             lambda url, out: fetch_material(
@@ -734,6 +734,8 @@ def ingest_materials(
             workers=CONNECTIONS + 2 * (os.cpu_count() or 1),
             batch=BATCH,
         )
+    compact(table)
+    return result
 
 
 def reading_versions(table: str, urls: Iterable[str], *, before: str, now: str) -> dict[str, str]:
