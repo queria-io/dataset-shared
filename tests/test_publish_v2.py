@@ -100,7 +100,7 @@ class PublishTest(unittest.TestCase):
             patch.dict(os.environ, {"FDL_CONFIG": str(config)}, clear=True),
             patch.object(publish_v2.queria_token, "_github_oidc_token") as oidc,
             patch.object(publish_v2.queria_token, "_post", return_value=AUTH) as post,
-            patch.object(publish_v2, "urlopen", return_value=io.BytesIO(b"{}")) as opened,
+            patch.object(publish_v2, "urlopen", return_value=io.BytesIO(b'{"warnings": ["no license"]}')) as opened,
             patch("sys.stdout", new_callable=io.StringIO) as output,
         ):
             self.assertEqual(publish_v2.credentials("queria/shop"), AUTH)
@@ -116,8 +116,8 @@ class PublishTest(unittest.TestCase):
             "https://queria.io/api/datasets/queria/shop/store-credentials", {}, {"Authorization": "Bearer login"}
         )
         self.assertEqual(opened.call_args.args[0].get_header("Authorization"), "Bearer login")
-        # A terminal has no masks, so nothing may be printed.
-        self.assertEqual(output.getvalue(), "")
+        # A terminal has no masks, so nothing else may be printed.
+        self.assertEqual(output.getvalue(), "warning: no license\n")
 
     def test_queria_is_told_the_commit_only_if_asked(self):
         for readers in ("", "true"):
