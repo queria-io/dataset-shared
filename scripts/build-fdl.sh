@@ -31,7 +31,7 @@
 #                (fdl commit --allow-empty). For a change that only rewrites the files, such as
 #                the row group size or the compression (the Apply passes it with allow_empty)
 #   FDL_ALLOW_SHRINK  the tables that may lose many of their rows or values in this build, as schema.table
-#                separated by spaces, or * for every table (scripts/check_shrink.py)
+#                separated by spaces, or * for every table (scripts/check_shrink.py, check_description.py)
 #   FDL_ASSETS   a folder with the files the asset columns point at (linked into the folder fdl commit --assets takes).
 #                Default: data/assets of the dataset's folder, when the build made it
 #   FDL_CREATE   public or private: make the dataset on Queria with that visibility when it is not there yet
@@ -276,6 +276,10 @@ if [ -n "${FDL_PUSH_VERSION:-}" ]; then
     exit 0
 fi
 
+# The last version, whose description the new one is compared with (check_description.py).
+last="$(python3 "$(dirname "$0")/check_shrink.py" snapshot)"
+last_built="$(uv run python "$(dirname "$0")/built_from.py" carry "$remote" | sed -n 's/^Built-From: //p')" || last_built=
+
 # A push to main that changed only the description and .github/ (a workflow only in
 # its time limit) since apply's last build makes a version of the new description on
 # the data apply holds, without running the dataset's code: the data would come out the same (scripts/built_from.py).
@@ -463,6 +467,8 @@ if [ "$status" != 0 ] && [ -n "$skipped" ]; then
     run_load || status=$?
 fi
 [ "$status" = 0 ] || exit "$status"
+# A version that would lose the descriptions or the SQL of its tables stops here, before fdl commit.
+uv run python "$(dirname "$0")/check_description.py" "$last" "$last_built"
 # The tables the pipelines keep for themselves (_source and the like) stay out of Queria's lists.
 uv run python "$(dirname "$0")/hide_internal.py" "$work"
 # The description of earlier versions, in the _meta or _queria schema, is replaced by _tabledoc.
