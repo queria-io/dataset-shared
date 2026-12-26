@@ -222,10 +222,28 @@ jobs:
           # leave no token in .git/config for them
           persist-credentials: false
 
-      # ビルドが使うスクリプト・Python・dbt のマクロ (dataset-shared の main)
+      # 先に試すデータセットは main、ほかは試し終えた stable を使う (README.md「どのコミットの
+      # dataset-shared で動くか」)。リポジトリの変数 SHARED_REF があれば、そのブランチを使う
+      - name: Choose the commit of dataset-shared
+        id: shared
+        env:
+          SHARED_REF: ${{ vars.SHARED_REF }}
+        run: |
+          case "$GITHUB_REPOSITORY" in
+            queria-io/dataset-gtfs-data|queria-io/dataset-jgrants|queria-io/dataset-wikipedia) ref=main ;;
+            *) ref=stable ;;
+          esac
+          ref="${SHARED_REF:-$ref}"
+          # stable がまだ無い間は main を使う。読めないときは止める
+          found="$(git ls-remote https://github.com/queria-io/dataset-shared.git "refs/heads/$ref")"
+          [ -n "$found" ] || ref=main
+          echo "ref=$ref" | tee -a "$GITHUB_OUTPUT"
+
+      # ビルドが使うスクリプト・Python・dbt のマクロ
       - uses: actions/checkout@v5
         with:
           repository: queria-io/dataset-shared
+          ref: ${{ steps.shared.outputs.ref }}
           path: ${{ inputs.working_directory != '' && format('{0}/shared', inputs.working_directory) || 'shared' }}
           persist-credentials: false
 

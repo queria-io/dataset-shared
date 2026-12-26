@@ -19,7 +19,7 @@ scripts/build.sh
 
 submodule だったころに clone したリポジトリでは、`shared/` が古いコミットを指したまま（detached HEAD）残り、`git -C shared pull` が "You are not currently on a branch" で止まる。初回だけ `git -C shared checkout main` してから pull する。
 
-GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared の main を `shared/` に checkout する。PR で回すビルドなど自前のワークフローで `shared/` を使うときは、checkout の後に置く。
+GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `shared/` に checkout する（使うブランチは「どのコミットの dataset-shared で動くか」）。PR で回すビルドなど自前のワークフローで `shared/` を使うときは、checkout の後に置く。
 
 ```yaml
       - uses: actions/checkout@v5
@@ -263,10 +263,17 @@ ingest_white_papers("cao", PAPERS, user_agent=USER_AGENT, max_minutes=60)
 
 ### どのコミットの dataset-shared で動くか
 
-各データセットリポは共通のワークフローを `uses: queria-io/dataset-shared/.github/workflows/<name>@main` で呼ぶ。dataset-shared の main にマージした変更は、各データセットの次の Apply から使われる。各リポで固定を上げる作業は無い。
+共通の Apply と Check のワークフローは main のものが動き、その中で使うスクリプト・マクロ・取得の部品は、
+データセットによって次のブランチを `shared/` に checkout する。各リポで固定を上げる作業は無い。
 
-- Apply は、dataset-shared の main を `shared/` に checkout してからビルドする
-- main への変更は全データセットのシークレットと書き込み権を持って動くので、PR で出して確認してからマージする
+- `dataset-gtfs-data`・`dataset-jgrants`・`dataset-wikipedia`（毎日ビルドし、ふだん失敗しないもの）は `main`。マージした変更を先に試す
+- ほかのデータセットは `stable`。`promote.yml` が 6 時間ごとに、上の 3 つの最新のビルド（スケジュールか手動）がすべて成功していれば、
+  そのすべてが使った main のコミットまで `stable` を進める。1 つでも失敗していれば進めない（`scripts/promote.py`）
+- 急いで全体に出す直しは、Promote を手動で実行し、`sha` に main のコミットを渡す
+- ほかのデータセットで main を試すときは、そのリポジトリの変数 `SHARED_REF` を `main` にする。試し終えたら消す
+- `.github/workflows/` の変更は `stable` を待たずに全データセットに届く。`scripts/` の新しい引数や環境変数に頼る変更は、
+  先に `scripts/` だけをマージし、`stable` に入ってから出す
+- main への変更はデータセットのシークレットと書き込み権を持って動くので、PR で出して確認してからマージする
 
 手元でビルドするときは、`git -C shared pull` で main に合わせてから流す（上の「使い方」）。
 
