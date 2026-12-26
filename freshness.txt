@@ -53,6 +53,7 @@ sanitation 40
 schemaorg 40
 soumu 40
 wikimedia_commons 40
+world_area_profile 40
 
 # 3 か月ごと
 elevation 100
