@@ -27,6 +27,8 @@ import sys
 from typing import NamedTuple
 
 SQL_LOST = 0.5
+#: The language tabledoc gives a text written without one.
+UNKNOWN = "und"
 TABLES = "SELECT table_schema, table_name FROM information_schema.tables WHERE table_catalog = 'lake'"
 
 
@@ -46,13 +48,13 @@ def described(con) -> Described | None:
         return set(con.execute(query).fetchall())
 
     text = """SELECT schema_name || '.' || table_name, language FROM lake._tabledoc.descriptions
-        WHERE table_name IS NOT NULL AND schema_name NOT LIKE '\\_%' ESCAPE '\\'
-          AND coalesce(title, description) IS NOT NULL AND column_name IS"""
+        WHERE table_name <> '' AND schema_name NOT LIKE '\\_%' ESCAPE '\\'
+          AND coalesce(title, description) IS NOT NULL AND column_name"""
     try:
         return Described(
             {f"{schema}.{name}" for schema, name in rows(TABLES) if not schema.startswith("_")},
-            rows(f"{text} NULL"),
-            rows(f"{text} NOT NULL"),
+            rows(f"{text} = ''"),
+            rows(f"{text} <> ''"),
             {
                 name
                 for (name,) in rows(
@@ -77,7 +79,8 @@ def lost(before: Described, after: Described, allowed: set[str], older_code: boo
             ("columns' descriptions", before.columns, after.columns),
         )
         for table, language in sorted(was - now)
-        if table in kept
+        # A text without a language (und) that got one is not lost.
+        if table in kept and not (language == UNKNOWN and any(name == table for name, _ in now))
     ]
     had = before.sql & kept
     without = sorted(had - after.sql)

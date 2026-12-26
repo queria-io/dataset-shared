@@ -33,6 +33,13 @@ class LostTest(unittest.TestCase):
         self.assertEqual(lost(FULL, after, {"a.t", "a.u"}, False), [])
         self.assertEqual(lost(FULL, after, {"*"}, False), [])
 
+    def test_language_added_to_a_text_without_one(self):
+        before = FULL._replace(columns={("a.t", "und")})
+        self.assertEqual(lost(before, before._replace(columns={("a.t", "ja"), ("a.t", "en")}), set(), False), [])
+        self.assertEqual(
+            lost(before, before._replace(columns=set()), set(), False), ["a.t: lost its columns' descriptions (und)"]
+        )
+
     def test_sql_lost_in_half_of_the_tables(self):
         self.assertEqual(lost(FULL, FULL._replace(sql={"a.t", "a.u"}), set(), False), [])
         self.assertEqual(
@@ -59,11 +66,11 @@ class CatalogTest(unittest.TestCase):
                 CREATE TABLE lake._tabledoc.descriptions
                     (schema_name VARCHAR, table_name VARCHAR, column_name VARCHAR, language VARCHAR, title VARCHAR, description VARCHAR);
                 INSERT INTO lake._tabledoc.tables VALUES ('a', 't', 'SELECT 1');
-                INSERT INTO lake._tabledoc.descriptions VALUES (NULL, NULL, NULL, 'ja', 'dataset', NULL), ('a', 't', NULL, 'ja', 'T', NULL);
+                INSERT INTO lake._tabledoc.descriptions VALUES ('', '', '', 'ja', 'dataset', NULL), ('a', 't', '', 'ja', 'T', NULL), ('a', 't', 'i', 'ja', 'I', NULL);
                 """
             )
             snapshot = con.execute("SELECT max(snapshot_id) FROM lake.snapshots()").fetchone()[0]
-            con.execute("DELETE FROM lake._tabledoc.descriptions WHERE table_name = 't'")
+            con.execute("DELETE FROM lake._tabledoc.descriptions WHERE table_name = 't' AND column_name = ''")
             con.close()
             env = {"FDL_WORKING": working, "FDL_DATA_PATH": f"{folder}/data/", "FDL_ALLOW_SHRINK": ""}
             with mock.patch.dict(os.environ, env), mock.patch.object(fdl_read, "refresh"):
