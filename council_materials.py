@@ -75,7 +75,7 @@ LEADERS = re.compile(r"([\W_])\1{2,}")
 BLOCKS = {"tr", "li", "p", "dd", "dt", "div", "h1", "h2", "h3", "h4", "h5", "table", "ul", "ol", "dl"}
 HEADINGS = {"h1", "h2", "h3", "h4", "h5"}
 ERAS = {"昭和": 1925, "平成": 1988, "令和": 2018}
-DATE = re.compile(r"(昭和|平成|令和|20|19)\s*(元|\d{1,2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+DATE = re.compile(r"(昭和|平成|令和|20|19)\s*(元|\d{1,2})\s*年\s*(?:\(\d{4}年?\)\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 MEETING = re.compile(r"第\s*\d+\s*回")
 SIZE = re.compile(r"\s*[((\[]\s*(?:PDF|pdf)[^))\]]*[))\]]\s*|\s*\[\s*PDF[^\]]*\]\s*|\s*[((\[]\s*[\d.,]+\s*[KMkm]B\s*[))\]]\s*")
 

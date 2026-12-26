@@ -84,6 +84,7 @@ class FindDateTest(unittest.TestCase):
         self.assertEqual(cm.find_date("令和元年 5月 1日"), date(2019, 5, 1))
         self.assertEqual(cm.find_date("平成30年１２月８日(土)"), date(2018, 12, 8))
         self.assertEqual(cm.find_date("2026年10月28日"), date(2026, 10, 28))
+        self.assertEqual(cm.find_date("(令和3年(2021年)11月4日開催)"), date(2021, 11, 4))
         self.assertIsNone(cm.find_date("令和5年度"))
 
 
