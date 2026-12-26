@@ -133,6 +133,20 @@ class PublishTest(unittest.TestCase):
                 publish_v2.main(REMOTE, "version", "fdl")
             self.assertEqual(show.call_args_list, [call("queria/shop", PARENT)] if readers else [])
 
+    def test_readers_go_back_to_v1_even_if_v2_cannot_be_published(self):
+        with (
+            patch.dict(os.environ, {"FDL_V2_READERS": "v1"}),
+            patch.object(publish_v2, "credentials", side_effect=RuntimeError("no v2")),
+            patch.object(publish_v2, "local_token", return_value="login"),
+            patch.object(publish_v2, "in_actions", return_value=False),
+            patch.object(publish_v2, "urlopen") as opened,
+            self.assertRaisesRegex(RuntimeError, "no v2"),
+        ):
+            publish_v2.main(REMOTE, "version", "fdl")
+        opened.assert_called_once()
+        sent = json.loads(opened.call_args.args[0].data)
+        self.assertEqual(sent, {"version_id": "version", "catalog_format": "ducklake"})
+
     def test_queria_shows_the_commit_or_the_build_fails(self):
         with (
             patch.object(publish_v2.queria_token, "_github_oidc_token", return_value="jwt") as oidc,

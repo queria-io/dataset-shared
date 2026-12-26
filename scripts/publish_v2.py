@@ -75,9 +75,9 @@ def credentials(dataset):
     return answer
 
 
-def show(dataset, commit):
-    """Make Queria show the commit, and its readers read it. If it fails, the next run
-    sends it again."""
+def show(dataset, version, **options):
+    """Make Queria show the version, a commit of v2 unless the options say otherwise, and
+    its readers read it. If it fails, the next run sends it again."""
     if in_actions():
         token = queria_token._github_oidc_token(QUERIA)
         if not token:
@@ -87,7 +87,7 @@ def show(dataset, commit):
         token = local_token(dataset)
     request = Request(
         f"{QUERIA}/api/datasets/{dataset}/publish",
-        json.dumps({"version_id": commit}).encode(),
+        json.dumps({"version_id": version, **options}).encode(),
         {**bearer(token), "Content-Type": "application/json", "User-Agent": "dataset-shared"},
     )
     try:
@@ -95,7 +95,7 @@ def show(dataset, commit):
             answer.read()
     except HTTPError as error:
         reason = error.read().decode(errors="replace")
-        raise RuntimeError(f"Queria does not show {commit}: {error.code} {reason}") from None
+        raise RuntimeError(f"Queria does not show {version}: {error.code} {reason}") from None
 
 
 def storage(auth):
@@ -350,6 +350,10 @@ def main(remote, version, binary):
     if not dataset:
         raise ValueError(f"Not a dataset on Queria: {remote}")
     name = dataset[1].split("/")[1]
+    readers = os.environ.get("FDL_V2_READERS")
+    # First, so that a failure to publish v2 does not keep readers on it.
+    if readers == "v1":
+        show(dataset[1], version, catalog_format="ducklake")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         auth = credentials(dataset[1])
@@ -357,7 +361,7 @@ def main(remote, version, binary):
         entry, parent = restore_latest(root, name, read)
         documents = prepare(root, remote, name, version, auth, parent, fetch, media)
         commit = publish(root, binary, remote, dataset[1], name, version, auth["store"], entry, documents)
-        if os.environ.get("FDL_V2_READERS") == "true":
+        if readers == "true":
             show(dataset[1], commit)
 
 

@@ -40,6 +40,8 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared の ma
 
 Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true` にするまで v1 を読みます。`true` にして Apply を実行すると、v2 を公開した後に `POST /api/datasets/<handle>/<name>/publish` へ v2 のコミットの ID を送り、v2 に切り替えます。データが変わっていなくても切り替わります。送信に失敗したらビルドも失敗します。もう一度 Apply を実行すると、同じ ID を送り直します。
 
+v2 に切り替えた後で v1 に戻すときは、`FDL_V2_READERS` を `v1` にして Apply を実行します。v2 を公開する前に main の v1 のバージョンを送るので、v2 の公開に失敗しても v1 に戻ります。
+
 `scripts/build-fdl.sh` が `scripts/publish_v2.py` を呼びます。説明は公開済みの v1 のカタログ（`_tabledoc`）から `scripts/describe_v2.py` が作るので、リポジトリのファイルを v2 の形に書き換える必要はありません。v2 の最新のコミットを検証して親に使い、v2 がまだ無ければ 1.0.0 から始めます。変更がなければ同じコミットを再公開します。データファイルは R2 に置いたまま、最新のコミットから変わったテーブルだけを `fdl commit --to` が R2 から読み、ハッシュとプロファイルを作ります。ダウンロードするのは、説明（`_tabledoc`）、README などの文書、v2 にまだ無い `asset: true` の列が指すファイルです。DuckLake のカタログの写しを v2 のコミットに残せないときと、読めないテーブルがあってプロファイルか主キーの検査が欠けたときは、公開せずに失敗します。
 
 Mac でビルドするデータセットも、同じスクリプトで v2 を公開できます。[fdl v2](https://github.com/queria-io/fdl/releases) の Mac 用のバイナリを、`sync.yml` の `FDL_URL` と同じバージョンでダウンロードし、`queria login` をしてから、次のように実行します。
