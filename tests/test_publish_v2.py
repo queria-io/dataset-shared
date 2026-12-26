@@ -1,12 +1,15 @@
 """Publishing as v2 must fail closed without changing a v1 publication."""
 
+import base64
 import hashlib
 import io
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
@@ -333,6 +336,46 @@ class PublishTest(unittest.TestCase):
         files[f"assets/{shas[0]}"] = b"other"
         with self.assertRaisesRegex(ValueError, "differs"):
             download()
+
+    def test_a_large_file_is_read_in_parts(self):
+        content = os.urandom(9 * 1024 * 1024)
+        checksum = base64.b64encode(hashlib.sha256(content).digest()).decode()
+
+        class R2(BaseHTTPRequestHandler):
+            """Answers every part with the checksum of the whole file, as R2 does."""
+
+            def do_HEAD(self):
+                self.answer(200, content)
+
+            def do_GET(self):
+                first, last = self.headers["Range"].removeprefix("bytes=").split("-")
+                part = content[int(first) : int(last or len(content)) + 1]
+                self.answer(206, part, f"bytes {first}-{int(first) + len(part) - 1}/{len(content)}")
+                self.wfile.write(part)
+
+            def answer(self, status, part, content_range=None):
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(part)))
+                self.send_header("ETag", '"1"')
+                if content_range:
+                    self.send_header("Content-Range", content_range)
+                if self.headers.get("x-amz-checksum-mode") == "ENABLED":
+                    self.send_header("x-amz-checksum-sha256", checksum)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), R2)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        _, fetch, _ = publish_v2.storage({**AUTH, "endpoint": endpoint})
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "photo"
+            fetch("assets/photo", path)
+            self.assertEqual(path.read_bytes(), content)
 
     def test_known_files_are_those_of_the_latest_version(self):
         resources = [{"name": "main.photos"}, {"path": "assets/a", "fdl:role": "asset"}, {"path": "assets/b"}]
