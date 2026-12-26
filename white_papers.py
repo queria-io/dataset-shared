@@ -17,13 +17,11 @@ council_materials.py の fetch_material で行う。白書は府省が作るの�
 """
 
 import re
-import time
 import unicodedata
 from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from shared.council_materials import (
@@ -31,7 +29,7 @@ from shared.council_materials import (
     LINK_COLUMNS,
     Link,
     Site,
-    fetch_material,
+    ingest_materials,
     get_page,
     is_html,
     is_pdf,
@@ -177,15 +175,12 @@ def ingest_white_papers(
     )
     links = stored_links(table, order="meeting")
 
-    def fetch_unit(url: str, out: Path) -> list[dict]:
-        time.sleep(site.interval)
-        return fetch_material(links[url], out, user_agent, made_by="government")
-
-    return ingest(
+    return ingest_materials(
         f"{catalog}._source.white_paper_files",
+        links,
         # 取り込み方を変えて全件を取り直すときに番号を上げる
         dict.fromkeys(links, "2"),
-        fetch_unit,
+        site,
+        lambda _: {"made_by": "government"},
         max_minutes=max_minutes,
-        save_minutes=None,
     )

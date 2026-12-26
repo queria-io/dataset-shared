@@ -31,17 +31,23 @@ PDF に文字が入っていないページ（スキャンや、文字を図形�
 使うデータセットは pyproject.toml に pymupdf・pyarrow・ndlocr-lite を追加する。
 """
 
+import contextlib
 import hashlib
+import io
 import json
 import logging
+import multiprocessing
 import os
 import re
-import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cache
@@ -57,6 +63,8 @@ logger = logging.getLogger("pipelines")
 
 ASSETS = Path("data/assets")
 INTERVAL = 1.0
+CONNECTIONS = 2  # 1 つのサイトから同時に取得する PDF の数
+BATCH = 100  # 1 つのファイルにまとめて書く PDF の数
 MAX_DEPTH = 2
 MAX_PAGES = 500  # 1 つの会議でたどるページの上限
 SAMPLE_COUNCILS = 10  # FDL_WORKING が無い実行（ビルドの確認）で見る会議の数
@@ -337,7 +345,7 @@ def council_links(council_url: str, council: str, site: Site) -> Iterator[dict]:
             council = site.name(page.title) or council
         if depth:
             day = day or find_date(page.text)
-            meeting = meeting or find_meeting(page.title) or find_meeting(page.text.partition(page.title)[2][:300])
+            meeting = meeting or find_meeting(page.title) or find_meeting((page.text.partition(page.title)[2] if page.title else page.text)[:300])
         for link in page.links:
             # 行に回も日付も無いときだけ、直前の見出しを見る（見出しは次の見出しまで続くので、別の回のことがある）
             near = link.row if find_date(link.row) or find_meeting(link.row) else link.heading or ""
@@ -454,6 +462,40 @@ def _cid_map(user_agent: str) -> dict[int, str]:
     return load_cid_map(user_agent)
 
 
+@cache
+def _ndlocr_main() -> Callable[[], object]:
+    """ndlocr-lite のコマンドの本体。モデルの読み込みに 1 回 10 秒ほどかかるので、読み込んだモデルを使い回す。"""
+    import cli
+    import ocr as engine
+
+    load_detector, load_recognizer = engine.get_detector, engine.get_recognizer
+    detectors, recognizers = {}, {}
+
+    def detector(args):
+        if args.det_weights not in detectors:
+            detectors[args.det_weights] = load_detector(args)
+        return detectors[args.det_weights]
+
+    def recognizer(args, weights_path=None):
+        key = weights_path or args.rec_weights
+        if key not in recognizers:
+            recognizers[key] = load_recognizer(args, weights_path)
+        return recognizers[key]
+
+    engine.get_detector, engine.get_recognizer = detector, recognizer
+    return cli.main
+
+
+def _ndlocr(*options: str) -> None:
+    main, argv = _ndlocr_main(), sys.argv
+    sys.argv = ["ndlocr-lite", *options]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            main()
+    finally:
+        sys.argv = argv
+
+
 def ocr(path: Path, numbers: list[int]) -> dict[int, str]:
     """PDF のページ番号 → NDLOCR-Lite で読んだ文字。"""
     import pymupdf
@@ -467,9 +509,7 @@ def ocr(path: Path, numbers: list[int]) -> dict[int, str]:
         with pymupdf.open(path) as document:
             for number in numbers:
                 document[number - 1].get_pixmap(dpi=OCR_DPI).save(images / f"{number}.png")
-        subprocess.run(
-            ["ndlocr-lite", "--sourcedir", images, "--output", texts, "--json-only"], check=True, stdout=subprocess.DEVNULL
-        )
+        _ndlocr("--sourcedir", str(images), "--output", str(texts), "--json-only")
         return {
             number: "\n".join(
                 line["text"] for block in json.loads((texts / f"{number}.json").read_text())["contents"] for line in block
@@ -527,6 +567,85 @@ def files_schema():
     )
 
 
+def read_material(
+    path: Path, title: str, user_agent: str, all_official: bool = False, made_by: str | None = None
+) -> tuple[str, int, list[dict]] | None:
+    """PDF の provider・ページ数・文字起こし。開けない PDF と、パスワードの要る PDF は None。
+
+    文字起こしは府省の資料だけが持つ。
+    """
+    import pymupdf
+    from shared.pdf_text import pdf_pages
+
+    try:
+        with pymupdf.open(path, filetype="pdf") as document:
+            if document.needs_pass:
+                return None
+        plain = pdf_pages(path.read_bytes(), _cid_map(user_agent))
+        kind = made_by or provider(title, [page.text for page in plain])
+        pages = transcribe(path, plain) if kind != "other" else []
+    except (pymupdf.FileDataError, pymupdf.EmptyFileError):
+        return None
+    # スキャンの PDF は、文字認識で読んだ文字でもう一度見分ける
+    kind = provider(title, [page["text"] for page in pages]) if kind == "unknown" else kind
+    kind = "government" if kind == "unknown" and all_official else kind
+    return kind, len(plain), pages if kind == "government" else []
+
+
+def _use_one_cpu(turn) -> None:
+    """1 つのプロセスが使う CPU を 1 つにする。文字認識は、決めないと全部の CPU を使って互いに待つ。"""
+    if hasattr(os, "sched_setaffinity"):
+        with turn.get_lock():
+            number, turn.value = turn.value, turn.value + 1
+        cpus = sorted(os.sched_getaffinity(0))
+        os.sched_setaffinity(0, {cpus[number % len(cpus)]})
+
+
+class Readers:
+    """read_material を CPU の数のプロセスで動かす。PyMuPDF は複数のスレッドから使えない。
+
+    プロセスが落ちたら（壊れた PDF やメモリ不足）、作り直して 1 度だけやり直す。
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.pool = self._start()
+
+    @staticmethod
+    def _start() -> ProcessPoolExecutor:
+        context = multiprocessing.get_context("spawn")
+        return ProcessPoolExecutor(os.cpu_count(), context, _use_one_cpu, (context.Value("i", 0),))
+
+    def __call__(self, *args) -> tuple[str, int, list[dict]] | None:
+        pool = self.pool
+        try:
+            return pool.submit(read_material, *args).result()
+        except BrokenProcessPool:
+            with self.lock:
+                if self.pool is pool:
+                    self.pool = self._start()
+            return self.pool.submit(read_material, *args).result()
+
+    def close(self) -> None:
+        self.pool.shutdown(cancel_futures=True)
+
+
+class Pace:
+    """サイトへのアクセスを、始める間隔を interval 秒以上、同時に CONNECTIONS 個までにする。"""
+
+    def __init__(self, interval: float) -> None:
+        self.interval = interval
+        self.turn = threading.Lock()
+        self.connections = threading.Semaphore(CONNECTIONS)
+
+    @contextlib.contextmanager
+    def access(self) -> Iterator[None]:
+        with self.connections:
+            with self.turn:
+                time.sleep(self.interval)
+            yield
+
+
 def fetch_material(
     link: Mapping,
     out: Path,
@@ -535,46 +654,39 @@ def fetch_material(
     *,
     all_official: bool = False,
     made_by: str | None = None,
+    access: Callable[[], contextlib.AbstractContextManager] = contextlib.nullcontext,
+    read: Callable[..., tuple[str, int, list[dict]] | None] = read_material,
 ) -> list[dict]:
     """PDF を 1 つ取得して out に 1 行の Parquet を書き、取得元のファイルの記録を返す。
 
     リンク切れ・PDF でない応答・開けない PDF は、何も書かずに空のリストを返す。
     all_official は、同じ掲載ページに府省以外の提出資料が無いこと。作成者の分からない資料も府省の資料とみなす。
     made_by は、作成者が配布元から分かっているときの provider の値。題名と本文からの見分けをしない。
+    access はサイトに接続する間だけ入る。read は read_material を別のプロセスで動かすときに渡す。
     """
-    import pymupdf
-    from shared.pdf_text import pdf_pages
-
     partial = out / "file.part"
     try:
-        source = fetch_file(quote(link["url"], safe="%/:=&?~#+!$,;'@()*[]"), partial, user_agent=user_agent)
-    except HTTPError as error:
-        if error.code >= 500 or error.code == 429:
-            raise
-        logger.info("  HTTP %d: %s", error.code, link["url"])
-        return []
-    try:
+        try:
+            with access():
+                source = fetch_file(quote(link["url"], safe="%/:=&?~#+!$,;'@()*[]"), partial, user_agent=user_agent)
+        except HTTPError as error:
+            if error.code >= 500 or error.code == 429:
+                raise
+            logger.info("  HTTP %d: %s", error.code, link["url"])
+            return []
         with partial.open("rb") as file:
             if file.read(4) != b"%PDF":
                 logger.info("  PDF ではない応答: %s", link["url"])
                 return []
-        with pymupdf.open(partial, filetype="pdf") as document:
-            if document.needs_pass:
-                logger.info("  パスワードの要る PDF: %s", link["url"])
-                return []
-        plain = pdf_pages(partial.read_bytes(), _cid_map(user_agent))
-        kind = made_by or provider(link["title"], [page.text for page in plain])
-        pages = transcribe(partial, plain) if kind != "other" else []
-        # スキャンの PDF は、文字認識で読んだ文字でもう一度見分ける
-        kind = provider(link["title"], [page["text"] for page in pages]) if kind == "unknown" else kind
-        kind = "government" if kind == "unknown" and all_official else kind
+        found = read(partial, link["title"], user_agent, all_official, made_by)
+        if found is None:
+            logger.info("  開けないか、パスワードの要る PDF: %s", link["url"])
+            return []
+        kind, page_count, pages = found
         official = kind == "government"
         if official:
             assets.mkdir(parents=True, exist_ok=True)
             partial.replace(assets / f"{source['sha256']}.pdf")
-    except (pymupdf.FileDataError, pymupdf.EmptyFileError) as error:
-        logger.info("  開けない PDF: %s (%s)", link["url"], error)
-        return []
     finally:
         partial.unlink(missing_ok=True)
     row = {
@@ -583,30 +695,53 @@ def fetch_material(
         "sha256": source["sha256"],
         "asset_sha256": source["sha256"] if official else None,
         "bytes": source["bytes"],
-        "page_count": len(plain),
+        "page_count": page_count,
         "retrieved_at": source["retrieved_at"],
-        "pages": pages if official else [],
+        "pages": pages,
     }
     write_rows([row], out, files_schema())
     return [{**source, "page_url": link["page_url"]}]
 
 
-def ingest_files(site: Site, links: Mapping[str, Mapping], *, max_minutes: float | None = None) -> Result:
-    """links のうち、題名で府省以外の資料と分かるものを除いた PDF を、新しい開催日のものから取り込む。
+def ingest_materials(
+    table: str,
+    links: Mapping[str, Mapping],
+    units: Mapping[str, str],
+    site: Site,
+    options: Callable[[Mapping], dict],
+    *,
+    max_minutes: float | None = None,
+) -> Result:
+    """units の PDF を取り込む。文字起こしの間も、次の PDF の取得を続ける。
 
+    options は、リンクの行から fetch_material に渡すオプションを作る。
     原本は fdl commit が最後に 1 度だけ上げるので、途中の保存はしない（原本の無い行を保存しないため）。
     """
+    pace = Pace(site.interval)
+    with contextlib.closing(Readers()) as read:
+        return ingest(
+            table,
+            units,
+            lambda url, out: fetch_material(
+                links[url], out, site.user_agent, access=pace.access, read=read, **options(links[url])
+            ),
+            max_minutes=max_minutes,
+            save_minutes=None,
+            # 文字起こしを待つスレッドの分だけ、CPU の数より多くする
+            workers=CONNECTIONS + 2 * (os.cpu_count() or 1),
+            batch=BATCH,
+        )
+
+
+def ingest_files(site: Site, links: Mapping[str, Mapping], *, max_minutes: float | None = None) -> Result:
+    """links のうち、題名で府省以外の資料と分かるものを除いた PDF を、新しい開催日のものから取り込む。"""
     mixed = {link["page_url"] for link in links.values() if provider(link["title"]) == "other"}
     wanted = [url for url, link in links.items() if provider(link["title"]) != "other"]
-
-    def fetch_unit(url: str, out: Path) -> list[dict]:
-        time.sleep(site.interval)
-        return fetch_material(links[url], out, site.user_agent, all_official=links[url]["page_url"] not in mixed)
-
-    return ingest(
+    return ingest_materials(
         f"{site.catalog}._source.council_files",
+        links,
         dict.fromkeys(wanted, "1"),
-        fetch_unit,
+        site,
+        lambda link: {"all_official": link["page_url"] not in mixed},
         max_minutes=max_minutes,
-        save_minutes=None,
     )
