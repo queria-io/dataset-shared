@@ -27,6 +27,8 @@ class DifferencesTest(unittest.TestCase):
     def test_types_that_iceberg_lacks(self):
         kinds = {"TINYINT": "INTEGER", "JSON": "VARCHAR"}
         kinds |= {"STRUCT(a USMALLINT, b DATE)[]": "STRUCT(a INTEGER, b DATE)[]"}
+        kinds |= {k: "GEOMETRY('OGC:CRS84')" for k in ("GEOMETRY", "GEOMETRY('OGC:CRS84')")}
+        kinds |= {"GEOMETRY('EPSG:6677')": "GEOMETRY('EPSG:6677')"}
         self.assertEqual({k: compare_v2.in_iceberg(k) for k in kinds}, kinds)
 
 

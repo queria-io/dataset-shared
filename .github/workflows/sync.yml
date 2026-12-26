@@ -379,8 +379,8 @@ jobs:
           (vars.FDL_V2 == 'true' || vars.PLACES_FDL_V2 == 'true')
         continue-on-error: true
         env:
-          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.5/fdl-x86_64-unknown-linux-gnu.tar.gz
-          FDL_SHA256: "8cd0b6cd7cf1a07379c190588a16e588e03af7b46bf59bed2c86c77b478f1153"
+          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.6/fdl-x86_64-unknown-linux-gnu.tar.gz
+          FDL_SHA256: 5e83829fe99da88e00262004d4bc46c75d1319713d84bd6afa54cd224b7c1aa5
         run: |
           dir="$RUNNER_TEMP/fdl-v2"
           echo "path=$dir/fdl" >> "$GITHUB_OUTPUT"
