@@ -311,6 +311,12 @@ def _replace(con, table: str, versions: str, ready: list[Ready]) -> None:
         raise
 
 
+def stored_versions(con, table: str) -> dict[str, str]:
+    """取り込み済みの単位と、そのときのバージョン。"""
+    target, versions = _prepare(con, table)
+    return dict(con.execute(f"SELECT unit, version FROM {versions} WHERE table_name = ? AND removed_at IS NULL", [target]).fetchall())
+
+
 def _record(con, versions: str, table: str, ready: list[Ready]) -> None:
     names = [item.unit for item in ready]
     con.execute(f"DELETE FROM {versions} WHERE table_name = ? AND list_contains(?::VARCHAR[], unit)", [table, names])

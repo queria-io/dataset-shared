@@ -56,6 +56,14 @@ class EditionLinksTest(unittest.TestCase):
         pages = edition_pages(paper)
         self.assertEqual(pages[-1], (BASE + "r02/r03/index.html", 1, 2021))
 
+    def test_pages_are_not_followed(self):
+        page = """<h2>令和7年(2025年)</h2><h3>概要</h3><ul><li><a href="/a/20250613_plan_01.pdf">PDF(513KB)</a></li></ul>
+<p><a href="/budget">令和8年度予算</a></p>"""
+        paper = WhitePaper("計画", BASE + "plan", pages=(BASE + "plan",), dated_files=True)
+        with mock.patch.object(council_materials, "fetch", lambda url, **_: {BASE + "plan": page}[url].encode()):
+            links = list(edition_links(paper, Site("test", "", lambda _: False, "test", interval=0)))
+        self.assertEqual([(link["meeting"], link["title"]) for link in links], [("2025", "概要")])
+
 
 if __name__ == "__main__":
     unittest.main()

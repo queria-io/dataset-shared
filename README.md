@@ -236,7 +236,8 @@ ingest_files(SITE, ingest_links(SITE), max_minutes=120)
 - `<catalog>._source.council_links`: 1 行が会議のページにある PDF へのリンク 1 つ。会議・回・開催日・題名を持つ。会議ごとに毎回取り直す
 - `<catalog>._source.council_files`: 1 行が取得した PDF 1 つ。ページごとの文字起こしを `pages` に持つ。同じ URL は 1 度だけ取得し、掲載が終わっても残す
 - 府省が作った資料（`provider = 'government'`）だけ、原本を `data/assets/<sha256>.pdf` に置き、文字起こしを持つ。企業・団体・有識者が出した資料（`other`）と、作成者が分からない資料（`unknown`）は題名とリンクだけにする。題名と 1 ページ目の文字で見分けるので、誤ることがある。どちらにも作成者の名前が無い資料は、同じ掲載ページに府省以外の提出資料が無ければ府省の資料とみなす
-- 文字の入っていないページと、記号に化けるページは、国立国会図書館の [NDLOCR-Lite](https://github.com/ndl-lab/ndlocr-lite)（CC BY 4.0）で読み、`transcription` を `ocr` にする
+- 文字の入っていないページと、記号に化けるページは、国立国会図書館の [NDLOCR-Lite](https://github.com/ndl-lab/ndlocr-lite)（CC BY 4.0）で読み、`transcription` を `ocr` にする。目次の点線のように続く記号は、化けた文字に数えない
+- 読み方を変えたときは `reading_versions` の `now` を上げる。文字認識をしたページのある PDF だけを、次の回から読み直す
 - 1 秒に 1 回の頻度で、同時に 2 本まで取得する。文字起こしは CPU の数のプロセスで並行に行い、その間も次の取得を続ける。原本は最後の commit で上げるので、途中の保存はしない。`max_minutes` で 1 回の長さを決め、残りは次の回に回す
 
 - 会議の一覧が複数のページに分かれているサイトは `Site(is_index=...)`、一覧の文字だけでは会議の名前が分からないサイトは `Site(name=...)`、たどるリンクを選ぶときは `Site(follows=...)` を渡す
@@ -255,7 +256,7 @@ PAPERS = [WhitePaper("防災白書", "https://www.bousai.go.jp/kaigirep/hakusho/
 ingest_white_papers("cao", PAPERS, user_agent=USER_AGENT, max_minutes=60)
 ```
 
-`<catalog>._source.white_paper_links` と `white_paper_files` に書く。`council` に白書の名前、`meeting` に年版（西暦の 4 桁）が入る。1 つのページに複数の白書があるときは、見出しに含まれる語を 3 番目に渡す。令和3年版から取り込む。掲載ページから過去の年版をたどれないときは、年版のページの URL を `edition_url` に渡す（`{reiwa}` に令和の年、`{previous}` にその前の年が入る）。
+`<catalog>._source.white_paper_links` と `white_paper_files` に書く。`council` に白書の名前、`meeting` に年版（西暦の 4 桁）が入る。1 つのページに複数の白書があるときは、見出しに含まれる語を 3 番目に渡す。令和3年版から取り込む。掲載ページから過去の年版をたどれないときは、年版のページの URL を `edition_url` に渡す（`{reiwa}` に令和の年、`{previous}` にその前の年が入る）。PDF がすべて載っているページが分かっているときは、`pages` に渡すと、リンク先をたどらずにそのページだけを読む。年がファイル名の日付にしか無いときは `dated_files=True` にする。
 
 ### どのコミットの dataset-shared で動くか
 

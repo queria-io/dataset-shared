@@ -57,7 +57,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urldefrag, urljoin, urlsplit
 
 from shared.fetch import fetch, fetch_file
-from shared.ingest import Result, ingest, working_catalog, write_rows
+from shared.ingest import Result, ingest, stored_versions, working_catalog, write_rows
 
 logger = logging.getLogger("pipelines")
 
@@ -70,6 +70,7 @@ MAX_PAGES = 500  # 1 つの会議でたどるページの上限
 SAMPLE_COUNCILS = 10  # FDL_WORKING が無い実行（ビルドの確認）で見る会議の数
 OCR_MAX_CHARS = 20  # 文字がこれより少ないページは文字認識にかける
 OCR_DPI = 200
+LEADERS = re.compile(r"([\W_])\1{2,}")
 
 BLOCKS = {"tr", "li", "p", "dd", "dt", "div", "h1", "h2", "h3", "h4", "h5", "table", "ul", "ol", "dl"}
 HEADINGS = {"h1", "h2", "h3", "h4", "h5"}
@@ -305,9 +306,11 @@ def councils(site: Site) -> dict[str, str]:
 
 def readable(title: str, link: Link) -> str:
     """「本文」「概要」「1~50」のように、それだけでは何の資料か分からない題名に、直前の文字か見出しを付ける。"""
-    if not PART.fullmatch(title):
+    if title.upper() != "PDF" and not PART.fullmatch(title):
         return title
     before = squeeze(DATE.sub(" ", SIZE.sub(" ", link.context)))[:80] or link.heading or ""
+    if title.upper() == "PDF":
+        return SIZE.sub(" ", before).strip() or title
     return f"{before} {title}".strip()
 
 
@@ -520,8 +523,8 @@ def ocr(path: Path, numbers: list[int]) -> dict[int, str]:
 
 
 def unreadable(text: str) -> bool:
-    """PDF の文字がほとんど無いか、対応表の無いフォントで記号に化けている。"""
-    text = re.sub(r"\s", "", text)
+    """PDF の文字がほとんど無いか、対応表の無いフォントで記号に化けている。目次の点線や罫線のように続く記号は数えない。"""
+    text = LEADERS.sub("", re.sub(r"\s", "", text))
     return len(text) < OCR_MAX_CHARS or sum(map(str.isalnum, text)) < len(text) / 2
 
 
@@ -733,6 +736,23 @@ def ingest_materials(
         )
 
 
+def reading_versions(table: str, urls: Iterable[str], *, before: str, now: str) -> dict[str, str]:
+    """PDF ごとの読み方のバージョン。読み方を変えたときに now を上げる。
+
+    前のバージョン (before) で取り込んだうち、文字認識をしたページの無い PDF は結果が変わらないので、取り直さない。
+    """
+    import duckdb
+
+    with working_catalog(table.split(".")[0]) as con:
+        stored = stored_versions(con, table)
+        try:
+            read = con.execute(f"SELECT url FROM {table} WHERE NOT coalesce(list_contains(list_transform(pages, lambda x: x.transcription), 'ocr'), false)")
+            same = {url for (url,) in read.fetchall() if stored.get(url) == before}
+        except duckdb.CatalogException:  # 初回は表が無い
+            same = set()
+    return {url: before if url in same else now for url in urls}
+
+
 def ingest_files(site: Site, links: Mapping[str, Mapping], *, max_minutes: float | None = None) -> Result:
     """links のうち、題名で府省以外の資料と分かるものを除いた PDF を、新しい開催日のものから取り込む。"""
     mixed = {link["page_url"] for link in links.values() if provider(link["title"]) == "other"}
@@ -740,7 +760,7 @@ def ingest_files(site: Site, links: Mapping[str, Mapping], *, max_minutes: float
     return ingest_materials(
         f"{site.catalog}._source.council_files",
         links,
-        dict.fromkeys(wanted, "1"),
+        reading_versions(f"{site.catalog}._source.council_files", wanted, before="1", now="2"),
         site,
         lambda link: {"all_official": link["page_url"] not in mixed},
         max_minutes=max_minutes,
