@@ -46,6 +46,7 @@ DOCUMENTS = [{"path": "README.md", "sha256": "a" * 64}]
 
 class PublishTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "datapackage.json").write_text('{"name":"shop"}')
         self.raw = json.dumps({"name": "shop", "fdl:id": DATASET_ID, "fdl:commit": PARENT}).encode()
@@ -87,6 +88,33 @@ class PublishTest(unittest.TestCase):
             output.getvalue().splitlines(),
             ["::add-mask::test-id", "::add-mask::test-secret", "::add-mask::test-token"],
         )
+
+    def test_outside_actions_the_login_gets_credentials_and_shows_the_commit(self):
+        # What `queria login` leaves: a helper that answers fdl with the token.
+        config = self.root / "config.toml"
+        config.write_text("[credential.\"https://data.queria.io\"]\nhelper = \"echo password=login; :\"\n")
+        with (
+            patch.dict(os.environ, {"FDL_CONFIG": str(config)}, clear=True),
+            patch.object(publish_v2.queria_token, "_github_oidc_token") as oidc,
+            patch.object(publish_v2.queria_token, "_post", return_value=AUTH) as post,
+            patch.object(publish_v2, "urlopen") as opened,
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            self.assertEqual(publish_v2.credentials("queria/shop"), AUTH)
+            publish_v2.show("queria/shop", PARENT)
+            post.side_effect = publish_v2.HTTPError("", 403, "", {}, io.BytesIO(b"token_not_accepted"))
+            with self.assertRaisesRegex(RuntimeError, "403 token_not_accepted"):
+                publish_v2.credentials("queria/shop")
+            config.write_text("")
+            with self.assertRaisesRegex(RuntimeError, "queria login"):
+                publish_v2.credentials("queria/shop")
+        oidc.assert_not_called()
+        post.assert_called_with(
+            "https://queria.io/api/datasets/queria/shop/store-credentials", {}, {"Authorization": "Bearer login"}
+        )
+        self.assertEqual(opened.call_args.args[0].get_header("Authorization"), "Bearer login")
+        # A terminal has no masks, so nothing may be printed.
+        self.assertEqual(output.getvalue(), "")
 
     def test_queria_is_told_the_commit_only_if_asked(self):
         for readers in ("", "true"):
@@ -156,8 +184,9 @@ class PublishTest(unittest.TestCase):
                 publish_v2.main(remote, "version", "fdl")
             asked.assert_not_called()
 
-    def test_no_fallback_to_v1_token(self):
-        with patch.dict(os.environ, {"FDL_TOKEN": "old"}, clear=True), self.assertRaises(RuntimeError):
+    def test_workflow_does_not_fall_back_to_v1_token(self):
+        env = {"FDL_TOKEN": "old", "GITHUB_ACTIONS": "true"}
+        with patch.dict(os.environ, env, clear=True), self.assertRaises(RuntimeError):
             publish_v2.credentials("queria/shop")
 
     def test_invalid_parent_never_initializes_a_new_history(self):
