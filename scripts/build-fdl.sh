@@ -298,6 +298,47 @@ if [ -z "$built" ] && [ "${FDL_CHANGED_ONLY:-}" = 1 ] && [ "${GITHUB_EVENT_NAME:
     [[ "$selected" =~ ^[A-Za-z0-9_\ ]*$ ]] || selected=
 fi
 
+# tabledoc finds the table of each <model>.tabledoc.yml, and the SQL and dependencies of the
+# models, in dbt's manifest. A build that ran no dbt, because its source had nothing new, has
+# none: dbt parse writes it, and the SQL stays as apply's _tabledoc holds it. After a build of
+# only some models the SQL of the others would be lost, so every model is compiled.
+complete_manifest() {
+    [ -f dbt_project.yml ] || return 0
+    if [ ! -f target/manifest.json ]; then
+        # Without it the version would lose the description of every table.
+        uv run dbt deps --quiet
+        uv run dbt parse --quiet
+        return 0
+    fi
+    if uv run python - target/manifest.json <<'PY'
+import json
+import sys
+
+nodes = json.load(open(sys.argv[1])).get("nodes", {}).values()
+sys.exit(any(
+    node.get("resource_type") == "model"
+    and node.get("config", {}).get("materialized") != "ephemeral"
+    and not node.get("compiled_code")
+    for node in nodes
+))
+PY
+    then
+        return 0
+    fi
+    # dbt compile writes these too: they stay the build's (checks.py reads the results), or
+    # its manifest when dbt cannot compile. The data is built, so that only loses some SQL.
+    local kept
+    kept="$(mktemp -d)"
+    cp target/manifest.json "$kept/"
+    [ ! -f target/run_results.json ] || cp target/run_results.json "$kept/"
+    if ! uv run dbt compile --quiet; then
+        echo "::warning::dbt could not compile every model: the description lacks the SQL of some tables"
+        cp "$kept/manifest.json" target/
+    fi
+    [ ! -f "$kept/run_results.json" ] || cp "$kept/run_results.json" target/
+    rm -rf "$kept"
+}
+
 build() {
     # Only on a GitHub Actions runner: on any other machine these are someone's tools.
     if [ "${FDL_FREE_DISK:-}" = 1 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
@@ -312,22 +353,6 @@ build() {
     if [ -n "$selected" ] && [ "$selected" != none ]; then
         echo "running only these dbt models: $selected"
         FDL_SELECT="$selected" uv run "$@"
-        # tabledoc keeps no SQL of apply's when dbt compiled some models, so every model is compiled.
-        if [ -f target/manifest.json ] && ! uv run python - target/manifest.json <<'PY'
-import json
-import sys
-
-nodes = json.load(open(sys.argv[1])).get("nodes", {}).values()
-sys.exit(any(
-    node.get("resource_type") == "model"
-    and node.get("config", {}).get("materialized") != "ephemeral"
-    and not node.get("compiled_code")
-    for node in nodes
-))
-PY
-        then
-            uv run dbt compile --quiet
-        fi
     else
         uv run "$@"
     fi
@@ -344,6 +369,7 @@ PY
     # A file whose smallest or largest value the catalog holds wrongly makes queries lose rows, so it
     # stops the build before fdl commit (README.md「統計が実際の値と違うとき」).
     uv run python "$(dirname "$0")/check_stats.py" check "$before"
+    complete_manifest
     trailer="$(uv run python "$(dirname "$0")/built_from.py" trailer)"
 }
 
