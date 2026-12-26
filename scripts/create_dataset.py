@@ -13,11 +13,17 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 import queria_token
+
+# The host remembers for 60 seconds that a dataset is not there, so the read before the
+# making hides the new dataset from the clone that follows.
+WAIT_SECONDS = 120
+POLL_SECONDS = 5
 
 
 def owner_and_name(remote: str) -> tuple[str, str]:
@@ -28,12 +34,14 @@ def owner_and_name(remote: str) -> tuple[str, str]:
     return parts[1], parts[2]
 
 
-def missing(remote: str) -> bool:
-    """Whether the host answers 404 for the dataset. A private one does too: making it then answers 409.
+def missing(remote: str, token: str | None = None) -> bool:
+    """Whether the host answers 404 for the dataset. Without a token a private one does too: making it then answers 409.
 
     Any other failure is left for the clone that follows, which says what is wrong.
     """
     request = urllib.request.Request(f"{remote.rstrip('/')}/HEAD", headers={"User-Agent": "queria-build/create"})
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
     try:
         urllib.request.urlopen(request, timeout=30).close()
     except urllib.error.HTTPError as exc:
@@ -60,6 +68,16 @@ def create(remote: str, visibility: str, token: str) -> bool:
     return True
 
 
+def wait_until_there(remote: str, token: str) -> bool:
+    """Wait for the host to serve the dataset just made. False when it still answers 404 after WAIT_SECONDS."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while missing(remote, token):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(POLL_SECONDS)
+    return True
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2 or argv[1] not in ("public", "private"):
         print(__doc__, file=sys.stderr)
@@ -78,6 +96,9 @@ def main(argv: list[str]) -> int:
         return 1
     if created:
         print(f"::notice::made the {visibility} dataset {'/'.join(owner_and_name(remote))}")
+        if not wait_until_there(remote, token):
+            print(f"create_dataset: made {remote}, but it cannot be read yet. Run the build again", file=sys.stderr)
+            return 1
     return 0
 
 

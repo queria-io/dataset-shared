@@ -55,3 +55,4 @@ wikimedia_commons 40
 
 # 3 か月ごと
 elevation 100
+openalex 100

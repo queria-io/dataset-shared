@@ -15,9 +15,10 @@ import create_dataset  # noqa: E402
 
 
 class CreateDatasetTest(unittest.TestCase):
-    def run_main(self, *, head=404, post=(201, {}), visibility="public", token="t"):
-        """終了コードと、作成の要求の本文と Authorization の一覧"""
+    def run_main(self, *, head=404, post=(201, {}), visibility="public", token="t", late=0):
+        """終了コードと、作成の要求の本文と Authorization の一覧。late は作った後も 404 を返す回数"""
         posts = []
+        reads = []
 
         class Handler(BaseHTTPRequestHandler):
             def answer(self, status, body):
@@ -26,7 +27,12 @@ class CreateDatasetTest(unittest.TestCase):
                 self.wfile.write(json.dumps(body).encode())
 
             def do_GET(self):
-                self.answer(head if self.path == "/datasets/queria/himi/HEAD" else 500, {})
+                if self.path != "/datasets/queria/himi/HEAD":
+                    return self.answer(500, {})
+                if not posts:
+                    return self.answer(head, {})
+                reads.append(self.headers["Authorization"])
+                self.answer(404 if len(reads) <= late else 200, {})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -43,14 +49,24 @@ class CreateDatasetTest(unittest.TestCase):
         base = f"http://127.0.0.1:{server.server_port}"
         env = {"QUERIA_API_URL": base, "no_proxy": "127.0.0.1"}
         with mock.patch.dict(os.environ, env), \
-                mock.patch.object(create_dataset.queria_token, "token", return_value=token):
+                mock.patch.object(create_dataset.queria_token, "token", return_value=token), \
+                mock.patch.object(create_dataset, "WAIT_SECONDS", 0.2), \
+                mock.patch.object(create_dataset, "POLL_SECONDS", 0.01):
             code = create_dataset.main([f"{base}/datasets/queria/himi/", visibility])
+        self.reads = reads
         return code, posts
 
     def test_makes_a_dataset_that_is_not_there(self):
         for visibility in ("public", "private"):
             body = {"owner": "queria", "name": "himi", "visibility": visibility}
             self.assertEqual(self.run_main(visibility=visibility), (0, [("/api/datasets", body, "Bearer t")]))
+
+    def test_waits_until_the_new_dataset_can_be_read(self):
+        self.assertEqual(self.run_main(late=2)[0], 0)
+        self.assertEqual(self.reads, ["Bearer t"] * 3)
+
+    def test_stops_when_the_new_dataset_cannot_be_read(self):
+        self.assertEqual(self.run_main(late=10**6)[0], 1)
 
     def test_leaves_a_dataset_that_is_there(self):
         self.assertEqual(self.run_main(head=200), (0, []))

@@ -42,6 +42,14 @@ Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true`
 
 `scripts/build-fdl.sh` が `scripts/publish_v2.py` を呼びます。説明は公開済みの v1 のカタログ（`_tabledoc`）から `scripts/describe_v2.py` が作るので、リポジトリのファイルを v2 の形に書き換える必要はありません。v2 の最新のコミットを検証して親に使い、v2 がまだ無ければ 1.0.0 から始めます。変更がなければ同じコミットを再公開します。データファイルは R2 に置いたまま、最新のコミットから変わったテーブルだけを `fdl commit --to` が R2 から読み、ハッシュとプロファイルを作ります。ダウンロードするのは、説明（`_tabledoc`）、README などの文書、v2 にまだ無い `asset: true` の列が指すファイルです。DuckLake のカタログの写しを v2 のコミットに残せないときと、読めないテーブルがあってプロファイルか主キーの検査が欠けたときは、公開せずに失敗します。
 
+Mac でビルドするデータセットも、同じスクリプトで v2 を公開できます。[fdl v2](https://github.com/queria-io/fdl/releases) の Mac 用のバイナリを、`sync.yml` の `FDL_URL` と同じバージョンでダウンロードし、`queria login` をしてから、次のように実行します。
+
+```bash
+FDL_V2=<fdl v2 のバイナリの絶対パス> scripts/build.sh
+```
+
+認証情報は `POST /api/datasets/<handle>/<name>/store-credentials` が発行します。受け取れるのは queria の組織のメンバーだけです。Queria の画面・検索・API も v2 に切り替えるときは、`FDL_V2_READERS=true` を付けます。
+
 公開中の v1 と v2 の最新のバージョンは、次のコマンドで比べます。公開のデータセットだけを、認証なしで読みます。テーブルごとに行数・列と型・データファイルを比べます。v1 だけにあるビューと、カタログの中に残っている行も違いとして出します。違いがあれば終了コード 1 を返します。
 
 ```bash

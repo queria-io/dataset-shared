@@ -28,33 +28,67 @@ QUERIA = "https://queria.io"
 EXCHANGE = QUERIA + "/api/oidc/github/r2-credentials"
 
 
-def credentials(dataset):
-    token = queria_token._github_oidc_token(EXCHANGE)
+def in_actions():
+    return os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def checked(secret):
+    """A secret that Queria answered, masked in the log of a workflow. Nothing else prints it."""
+    if not secret or "\n" in secret or "\r" in secret:
+        raise ValueError("Queria answered an invalid secret")
+    if in_actions():
+        print("::add-mask::" + secret.replace("%", "%25"), flush=True)
+    return secret
+
+
+def bearer(token):
+    return {"Authorization": "Bearer " + token}
+
+
+def local_token(dataset):
+    """The token that fdl publishes v1 with outside GitHub Actions: FDL_TOKEN, or the one
+    that `queria login` stored."""
+    from fdl.stores import credentials_for
+
+    token = credentials_for(f"https://data.queria.io/datasets/{dataset}/")
     if not token:
-        raise RuntimeError("GitHub OIDC is required to publish FDL v2")
-    answer = queria_token._post(EXCHANGE, {"token": token, "dataset": dataset})
+        raise RuntimeError("Run `queria login` to publish FDL v2")
+    return checked(token)
+
+
+def credentials(dataset):
+    """An hour's credentials for the files of the dataset."""
+    if in_actions():
+        token = queria_token._github_oidc_token(EXCHANGE)
+        if not token:
+            raise RuntimeError("GitHub OIDC is required to publish FDL v2")
+        answer = queria_token._post(EXCHANGE, {"token": token, "dataset": dataset})
+    else:
+        url = f"{QUERIA}/api/datasets/{dataset}/store-credentials"
+        try:
+            answer = queria_token._post(url, {}, bearer(local_token(dataset)))
+        except HTTPError as error:
+            reason = error.read().decode(errors="replace")
+            raise RuntimeError(f"Queria gives no credentials for {dataset}: {error.code} {reason}") from None
     for field in ("access_key_id", "secret_access_key", "session_token"):
-        value = answer[field]
-        if not value or "\n" in value or "\r" in value:
-            raise ValueError("Invalid temporary credentials")
-        print("::add-mask::" + value.replace("%", "%25"), flush=True)
+        checked(answer[field])
     return answer
 
 
 def show(dataset, commit):
     """Make Queria show the commit, and its readers read it. If it fails, the next run
     sends it again."""
-    token = queria_token._github_oidc_token(QUERIA)
-    if not token:
-        raise RuntimeError("GitHub OIDC is required to show FDL v2 on Queria")
-    token = queria_token._post(QUERIA + "/api/oidc/github/token", {"token": token})["token"]
-    if not token or "\n" in token or "\r" in token:
-        raise ValueError("Invalid temporary token")
-    print("::add-mask::" + token.replace("%", "%25"), flush=True)
+    if in_actions():
+        token = queria_token._github_oidc_token(QUERIA)
+        if not token:
+            raise RuntimeError("GitHub OIDC is required to show FDL v2 on Queria")
+        token = checked(queria_token._post(QUERIA + "/api/oidc/github/token", {"token": token})["token"])
+    else:
+        token = local_token(dataset)
     request = Request(
         f"{QUERIA}/api/datasets/{dataset}/publish",
         json.dumps({"version_id": commit}).encode(),
-        {"Authorization": "Bearer " + token, "Content-Type": "application/json", "User-Agent": "dataset-shared"},
+        {**bearer(token), "Content-Type": "application/json", "User-Agent": "dataset-shared"},
     )
     try:
         with urlopen(request, timeout=120) as answer:
