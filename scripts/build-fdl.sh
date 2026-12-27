@@ -437,6 +437,7 @@ fi
 # --refresh-package: uvx otherwise resolves against the index it cached.
 tabledoc=(uvx --isolated --refresh-package tabledoc --from "tabledoc==$TABLEDOC_VERSION" tabledoc)
 assets="$(mktemp -d)"
+published_manifest="$(mktemp -d)/manifest.json"
 load=(--quiet --profiles "${DBT_PROFILES_DIR:-.}/profiles.yml" --out "$assets")
 [ "${FDL_UNDESCRIBED:-}" = hidden ] && load+=(--hide-undescribed)
 [ -z "${FDL_ASSETS:-}" ] && [ -d data/assets ] && FDL_ASSETS="$PWD/data/assets"
@@ -458,6 +459,12 @@ PY
 }
 run_load() {
     local token
+    local load=("${load[@]}")
+    # The models written outside the dataset's catalog (config(database='scratch')) are not its tables.
+    if [ -f target/manifest.json ]; then
+        python3 "$(dirname "$0")/published_manifest.py" target/manifest.json "$name" "$published_manifest"
+        load+=(--manifest "$published_manifest")
+    fi
     if token="$(fdl_token)"; then
         FDL_TOKEN="$token" uv run "${tabledoc[@]}" load "${load[@]}"
     else
