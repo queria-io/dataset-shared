@@ -845,3 +845,7 @@ dataset-municipalities、dataset-e-stat、dataset-houjin-bangou の main で共�
 - 法人番号の取得は `python3 shared/scripts/dataset_event.py fetched . YYYY-MM-DD YYYY-MM-DD diff` で開始日と終了日を伝えます。全量を取得した場合は `full` にします。
 
 送信には GitHub Actions の専用の OIDC トークンを使います。呼び出し側では送信時間を6秒以内に制限し、送信に失敗してもビルドを続けます。
+
+## ライセンス
+
+このリポジトリのコードのライセンスは [MIT](LICENSE) です。
