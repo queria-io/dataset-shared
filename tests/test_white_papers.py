@@ -43,6 +43,34 @@ class FindEditionTest(unittest.TestCase):
 
 
 class EditionLinksTest(unittest.TestCase):
+    def test_distinguishes_titles_from_language_and_revision_labels(self):
+        titles = [
+            "第14節 英語による行政対応・発信力強化に向けた取組",
+            "第2章 英文開示の促進",
+            "第3章 英語・日本語による情報提供",
+            "2-1 防災基本計画の修正",
+            "附属資料29 防災基本計画の主な修正経緯",
+            "図表1-1-44 SNSユーザーを対象としたアンケート調査",
+            "図表8-1-6 研修動画チラシ",
+            "第4章 出版物の購入状況",
+        ]
+        labels = ["英語版", "英文版", "（英語）", "（英文）", "英語", "英文", "English", "Summary", "修正版", "修正箇所"]
+        texts = titles + [f"白書 {label} (PDF/2MB)" for label in labels]
+        texts += [
+            "概要（2023年12月22日修正）［2.6MB］",
+            "第1章（英語）",
+            "第2章 正誤表",
+            "白書の購入方法",
+            "読者アンケート",
+            "出版許可についての文書",
+            "広報チラシ",
+        ]
+        page = "<h2>令和7年版</h2>" + "".join(f'<p><a href="{i}.pdf">{text}</a></p>' for i, text in enumerate(texts))
+        paper = WhitePaper("白書", BASE)
+        with mock.patch.object(council_materials, "fetch", return_value=page.encode()):
+            links = list(edition_links(paper, Site("test", "", lambda _: False, "test", interval=0)))
+        self.assertEqual([link["url"] for link in links], [f"{BASE}{i}.pdf" for i in range(len(titles))])
+
     def test_follows_editions(self):
         pages = {BASE + "index.html": INDEX, BASE + "r07/index.html": EDITION, BASE + "past.html": PAST}
         paper = WhitePaper("防災白書", BASE + "index.html", "防災白書")
