@@ -101,15 +101,15 @@ def show(dataset, version, **options):
         raise RuntimeError(f"Queria does not show {version}: {error.code} {reason}") from None
 
 
-def storage(auth):
-    """Read an object of the dataset, download one to a file, or ask for its media type."""
+def client(auth):
+    """A client of the store, with the bucket and the folder of the dataset."""
     import boto3
     from botocore.config import Config
 
     store = urlsplit(auth["store"])
     if store.scheme != "s3" or not store.netloc or not store.path.strip("/") or not store.path.endswith("/"):
         raise ValueError("Missing dataset prefix")
-    client = boto3.client(
+    made = boto3.client(
         "s3",
         endpoint_url=auth["endpoint"],
         region_name=auth["region"],
@@ -120,20 +120,37 @@ def storage(auth):
         # whole file, which boto3 would compare with the part. The callers check the files.
         config=Config(response_checksum_validation="when_required"),
     )
+    return made, store.netloc, store.path[1:]
+
+
+def settings(auth):
+    """The environment variables that give fdl the credentials."""
+    return {
+        "AWS_ACCESS_KEY_ID": auth["access_key_id"],
+        "AWS_SECRET_ACCESS_KEY": auth["secret_access_key"],
+        "AWS_SESSION_TOKEN": auth["session_token"],
+        "AWS_REGION": auth["region"],
+        "AWS_ENDPOINT_URL": auth["endpoint"],
+    }
+
+
+def storage(auth):
+    """Read an object of the dataset, download one to a file, or ask for its media type."""
+    s3, bucket, prefix = client(auth)
 
     def read(key):
         """The object's content, None if there is no such object."""
         try:
-            obj = client.get_object(Bucket=store.netloc, Key=store.path[1:] + key)
-        except client.exceptions.NoSuchKey:
+            obj = s3.get_object(Bucket=bucket, Key=prefix + key)
+        except s3.exceptions.NoSuchKey:
             return None
         return obj["Body"].read()
 
     def fetch(key, path):
-        client.download_file(store.netloc, store.path[1:] + key, str(path))
+        s3.download_file(bucket, prefix + key, str(path))
 
     def media(key):
-        return client.head_object(Bucket=store.netloc, Key=store.path[1:] + key)["ContentType"]
+        return s3.head_object(Bucket=bucket, Key=prefix + key)["ContentType"]
 
     return read, fetch, media
 
@@ -343,13 +360,7 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     def fdl(*args, **extra):
         # Reading a large dataset can take most of the hour that credentials last.
         auth = credentials(dataset)
-        extra.update(
-            AWS_ACCESS_KEY_ID=auth["access_key_id"],
-            AWS_SECRET_ACCESS_KEY=auth["secret_access_key"],
-            AWS_SESSION_TOKEN=auth["session_token"],
-            AWS_REGION=auth["region"],
-            AWS_ENDPOINT_URL=auth["endpoint"],
-        )
+        extra.update(settings(auth))
         subprocess.run([binary, *args], cwd=root, env=env | extra, check=True)
         return auth
 

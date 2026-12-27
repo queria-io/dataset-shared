@@ -78,6 +78,37 @@ README・テーブルのガイド・画像と、それらがリンクするフ�
 
 v2 の失敗は Apply の失敗として通知します。公開済みの v1 はそのまま残ります。再試行は Apply を再実行します。変数を外すと次回から v1 だけを公開します。
 
+### v2 だけの公開
+
+`tabledoc.yml` が無く `datapackage.json` があるデータセットは、`scripts/build-fdl.sh` が v2 だけを公開します。v1 は公開しません。Queria の画面・検索・API は、公開のたびにその v2 のバージョンに切り替わります。`scripts/build.sh`・`main.py`・`profiles.yml`・dbt のモデルは v1 のときのまま使えます。
+
+説明は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) の書式で、次のファイルに書きます。
+
+| ファイル | 書くもの |
+| --- | --- |
+| `datapackage.json` | データセットの名前・説明・ライセンス・出典、`entities` |
+| `schemas/<スキーマ>.fdl.yml` | スキーマの説明 |
+| `models/**/<テーブル>.fdl.yml` | テーブルと列の説明、`relations` |
+| `models/**/<テーブル>.fdl.md` | 上と同じ。後ろにテーブルのガイドを書く |
+
+公開先（`fdl:publish`）とカタログの場所（`fdl:ducklake`）は、ビルドが足すので書きません。説明の無いテーブルを隠すときは、環境変数 `FDL_UNDESCRIBED` の代わりに `datapackage.json` に `"fdl:undescribed": "hidden"` と書きます。
+
+Actions で公開するには、変数 `FDL_V2` を `true` にします。ビルドは最新の v2 のバージョンから始まり、変わったテーブルのデータファイルだけを送ります。行が最新のバージョンと同じときは、説明だけの新しいバージョンになります。main への push で説明か `.github/` だけが変わったときは、ビルドを実行せずに説明を公開します。
+
+公開せずに試すときは、公開済みのバージョンを手元のフォルダに写し、そのフォルダを公開先にします。
+
+```bash
+fdl mirror https://data.queria.io/datasets/queria/<名前>/ /tmp/store
+FDL_V2=<fdl v2 のバイナリの絶対パス> FDL_V2_STORE=/tmp/store scripts/build.sh
+```
+
+v1 のときと次の点が違います。
+
+- `FDL_CHANGED_ONLY` を渡しても、すべてのモデルを作り直す
+- `save_minutes` を渡しても、ビルドの途中では保存しない
+- `push_version`（保存だけやり直す）は使えない。もう一度 Apply を実行する
+- `city_steps` の Apply では使えない
+
 ## 提供マクロ
 
 `macros/` に共通の dbt マクロを配置。各データセットの `dbt_project.yml` で参照する:
@@ -500,7 +531,7 @@ jobs:
 ### PR で Apply の前の検査を流す
 
 `.github/workflows/check.yml` は、Apply の `scripts/build-fdl.sh` がビルドの前に止まる検査を PR で流す。
-`scripts/check_models.py`（層と冪等の決まり）、`tabledoc validate`（`build-fdl.sh` と同じ版）、`scripts/check_descriptions.py`（説明の長さ・言語・書き方。「記述の規約」）を流し、
+`scripts/check_models.py`（層と冪等の決まり）、`tabledoc validate`（`build-fdl.sh` と同じバージョン。`tabledoc.yml` の無いデータセットでは、`datapackage.json` と `*.fdl.yml` の書式を見る `scripts/check_fdl.py`）、`scripts/check_descriptions.py`（説明の長さ・言語・書き方。「記述の規約」）を流し、
 `tests` にパスを渡すとその pytest も流す。データの取得・dbt のビルド・Queria への書き込みはせず、
 シークレットも使わない。PR に検査が無いと、決まりに当たるモデルがマージされてから Apply で初めて分かり、
 その日の定期の更新が出ない。
@@ -748,7 +779,7 @@ Excel・CSV・PDF・ZIP など、配布元がファイルで配るデータは�
 にある。ここには置かない。このリポジトリを使うのは queria 自身の
 データセットだけだが、規約はすべての発行者に等しく効くため。
 
-`scripts/check_descriptions.py` は、`tabledoc.yml` と `*.tabledoc.yml` をその規約に照らし、合わない箇所を出す。
+`scripts/check_descriptions.py` は、`tabledoc.yml` と `*.tabledoc.yml`（[v2 だけの公開](#v2-だけの公開)のデータセットでは `datapackage.json`・`*.fdl.yml`・`*.fdl.md`）をその規約に照らし、合わない箇所を出す。
 PR の検査（`check.yml`）は出すだけで止めない。`--strict` を付けると、1 件でもあれば失敗する。
 
 ```bash

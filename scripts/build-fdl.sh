@@ -70,6 +70,22 @@ if [ "$#" -eq 0 ]; then
     set -- python main.py
 fi
 
+# The fdl-cli and tabledoc every dataset builds with. A new release reaches the
+# datasets only when these are raised here, so a build on this machine and the Sync
+# workflow make and profile a version with the same ones, whatever uv.lock holds.
+FDL_CLI_VERSION=0.44.1
+TABLEDOC_VERSION=0.26.0
+
+# A dataset described by datapackage.json and *.fdl.yml is published as FDL v2 only.
+if [ ! -f tabledoc.yml ] && [ -f datapackage.json ]; then
+    status=0
+    "$(dirname "$0")/build-v2.sh" "$FDL_CLI_VERSION" "$@" || status=$?
+    # 75: a newer run builds this branch, and nothing was built.
+    if [ "$status" = 75 ]; then exit 0; fi
+    observation=built
+    exit "$status"
+fi
+
 # tabledoc.yml: the file tabledoc load reads the dataset from. A repository without it
 # (one that still keeps queria.yml or dataset.yml) stops here instead of after the build.
 described_by=tabledoc.yml
@@ -88,11 +104,6 @@ work=".fdl/work.sqlite"
 # The models follow the layers and the idempotency rules (README.md), or nothing is built.
 python3 "$(dirname "$0")/check_models.py" models
 
-# The fdl-cli and tabledoc every dataset builds with. A new release reaches the
-# datasets only when these are raised here, so a build on this machine and the Sync
-# workflow make and profile a version with the same ones, whatever uv.lock holds.
-FDL_CLI_VERSION=0.44.1
-TABLEDOC_VERSION=0.26.0
 uv lock --quiet --upgrade-package "fdl-cli==$FDL_CLI_VERSION"
 
 # In a GitHub Actions job that may ask for an OIDC token (`permissions: id-token:

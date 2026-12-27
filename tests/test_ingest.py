@@ -120,6 +120,12 @@ class IngestTest(unittest.TestCase):
         self.assertEqual(self.run_ingest({"a": "1", "b": "1"}, save_minutes=0).loaded, ["a", "b"])
         self.assertEqual(calls, [("commit", 0)] * 2)
 
+    def test_a_build_of_v2_alone_saves_nothing_on_the_way(self):
+        calls = self.saving()
+        with unittest.mock.patch.dict(os.environ, {"FDL_SOURCE": str(self.dir)}):
+            self.assertEqual(self.run_ingest({"a": "1"}, save_minutes=0).loaded, ["a"])
+        self.assertEqual(calls, [])
+
     def test_time_since_the_last_save_carries_over_to_the_next_table(self):
         calls = self.saving()
         self.run_ingest({"a": "1"})

@@ -29,6 +29,11 @@ from typing import NamedTuple
 SQL_LOST = 0.5
 #: The language tabledoc gives a text written without one.
 UNKNOWN = "und"
+HELP = (
+    "the version would lose what the last one says of the tables above, so it is not published. "
+    "If the loss is meant, build again with FDL_ALLOW_SHRINK naming the tables "
+    "(README.md「説明や表が消えたとき」)"
+)
 TABLES = "SELECT table_schema, table_name FROM information_schema.tables WHERE table_catalog = 'lake'"
 
 
@@ -65,6 +70,34 @@ def described(con) -> Described | None:
         )
     except (duckdb.CatalogException, duckdb.BinderException):  # none, or an earlier layout of it
         return None
+
+
+def described_in(manifest: dict) -> Described:
+    """What the manifest of an FDL v2 commit says of its tables."""
+
+    def languages(entry: dict) -> set[str]:
+        texts = (entry.get(key) for key in ("title", "description"))
+        return {
+            language
+            for text in texts
+            if text
+            for language in (text if isinstance(text, dict) else {manifest.get("language") or UNKNOWN: text})
+        }
+
+    tables = {
+        r["name"]: r for r in manifest["resources"] if "fdl:files" in r and not r["name"].startswith("_")
+    }
+    return Described(
+        set(tables),
+        {(name, language) for name, table in tables.items() for language in languages(table)},
+        {
+            (name, language)
+            for name, table in tables.items()
+            for field in table["schema"]["fields"]
+            for language in languages(field)
+        },
+        {name for name, table in tables.items() if table.get("fdl:sql")},
+    )
 
 
 def lost(before: Described, after: Described, allowed: set[str], older_code: bool) -> list[str]:
@@ -135,11 +168,7 @@ def main(argv: list[str]) -> None:
     if found:
         for line in found:
             print(f"::error::{line}")
-        sys.exit(
-            "the version would lose what the last one says of the tables above, so it is not published. "
-            "If the loss is meant, build again with FDL_ALLOW_SHRINK naming the tables "
-            "(README.md「説明や表が消えたとき」)"
-        )
+        sys.exit(HELP)
 
 
 if __name__ == "__main__":

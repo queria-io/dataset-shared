@@ -3,6 +3,7 @@
 実行: python -m unittest discover -s tests
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -27,6 +28,9 @@ class DescriptionTest(unittest.TestCase):
             "models/a/population.md",
             "models/README.md",
             "docs/index.md",
+            "datapackage.json",
+            "models/a/population.fdl.yml",
+            "models/a/population.fdl.md",
         ):
             self.assertTrue(built_from.is_description(path), path)
 
@@ -307,6 +311,17 @@ class DescriptionOnlyTest(unittest.TestCase):
 
     def test_nothing_changed_builds(self):
         self.assertIsNone(self._check([]))
+
+    def test_a_version_of_v2_is_read_from_its_manifest(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(built_from, "changed_since", return_value=["datapackage.json"]), \
+                mock.patch.object(built_from, "checkout_commit", return_value="f" * 40):
+            manifest = Path(folder, "parent.json")
+            self.assertEqual(built_from.message_of(str(manifest)), "")
+            manifest.write_text(json.dumps({"fdl:message": f"build\n\nBuilt-From: {SHA}"}))
+            message = built_from.message_of(str(manifest))
+            self.assertEqual(built_from.only_description_since(message), SHA)
+            self.assertIsNone(built_from.only_description_since("build"))
 
 
 if __name__ == "__main__":
