@@ -110,6 +110,25 @@ class StoreTest(Folder):
         self.assertEqual([p.name for p in (self.source / "tables").iterdir()], ["new"])
         self.assertEqual(sorted(p.name for p in (self.top / "store/tables").iterdir()), ["added", "deletes"])
 
+    def test_fdl_gets_credentials_by_itself_except_to_pin(self):
+        auth = {"store": "s3://test/prefix/", "region": "auto", "endpoint": "https://example.invalid"}
+        with (
+            patch.dict(os.environ, {"FDL_TOKEN": "login"}),
+            patch.object(build_v2.publish_v2, "credentials", return_value=auth),
+            patch.object(build_v2, "binary", return_value="fdl"),
+            patch.object(build_v2.subprocess, "run") as run,
+        ):
+            host = build_v2.Host("a")
+            for command in ("pin", "commit", "push"):
+                host.fdl(command)
+            config = Path(host.settings["AWS_CONFIG_FILE"]).read_text()
+        self.assertIn('"credentials" "queria/a"', config)
+        pin, *others = [c.kwargs["env"] for c in run.call_args_list]
+        self.assertFalse({"FDL_TOKEN", "AWS_CONFIG_FILE"} & pin.keys())
+        for env in others:
+            self.assertEqual(env["FDL_TOKEN"], "login")
+            self.assertLessEqual(host.settings.items(), env.items())
+
     def test_only_datasets_on_queria(self):
         with patch.dict(os.environ, {"FDL_REMOTE": "https://example.com/a/"}), self.assertRaisesRegex(ValueError, "Not a dataset"):
             build_v2.Host("a")

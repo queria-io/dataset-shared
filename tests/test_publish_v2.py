@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import io
-import itertools
 import json
 import os
 import sys
@@ -13,8 +12,9 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import call, patch
 
+import botocore.session
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +33,7 @@ AUTH = dict(
     endpoint="https://example.invalid",
     store="s3://test/prefix/",
 )
+SETTINGS = {"AWS_CONFIG_FILE": "config"}
 
 
 FILES = {"fdl:files": [{"path": "tables/a.parquet"}]}
@@ -185,10 +186,10 @@ class PublishTest(unittest.TestCase):
             patch.object(publish_v2, "storage", return_value=(self.read, None, None)),
         ):
             commit = publish_v2.publish(
-                self.root, "fdl", REMOTE, "queria/shop", "shop", "version", AUTH["store"], entry, documents
+                self.root, "fdl", REMOTE, "queria/shop", "shop", "version", AUTH["store"], entry, documents, SETTINGS
             )
-        # Each step gets its own credentials, since one can take most of their hour.
-        self.assertEqual(asked.call_args_list, [call("queria/shop")] * 3)
+        # fdl gets its own. These read what it pushed.
+        asked.assert_called_once_with("queria/shop")
         return commit
 
     def test_a_dataset_without_v2_starts_a_new_history(self):
@@ -221,7 +222,7 @@ class PublishTest(unittest.TestCase):
             publish_v2.restore_latest(self.root, "shop", self.read)
         self.assertFalse((self.root / ".fdl").exists())
 
-    def test_commits_on_the_latest_version_with_credentials_for_the_store_only(self):
+    def test_commits_on_the_latest_version_with_the_settings_for_credentials(self):
         with (
             patch.object(publish_v2.subprocess, "run") as run,
             patch.object(publish_v2, "current_v1", return_value=(None, HEAD)) as check,
@@ -234,8 +235,8 @@ class PublishTest(unittest.TestCase):
         self.assertEqual([c.args[0] for c in calls], [commit, ["fdl", "push"], ["fdl", "publish"]])
         self.assertEqual(calls[0].kwargs["env"]["FDL_AUTHOR_NAME"], "bot")
         for c in calls:
-            self.assertNotIn("ACTIONS_ID_TOKEN_REQUEST_TOKEN", c.kwargs["env"])
-            self.assertEqual(c.kwargs["env"]["AWS_SESSION_TOKEN"], "test-token")
+            self.assertEqual(c.kwargs["env"]["AWS_CONFIG_FILE"], "config")
+            self.assertNotIn("AWS_SESSION_TOKEN", c.kwargs["env"])
             self.assertTrue(c.kwargs["check"])
         self.assertNotIn("test-secret", (self.root / "datapackage.json").read_text())
 
@@ -248,51 +249,33 @@ class PublishTest(unittest.TestCase):
         self.publish(run, COMMITTED, DOCUMENTS)
         pin, commit, *_ = run.call_args_list
         self.assertEqual((pin.args[0], commit.args[0][1]), (["fdl", "pin"], "commit"))
-        self.assertNotIn("AWS_SESSION_TOKEN", pin.kwargs["env"])
+        self.assertFalse({"AWS_CONFIG_FILE", *publish_v2.LOGIN} & pin.kwargs["env"].keys())
 
-    def test_a_push_continues_with_new_credentials_only_after_they_expired(self):
-        failed = publish_v2.subprocess.CalledProcessError(1, "fdl")
-        for minutes, answers, calls in (
-            (61, [failed, "auth"], 2),
-            (5, [failed], 1),
-            (61, [failed] * publish_v2.PUSHES, publish_v2.PUSHES),
-        ):
-            clock = itertools.count(0, minutes * 60)
-            push = Mock(side_effect=answers)
-            with self.subTest((minutes, calls)), patch.object(publish_v2.time, "monotonic", clock.__next__):
-                if answers[-1] is failed:
-                    with self.assertRaises(publish_v2.subprocess.CalledProcessError):
-                        publish_v2.send(push)
-                else:
-                    self.assertEqual(publish_v2.send(push), "auth")
-                self.assertEqual(push.call_count, calls)
-
-    def test_the_repeated_push_gets_new_credentials(self):
-        clock = itertools.count(0, 61 * 60)
-        issued = [AUTH | {"session_token": f"token-{n}"} for n in range(4)]
-        tokens = []
-
-        def fdl(command, env, **_):
-            tokens.append((command[1], env["AWS_SESSION_TOKEN"]))
-            if command[1] == "commit":
-                (self.root / ".fdl/commits" / PARENT / "datapackage.json").write_text(json.dumps(COMMITTED))
-            if tokens[-1] == ("push", "token-1"):
-                raise publish_v2.subprocess.CalledProcessError(1, command)
-
-        entry, _ = publish_v2.restore_latest(self.root, "shop", self.read)
-        with (
-            patch.object(publish_v2.subprocess, "run", side_effect=fdl),
-            patch.object(publish_v2, "current_v1", return_value=(None, HEAD)),
-            patch.object(publish_v2.time, "monotonic", clock.__next__),
-            patch.object(publish_v2, "credentials", side_effect=issued),
-            patch.object(publish_v2, "storage", return_value=(self.read, None, None)) as storage,
-        ):
-            publish_v2.publish(
-                self.root, "fdl", REMOTE, "queria/shop", "shop", "version", AUTH["store"], entry, DOCUMENTS
-            )
-        steps = ["commit", "push", "push", "publish"]
-        self.assertEqual(tokens, [(step, f"token-{n}") for n, step in enumerate(steps)])
-        storage.assert_called_once_with(issued[2])
+    def test_the_tools_of_aws_get_credentials_and_new_ones_before_they_expire(self):
+        (self.root / "queria_token.py").write_text(
+            "import datetime\n"
+            "def _github_oidc_token(audience): return 'jwt'\n"
+            "def _post(url, body, headers=None):\n"
+            "    until = datetime.datetime.now(datetime.UTC) + datetime.timedelta(minutes=1)\n"
+            "    keys = {'access_key_id': 'id', 'secret_access_key': body['dataset']}\n"
+            "    return keys | {'session_token': until.isoformat(), 'expires_at': until.isoformat()}\n"
+        )
+        scripts = Path(publish_v2.__file__).parent
+        for name in ("publish_v2.py", "describe_v2.py"):
+            (self.root / name).write_bytes((scripts / name).read_bytes())
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a b")))
+        with patch.object(publish_v2, "__file__", str(self.root / "publish_v2.py")):
+            settings = publish_v2.aws(folder, "queria/shop", AUTH)
+        self.assertEqual(settings["GITHUB_ACTIONS"], "true")
+        self.assertNotIn("test-secret", (folder / "config").read_text())
+        with patch.dict(os.environ, settings):
+            for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
+                os.environ.pop(name, None)
+            found = botocore.session.get_session().get_credentials()
+            first = found.get_frozen_credentials()
+            second = found.get_frozen_credentials()
+        self.assertEqual((first.access_key, first.secret_key), ("id", "queria/shop"))
+        self.assertNotEqual(first.token, second.token)
 
     def test_an_incomplete_commit_is_not_pushed(self):
         for change, message in (
