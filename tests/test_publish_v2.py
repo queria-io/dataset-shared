@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import io
+import itertools
 import json
 import os
 import sys
@@ -12,7 +13,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import yaml
 
@@ -237,6 +238,50 @@ class PublishTest(unittest.TestCase):
             self.assertEqual(c.kwargs["env"]["AWS_SESSION_TOKEN"], "test-token")
             self.assertTrue(c.kwargs["check"])
         self.assertNotIn("test-secret", (self.root / "datapackage.json").read_text())
+
+    def test_a_push_continues_with_new_credentials_only_after_they_expired(self):
+        failed = publish_v2.subprocess.CalledProcessError(1, "fdl")
+        for minutes, answers, calls in (
+            (61, [failed, "auth"], 2),
+            (5, [failed], 1),
+            (61, [failed] * publish_v2.PUSHES, publish_v2.PUSHES),
+        ):
+            clock = itertools.count(0, minutes * 60)
+            push = Mock(side_effect=answers)
+            with self.subTest((minutes, calls)), patch.object(publish_v2.time, "monotonic", clock.__next__):
+                if answers[-1] is failed:
+                    with self.assertRaises(publish_v2.subprocess.CalledProcessError):
+                        publish_v2.send(push)
+                else:
+                    self.assertEqual(publish_v2.send(push), "auth")
+                self.assertEqual(push.call_count, calls)
+
+    def test_the_repeated_push_gets_new_credentials(self):
+        clock = itertools.count(0, 61 * 60)
+        issued = [AUTH | {"session_token": f"token-{n}"} for n in range(4)]
+        tokens = []
+
+        def fdl(command, env, **_):
+            tokens.append((command[1], env["AWS_SESSION_TOKEN"]))
+            if command[1] == "commit":
+                (self.root / ".fdl/commits" / PARENT / "datapackage.json").write_text(json.dumps(COMMITTED))
+            if tokens[-1] == ("push", "token-1"):
+                raise publish_v2.subprocess.CalledProcessError(1, command)
+
+        entry, _ = publish_v2.restore_latest(self.root, "shop", self.read)
+        with (
+            patch.object(publish_v2.subprocess, "run", side_effect=fdl),
+            patch.object(publish_v2, "current_v1", return_value=(None, HEAD)),
+            patch.object(publish_v2.time, "monotonic", clock.__next__),
+            patch.object(publish_v2, "credentials", side_effect=issued),
+            patch.object(publish_v2, "storage", return_value=(self.read, None, None)) as storage,
+        ):
+            publish_v2.publish(
+                self.root, "fdl", REMOTE, "queria/shop", "shop", "version", AUTH["store"], entry, DOCUMENTS
+            )
+        steps = ["commit", "push", "push", "publish"]
+        self.assertEqual(tokens, [(step, f"token-{n}") for n, step in enumerate(steps)])
+        storage.assert_called_once_with(issued[2])
 
     def test_an_incomplete_commit_is_not_pushed(self):
         for change, message in (

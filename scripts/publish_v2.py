@@ -26,6 +26,9 @@ import queria_token
 
 QUERIA = "https://queria.io"
 EXCHANGE = QUERIA + "/api/oidc/github/r2-credentials"
+# Credentials last an hour. A push that fails later than this probably lost them.
+EXPIRES = 55 * 60
+PUSHES = 4
 
 
 def in_actions():
@@ -310,6 +313,20 @@ def prepare(root, remote, name, version, auth, parent, fetch, media):
     return found["files"]
 
 
+def send(push):
+    """Push, and again with new credentials if the old ones expired. A repeated push does not
+    write again what is already there."""
+    for _ in range(PUSHES - 1):
+        started = time.monotonic()
+        try:
+            return push()
+        except subprocess.CalledProcessError:
+            if time.monotonic() - started < EXPIRES:
+                raise
+            print("The credentials expired during the push, which continues with new ones", flush=True)
+    return push()
+
+
 def publish(root, binary, remote, dataset, name, version, store, parent, documents):
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
@@ -351,7 +368,7 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     lost = [d["path"] for d in documents if hashes.get(d["path"]) != "sha256:" + d["sha256"]]
     if lost:
         raise RuntimeError(f"The version lacks documents: {', '.join(lost)}")
-    read, *_ = storage(fdl("push"))
+    read, *_ = storage(send(lambda: fdl("push")))
     current_v1(remote, version)
     if latest_entry(name, read) != parent:
         raise RuntimeError("The v2 versions changed during push")
