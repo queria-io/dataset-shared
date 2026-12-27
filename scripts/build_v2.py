@@ -34,6 +34,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from functools import cache
 from pathlib import Path
 
@@ -68,7 +69,10 @@ class Host:
         if not found:
             raise ValueError(f"Not a dataset on Queria: {self.url}")
         self.dataset = found[1]
-        self.store = publish_v2.credentials(self.dataset)["store"]
+        auth = publish_v2.credentials(self.dataset)
+        self.store = auth["store"]
+        self.config = tempfile.TemporaryDirectory()
+        self.settings = publish_v2.aws(Path(self.config.name), self.dataset, auth)
         self.data = self.url
 
     def read(self, key):
@@ -96,12 +100,10 @@ class Host:
         env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ}
         if os.environ.get("FDL_AUTHOR"):
             env["FDL_AUTHOR_NAME"] = os.environ["FDL_AUTHOR"]
-        auth = None
-        if self.dataset:
-            auth = publish_v2.credentials(self.dataset)
-            env |= publish_v2.settings(auth)
+        # What `pin` reads is public and on other hosts, so it needs no credentials.
+        if self.dataset and args[0] != "pin":
+            env |= self.settings
         subprocess.run([binary(), *args], cwd=SOURCE, env=env, check=True)
-        return auth
 
     def secrets(self):
         """What lets DuckDB read the published files of a private dataset."""
@@ -319,7 +321,7 @@ def publish(message, since, meta_only):
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
     check(json.loads((SOURCE / ".fdl/commits" / commit / "datapackage.json").read_bytes()), parent, meta_only)
-    publish_v2.send(lambda: host.fdl("push", commit))
+    host.fdl("push", commit)
     host.fdl("publish", commit)
     if host.dataset:
         publish_v2.show(host.dataset, commit)

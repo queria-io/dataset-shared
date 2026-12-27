@@ -5,6 +5,7 @@
 """Publish the version that a build put on v1's main as FDL v2 too, on the same data files."""
 
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -26,9 +28,16 @@ import queria_token
 
 QUERIA = "https://queria.io"
 EXCHANGE = QUERIA + "/api/oidc/github/r2-credentials"
-# Credentials last an hour. A push that fails later than this probably lost them.
-EXPIRES = 55 * 60
-PUSHES = 4
+# What `credential_process` needs from the environment of fdl, which passes it on.
+LOGIN = (
+    "GITHUB_ACTIONS",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "FDL_TOKEN",
+    "QUERIA_TOKEN",
+    "FDL_CONFIG",
+    "XDG_CONFIG_HOME",
+)
 
 
 def in_actions():
@@ -121,17 +130,6 @@ def client(auth):
         config=Config(response_checksum_validation="when_required"),
     )
     return made, store.netloc, store.path[1:]
-
-
-def settings(auth):
-    """The environment variables that give fdl the credentials."""
-    return {
-        "AWS_ACCESS_KEY_ID": auth["access_key_id"],
-        "AWS_SECRET_ACCESS_KEY": auth["secret_access_key"],
-        "AWS_SESSION_TOKEN": auth["session_token"],
-        "AWS_REGION": auth["region"],
-        "AWS_ENDPOINT_URL": auth["endpoint"],
-    }
 
 
 def storage(auth):
@@ -334,39 +332,52 @@ def prepare(root, remote, name, version, auth, parent, fetch, media):
     return found["files"]
 
 
-def send(push):
-    """Push, and again with new credentials if the old ones expired. A repeated push does not
-    write again what is already there."""
-    for _ in range(PUSHES - 1):
-        started = time.monotonic()
-        try:
-            return push()
-        except subprocess.CalledProcessError:
-            if time.monotonic() - started < EXPIRES:
-                raise
-            print("The credentials expired during the push, which continues with new ones", flush=True)
-    return push()
+def credential_process(dataset):
+    """Print credentials in the form that the AWS CLI and SDKs ask of a `credential_process`."""
+    # The masks for the log would break the JSON, and fdl would repeat them in an error.
+    with redirect_stdout(io.StringIO()):
+        auth = credentials(dataset)
+    answer = {
+        "Version": 1,
+        "AccessKeyId": auth["access_key_id"],
+        "SecretAccessKey": auth["secret_access_key"],
+        "SessionToken": auth["session_token"],
+        "Expiration": auth["expires_at"],
+    }
+    print(json.dumps(answer))
 
 
-def publish(root, binary, remote, dataset, name, version, store, parent, documents):
+def aws(folder, dataset, auth):
+    """The settings with which fdl gets credentials by itself, and new ones before they expire."""
+    command = [sys.executable, str(Path(__file__).resolve()), "credentials", dataset]
+    config = folder / "config"
+    config.write_text("[default]\ncredential_process = " + " ".join(f'"{part}"' for part in command) + "\n")
+    # The person's own AWS settings would come first.
+    keys = folder / "credentials"
+    keys.touch()
+    return {k: os.environ[k] for k in LOGIN if k in os.environ} | {
+        "AWS_CONFIG_FILE": str(config),
+        "AWS_SHARED_CREDENTIALS_FILE": str(keys),
+        "AWS_REGION": auth["region"],
+        "AWS_ENDPOINT_URL": auth["endpoint"],
+    }
+
+
+def publish(root, binary, remote, dataset, name, version, store, parent, documents, settings):
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
     package = root / "datapackage.json"
     config = json.loads(package.read_bytes())
     config["fdl:publish"] = {"remote": {"url": remote, "store": store}}
     package.write_text(json.dumps(config))
-    env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ}
+    plain = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ}
 
     def fdl(*args, **extra):
-        # Reading a large dataset can take most of the hour that credentials last.
-        auth = credentials(dataset)
-        extra.update(settings(auth))
-        subprocess.run([binary, *args], cwd=root, env=env | extra, check=True)
-        return auth
+        subprocess.run([binary, *args], cwd=root, env=plain | settings | extra, check=True)
 
     # The definitions are public, so they need no credentials.
     if config.get("fdl:definitions"):
-        subprocess.run([binary, "pin"], cwd=root, env=env, check=True)
+        subprocess.run([binary, "pin"], cwd=root, env=plain, check=True)
     fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"])
     commit = (root / ".fdl/HEAD").read_text().strip()
     manifest = json.loads((root / ".fdl/commits" / commit / "datapackage.json").read_bytes())
@@ -386,7 +397,9 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     lost = [d["path"] for d in documents if hashes.get(d["path"]) != "sha256:" + d["sha256"]]
     if lost:
         raise RuntimeError(f"The version lacks documents: {', '.join(lost)}")
-    read, *_ = storage(send(lambda: fdl("push")))
+    fdl("push")
+    # The first ones can have expired by now.
+    read, *_ = storage(credentials(dataset))
     current_v1(remote, version)
     if latest_entry(name, read) != parent:
         raise RuntimeError("The v2 versions changed during push")
@@ -404,16 +417,22 @@ def main(remote, version, binary):
     # First, so that a failure to publish v2 does not keep readers on it.
     if readers == "v1":
         show(dataset[1], version, catalog_format="ducklake")
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as folder:
         root = Path(tmp)
         auth = credentials(dataset[1])
         read, fetch, media = storage(auth)
         entry, parent = restore_latest(root, name, read)
         documents = prepare(root, remote, name, version, auth, parent, fetch, media)
-        commit = publish(root, binary, remote, dataset[1], name, version, auth["store"], entry, documents)
+        settings = aws(Path(folder), dataset[1], auth)
+        commit = publish(
+            root, binary, remote, dataset[1], name, version, auth["store"], entry, documents, settings
+        )
         if readers == "true":
             show(dataset[1], commit)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1] == "credentials":
+        credential_process(sys.argv[2])
+    else:
+        main(*sys.argv[1:])
