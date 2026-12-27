@@ -263,6 +263,21 @@ def download_assets(root, con, catalog, data, columns, known, fetch, media):
         list(pool.map(place, sorted(names - known - {None})))
 
 
+def add_own(root, package, repository):
+    """Add what only FDL v2 can describe, which the folder `v2` of the repository has: the
+    identifiers in `datapackage.json`, and `*.fdl.yml` files, such as of relations."""
+    own = repository / "v2"
+    path = own / "datapackage.json"
+    given = json.loads(path.read_bytes()) if path.is_file() else {}
+    if other := given.keys() - {"$schema", "entities"}:
+        raise ValueError(f"{path} can only have entities, not {', '.join(sorted(other))}")
+    for file in own.rglob("*.fdl.yml"):
+        target = root / file.relative_to(repository)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(file.read_bytes())
+    return package | {k: v for k, v in given.items() if k == "entities"}
+
+
 def prepare(root, remote, name, version, auth, parent, fetch, media):
     """Write the sources of the commit: the catalog, the description, the documents and
     the files that rows name. The data files stay in the store, where `fdl commit --to`
@@ -283,7 +298,7 @@ def prepare(root, remote, name, version, auth, parent, fetch, media):
         raise ValueError(f"The description names {package['name']}, not {name}")
     package["fdl:id"] = parent["fdl:id"] if parent else new_id()
     package["fdl:ducklake"] = {"catalog": frozen.name, "path": "tables/"}
-    describe_v2.write(root, package, files)
+    describe_v2.write(root, add_own(root, package, Path.cwd()), files)
     download_documents(root, found["files"], fetch)
 
     columns = [describe_v2.place(row) for row in found["columns"] if row.get("asset")]
