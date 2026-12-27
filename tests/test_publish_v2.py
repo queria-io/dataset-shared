@@ -302,6 +302,24 @@ class PublishTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs"):
             self.prepare({"_tabledoc.a": {"files": [file]}, "main.a": {"files": [other]}}, None, fetch)
 
+    def test_the_repository_adds_identifiers_and_relations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repository = Path(tmp)
+            package = {"name": "shop"}
+            self.assertEqual(publish_v2.add_own(self.root, package, repository), package)
+            (repository / "v2/main").mkdir(parents=True)
+            entities = [{"name": "acme.customer"}]
+            source = repository / "v2/datapackage.json"
+            source.write_text(json.dumps({"entities": entities}))
+            (repository / "v2/main/orders.fdl.yml").write_text("table: main.orders\n")
+            (repository / "other.fdl.yml").write_text("table: main.other\n")
+            added = publish_v2.add_own(self.root, package, repository)
+            self.assertEqual(added, package | {"entities": entities})
+            self.assertEqual([p.name for p in self.root.rglob("*.fdl.yml")], ["orders.fdl.yml"])
+            source.write_text('{"name": "other"}')
+            with self.assertRaisesRegex(ValueError, "not name"):
+                publish_v2.add_own(self.root, package, repository)
+
     def test_documents_are_checked_and_stay_in_the_dataset(self):
         def fetch(key, path):
             fetched.append(key)
