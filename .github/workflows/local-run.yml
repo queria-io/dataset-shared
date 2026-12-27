@@ -32,6 +32,7 @@ jobs:
           ISSUE_REPO: ${{ vars.LOCAL_RUN_ISSUE_REPO }}
           DATASET: ${{ github.event.repository.name }}
           REASON: ${{ inputs.reason }}
+          FDL_V2: ${{ vars.FDL_V2 }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
@@ -41,13 +42,17 @@ jobs:
           fi
 
           TITLE="$DATASET: 手元で build.sh を流す"
+          BUILD="scripts/build.sh"
+          if [ "$FDL_V2" = true ]; then
+            BUILD="FDL_V2=<fdl v2 のバイナリの絶対パス> $BUILD"
+          fi
           BODY=$(printf '%s\n' \
             "## 理由" "" "$REASON" "" \
             "## 手順" "" \
             '```bash' \
             "git clone $REPO_URL  # 取得済みなら git pull" \
             "cd $DATASET" \
-            "scripts/build.sh" \
+            "$BUILD" \
             '```' "" \
             "見つけた run: $RUN_URL" "" \
             "build.sh が通ったらこの Issue を閉じる。")
