@@ -4,7 +4,8 @@ README.md「記述の規約」. The rules are those of
 https://docs.queria.io/publish/writing-descriptions. check.yml runs it on a pull
 request and prints what it finds; with --strict a finding fails the run.
 
-Reads tabledoc.yml and every *.tabledoc.yml under the given directory.
+Reads tabledoc.yml and every *.tabledoc.yml under the given directory, or datapackage.json,
+*.fdl.yml and *.fdl.md when there is no tabledoc.yml.
 
 - every title and description has a value for each required language (ja and en)
 - the dataset description is at most 200 Japanese characters. A paragraph that
@@ -27,6 +28,7 @@ import re
 import sys
 from pathlib import Path
 
+import fdl_files
 import yaml
 
 LANGUAGES = ("ja", "en")
@@ -142,25 +144,41 @@ def load(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
-def findings(root: Path, languages: tuple[str, ...] = LANGUAGES) -> list[str]:
+def tabledoc_files(root: Path) -> tuple[dict, list[tuple[str, dict]], list[tuple[str, dict]]]:
+    """The dataset, its schemas and its tables, with where each is described."""
     dataset = root / "tabledoc.yml"
     doc = load(dataset) if dataset.exists() else {}
     tables = sorted(p for p in root.rglob("*.tabledoc.yml") if "shared" not in p.relative_to(root).parts[:1])
+    return (
+        doc,
+        [(f"tabledoc.yml: schema {schema.get('name')}", schema) for schema in doc.get("schemas") or []],
+        [(str(path.relative_to(root)), load(path)) for path in tables],
+    )
+
+
+def fdl_v2_files(root: Path) -> tuple[dict, list[tuple[str, dict]], list[tuple[str, dict]]]:
+    found = list(fdl_files.files(root))
+    return (
+        fdl_files.package(root),
+        [(path, doc) for path, doc in found if "schema" in doc],
+        # A file may give only the relations of a table that another file describes.
+        [(path, doc) for path, doc in found if doc.keys() & {"title", "description", "columns"} and "table" in doc],
+    )
+
+
+def findings(root: Path, languages: tuple[str, ...] = LANGUAGES) -> list[str]:
+    fdl_v2 = not (root / "tabledoc.yml").exists() and (root / "datapackage.json").exists()
+    doc, schemas, tables = (fdl_v2_files if fdl_v2 else tabledoc_files)(root)
     return [
-        *[f"tabledoc.yml: {p}" for p in (dataset_problems(doc, languages) if doc else [])],
-        *[
-            f"tabledoc.yml: schema {schema.get('name')}: {p}"
-            for schema in doc.get("schemas") or []
-            for p in schema_problems(schema, languages)
-        ],
+        *[f"{'datapackage.json' if fdl_v2 else 'tabledoc.yml'}: {p}" for p in (dataset_problems(doc, languages) if doc else [])],
+        *[f"{place}: {p}" for place, schema in schemas for p in schema_problems(schema, languages)],
         *[
             line
-            for path in tables
-            for table in [load(path)]
+            for place, table in tables
             for line in (
-                *[f"{path.relative_to(root)}: {p}" for p in table_problems(table, languages)],
+                *[f"{place}: {p}" for p in table_problems(table, languages)],
                 *[
-                    f"{path.relative_to(root)}: column {column.get('name')}: {p}"
+                    f"{place}: column {column.get('name')}: {p}"
                     for column in table.get("columns") or []
                     for p in column_problems(column, languages)
                 ],

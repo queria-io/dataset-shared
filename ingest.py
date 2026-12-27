@@ -528,6 +528,9 @@ def ingest(
     failed: list[str] = []
     filled = 0  # 入れ替えた単位のうち、行のあるもの
     saves = save_minutes is not None and os.environ.get("FDL_WORKING") and os.environ.get("FDL_REMOTE")
+    if saves and os.environ.get("FDL_SOURCE"):
+        logger.info("  %s: v2 だけのビルドでは途中の保存をしない", name)
+        saves = False
     since = time.monotonic() - _unsaved.seconds
     limit = float("inf") if os.environ.get("FDL_WORKING") else sample
 

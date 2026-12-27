@@ -7,6 +7,8 @@ Usage:
   python built_from.py check <remote>        when only the description changed since apply was last built,
                                             print the commit it was built from
                                             (also when only .github/ changed besides)
+  python built_from.py carry-v2 <manifest>   the same two for a build from an FDL v2 version, whose
+  python built_from.py check-v2 <manifest>   manifest build_v2.py leaves in .fdl/parent.json
 
 Each version the build makes records in its message the commit whose code made its
 data (`Built-From: <sha>`, a trailer as in Git). A version made from the description
@@ -23,12 +25,13 @@ models that changed when those macros are the same.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 TRAILER = "Built-From"
 _TRAILER = re.compile(rf"^{TRAILER}: ([0-9a-f]{{40}})$", re.MULTILINE)
@@ -37,11 +40,11 @@ _SHARED_TRAILER = re.compile(rf"^{SHARED_TRAILER}: ([0-9a-f]{{40}})$", re.MULTIL
 #: Where the Apply checks out dataset-shared, beside the dataset's code.
 SHARED_DIR = "shared"
 
-#: The file tabledoc reads the dataset's description from. Anything else may change the data.
-DESCRIPTION_FILES = ("tabledoc.yml",)
+#: The file tabledoc or fdl v2 reads the dataset's description from. Anything else may change the data.
+DESCRIPTION_FILES = ("tabledoc.yml", "datapackage.json")
 #: Markdown anywhere (the tables' guides, README.md, documents) and the tables' files
-#: beside the models (<model>.tabledoc.yml).
-DESCRIPTION_PATTERNS = ("*.md", "*.tabledoc.yml")
+#: (<model>.tabledoc.yml, and *.fdl.yml of fdl v2).
+DESCRIPTION_PATTERNS = ("*.md", "*.tabledoc.yml", "*.fdl.yml")
 DESCRIPTION_DIR = "docs/"
 #: The GitHub settings. A workflow also passes the build its inputs (secrets, mode,
 #: the runner, the shared workflow it calls), so it keeps the data only when its jobs
@@ -209,6 +212,25 @@ def changed_since(sha: str) -> list[str] | None:
     return as_dataset_sees([path for path in diff.stdout.split("\0") if path], dataset_prefix())
 
 
+def only_description_since(message: str) -> str | None:
+    """The commit the version with this message was built from, when only the description
+    and .github/ changed since."""
+    sha = built_from(message)
+    changed = changed_since(sha) if sha else None
+    checkout = checkout_commit()
+    if not changed or checkout is None or not all(keeps_data(path, sha, checkout) for path in changed):
+        return None
+    return sha
+
+
+def message_of(manifest: str) -> str:
+    """The message of an FDL v2 commit, from its manifest. Empty when there is no such file."""
+    try:
+        return json.loads(Path(manifest).read_text()).get("fdl:message") or ""
+    except FileNotFoundError:
+        return ""
+
+
 def description_only(store) -> str | None:
     """The commit apply was built from, when the checkout changed only the description and .github/ since.
 
@@ -220,12 +242,8 @@ def description_only(store) -> str | None:
     from fdl import repo
 
     head = repo.head(store, "refs/heads/apply")
-    sha = head and built_from(head.message)
+    sha = head and only_description_since(head.message)
     if not sha:
-        return None
-    changed = changed_since(sha)
-    checkout = checkout_commit()
-    if not changed or checkout is None or not all(keeps_data(path, sha, checkout) for path in changed):
         return None
     tables = (diffs.indexed(store, head) or {}).get("tables") or {}
     if not any(name.split(".", 1)[0] == DESCRIBED for name in tables):
@@ -242,6 +260,12 @@ def main(argv: list[str]) -> int:
             shared = shared_commit()
             if shared:
                 print(f"{SHARED_TRAILER}: {shared}")
+        return 0
+    if argv[:1] == ["carry-v2"] and len(argv) == 2:
+        print("\n".join(trailers(message_of(argv[1]))))
+        return 0
+    if argv[:1] == ["check-v2"] and len(argv) == 2:
+        print(only_description_since(message_of(argv[1])) or "")
         return 0
     if argv[:1] == ["carry"] and len(argv) == 2:
         from fdl import repo
