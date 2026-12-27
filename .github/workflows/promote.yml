@@ -1,0 +1,34 @@
+name: Promote
+
+# 先に試すデータセットのビルドが成功した main のコミットまで、stable を進める
+# (README.md「どのコミットの dataset-shared で動くか」)
+on:
+  schedule:
+    # 6 時間ごと
+    - cron: "40 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 試すのを待たずに stable を進める先の、main のコミット（40 桁の SHA）
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: promote
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: python3 scripts/promote.py "$SHA"
+        env:
+          SHA: ${{ inputs.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
