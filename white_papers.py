@@ -52,14 +52,8 @@ BACK_ISSUES = re.compile(r"年版?\s*[~〜]|バックナンバー|過去の")
 URL_YEAR = re.compile(r"/(20\d\d)/")
 FILE_DATE = re.compile(r"/(20\d\d)[01]\d[0-3]\d_[^/]*$")
 WHOLE = re.compile(r"PDF|本文|全体|一括|全文|概要|要旨|ダウンロード|目次|本編|第\s*[\d一二三四五六七八九十IVX]+\s*[部章編]|白書|報告", re.IGNORECASE)
-# 「英語」「英文」は版の表記か独立した言語表示のときだけ除く。
-SKIP = re.compile(
-    r"English|Summary|英[語文]\s*版|\b英[語文](?=$|[\s()/\[\]】])"
-    r"|正誤|修正(?:版|表|箇所|内容)|日修正",
-    re.IGNORECASE,
-)
-# 案内と同じ語が、番号の付いた章題や図表名にも現れる。
-NOTICE = re.compile(r"修正|チラシ|ポスター|購入|アンケート|二次利用|出版")
+SKIP = re.compile(r"English|Summary|英訳\b|英[語文]\s*版|\b英[語文](?=$|[\s()/\[\]】])|正誤|修正版", re.IGNORECASE)
+NOTICE = re.compile(r"訂正|修正|チラシ|ポスター|購入|アンケート|二次利用|出版許可|説明動画")
 NUMBERED_TITLE = re.compile(r"第\s*[\d一二三四五六七八九十IVX]+\s*[部章編節項]|(?:図表|附属資料)\s*\d|\d+(?:-\d+)+\s")
 ENGLISH = re.compile(r"/(?:english|en|eng)/", re.IGNORECASE)
 
@@ -87,6 +81,11 @@ def find_edition(text: str) -> int | None:
     return int(year or issue) if year or issue else ERAS[era] + (1 if number == "元" else int(number))
 
 
+def skip_label(text: str) -> bool:
+    """英語版や正誤表は常に除く。案内と同じ語が章題や図表名にあるときは残す。"""
+    return bool(SKIP.search(text) or (NOTICE.search(text) and not NUMBERED_TITLE.match(text)))
+
+
 def edition_links(paper: WhitePaper, site: Site) -> Iterator[dict]:
     """白書の掲載ページと年版のページにある PDF へのリンク。同じ PDF は最初に出てきたものだけ。"""
     waiting = deque(first_pages(paper))
@@ -107,13 +106,19 @@ def edition_links(paper: WhitePaper, site: Site) -> Iterator[dict]:
             year = edition or edition_of(link) or (file_year(link.url) if paper.dated_files else None)
             if edition and is_older(link.text, paper.first_edition):
                 continue
-            if year is None or not paper.first_edition <= year <= date.today().year or SKIP.search(link.text) or ENGLISH.search(link.url):
+            if year is None or not paper.first_edition <= year <= date.today().year:
                 continue
-            if NOTICE.search(link.text) and not NUMBERED_TITLE.match(link.text):
+            if skip_label(link.text) or ENGLISH.search(link.url):
                 continue
             if edition is None and paper.section and paper.section not in f"{link.heading} {link.row}":
                 continue
             if is_pdf(link.url):
+                # 「こちら」「申請書」などは、直近の見出しで用途が分かる。
+                if skip_label(link.heading or ""):
+                    continue
+                # 「本文(PDF)、正誤表(PDF)」のように同じ行に並ぶ場合は直前だけを見る。
+                if link.context.rstrip(" (").endswith("正誤表") or link.context.lstrip("(").startswith(("関連情報:", "参照:")):
+                    continue
                 # 別のサイトの PDF は、白書が引用した資料なので除く
                 if link.url not in files and urlsplit(link.url).hostname == urlsplit(paper.url).hostname:
                     files.add(link.url)

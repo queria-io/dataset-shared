@@ -43,6 +43,29 @@ class FindEditionTest(unittest.TestCase):
 
 
 class EditionLinksTest(unittest.TestCase):
+    def test_only_the_nearest_heading_applies_to_each_pdf(self):
+        page = """
+        <h2>出版許可について</h2>
+        <p><a href="notice.pdf">こちら</a>・<a href="form.pdf">申請書</a></p>
+        <h2>概要</h2><p><a href="outline.pdf">PDF全体版</a></p>
+        <h2>概要英訳</h2><p><a href="translation.pdf">PDF全体版</a></p>
+        <h2>英語版</h2><p><a href="english.pdf">2025年</a></p>
+        <h2>訂正</h2><p><a href="correction.pdf">変更箇所</a></p>
+        <h2>読者アンケート</h2><p><a href="survey.pdf">こちら</a></p>
+        <h2>第1章 アンケート調査の結果</h2><p><a href="chapter.pdf">PDF</a></p>
+        <h2>第2章 英語による情報提供</h2><p><a href="info.pdf">PDF</a></p>
+        <h2>白書情報</h2>
+        <p><a href="correction2.pdf">白書の訂正について</a></p>
+        <p>本文（<a href="body.pdf">PDF</a>）、正誤表（<a href="errata.pdf">PDF</a>）</p>
+        <p>関連情報：<a href="law.pdf">新旧対照条文</a></p>
+        <p>（参照：<a href="reference.pdf">外部資料</a>）</p>
+        <h2>白書説明動画</h2><p><a href="slides.pdf">説明資料</a></p>
+        """
+        pages = {BASE: '<a href="2025/">令和7年版</a>', BASE + "2025/": page}
+        with mock.patch.object(council_materials, "fetch", lambda url, **_: pages[url].encode()):
+            links = list(edition_links(WhitePaper("白書", BASE), Site("test", "", lambda _: False, "test", interval=0)))
+        self.assertEqual([link["url"].split("/")[-1] for link in links], ["outline.pdf", "chapter.pdf", "info.pdf", "body.pdf"])
+
     def test_distinguishes_titles_from_language_and_revision_labels(self):
         titles = [
             "第14節 英語による行政対応・発信力強化に向けた取組",
