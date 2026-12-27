@@ -266,19 +266,23 @@ def download_assets(root, con, catalog, data, columns, known, fetch, media):
         list(pool.map(place, sorted(names - known - {None})))
 
 
+OWN = ("entities", "fdl:definitions")
+
+
 def add_own(root, package, repository):
     """Add what only FDL v2 can describe, which the folder `v2` of the repository has: the
-    identifiers in `datapackage.json`, and `*.fdl.yml` files, such as of relations."""
+    identifiers and the datasets that define others in `datapackage.json`, and `*.fdl.yml`
+    files, such as of relations."""
     own = repository / "v2"
     path = own / "datapackage.json"
     given = json.loads(path.read_bytes()) if path.is_file() else {}
-    if other := given.keys() - {"$schema", "entities"}:
-        raise ValueError(f"{path} can only have entities, not {', '.join(sorted(other))}")
+    if other := given.keys() - {"$schema", *OWN}:
+        raise ValueError(f"{path} can only have {' and '.join(OWN)}, not {', '.join(sorted(other))}")
     for file in own.rglob("*.fdl.yml"):
         target = root / file.relative_to(repository)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(file.read_bytes())
-    return package | {k: v for k, v in given.items() if k == "entities"}
+    return package | {k: v for k, v in given.items() if k in OWN}
 
 
 def prepare(root, remote, name, version, auth, parent, fetch, media):
@@ -349,6 +353,9 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
         subprocess.run([binary, *args], cwd=root, env=env | extra, check=True)
         return auth
 
+    # The definitions are public, so they need no credentials.
+    if config.get("fdl:definitions"):
+        subprocess.run([binary, "pin"], cwd=root, env=env, check=True)
     fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"])
     commit = (root / ".fdl/HEAD").read_text().strip()
     manifest = json.loads((root / ".fdl/commits" / commit / "datapackage.json").read_bytes())

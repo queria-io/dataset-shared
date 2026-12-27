@@ -239,6 +239,17 @@ class PublishTest(unittest.TestCase):
             self.assertTrue(c.kwargs["check"])
         self.assertNotIn("test-secret", (self.root / "datapackage.json").read_text())
 
+    @patch.object(publish_v2, "current_v1", return_value=(None, HEAD))
+    @patch.object(publish_v2.subprocess, "run")
+    def test_definitions_of_other_datasets_are_pinned_without_credentials(self, run, _check):
+        source = self.root / "datapackage.json"
+        package = json.loads(source.read_text())
+        source.write_text(json.dumps(package | {"fdl:definitions": {"acme": "https://example.com/acme"}}))
+        self.publish(run, COMMITTED, DOCUMENTS)
+        pin, commit, *_ = run.call_args_list
+        self.assertEqual((pin.args[0], commit.args[0][1]), (["fdl", "pin"], "commit"))
+        self.assertNotIn("AWS_SESSION_TOKEN", pin.kwargs["env"])
+
     def test_a_push_continues_with_new_credentials_only_after_they_expired(self):
         failed = publish_v2.subprocess.CalledProcessError(1, "fdl")
         for minutes, answers, calls in (
@@ -355,11 +366,12 @@ class PublishTest(unittest.TestCase):
             (repository / "v2/main").mkdir(parents=True)
             entities = [{"name": "acme.customer"}]
             source = repository / "v2/datapackage.json"
-            source.write_text(json.dumps({"entities": entities}))
+            own = {"entities": entities, "fdl:definitions": {"acme": "https://example.com/acme"}}
+            source.write_text(json.dumps(own))
             (repository / "v2/main/orders.fdl.yml").write_text("table: main.orders\n")
             (repository / "other.fdl.yml").write_text("table: main.other\n")
             added = publish_v2.add_own(self.root, package, repository)
-            self.assertEqual(added, package | {"entities": entities})
+            self.assertEqual(added, package | own)
             self.assertEqual([p.name for p in self.root.rglob("*.fdl.yml")], ["orders.fdl.yml"])
             source.write_text('{"name": "other"}')
             with self.assertRaisesRegex(ValueError, "not name"):
