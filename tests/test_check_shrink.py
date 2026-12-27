@@ -17,7 +17,7 @@ CREATE TABLE ducklake_schema (schema_id, begin_snapshot, end_snapshot, schema_na
 CREATE TABLE ducklake_table (table_id, begin_snapshot, end_snapshot, schema_id, table_name);
 CREATE TABLE ducklake_column (column_id, begin_snapshot, end_snapshot, table_id, column_name, parent_column);
 CREATE TABLE ducklake_data_file (data_file_id, table_id, begin_snapshot, end_snapshot, record_count);
-CREATE TABLE ducklake_delete_file (delete_file_id, table_id, begin_snapshot, end_snapshot, delete_count);
+CREATE TABLE ducklake_delete_file (delete_file_id, table_id, begin_snapshot, end_snapshot, data_file_id, delete_count);
 CREATE TABLE ducklake_file_column_stats (data_file_id, table_id, column_id, null_count);
 """
 
@@ -30,7 +30,7 @@ def catalog() -> sqlite3.Connection:
     con.execute("INSERT INTO ducklake_table VALUES (1, 1, NULL, 1, 'prices')")
     con.execute("INSERT INTO ducklake_column VALUES (1, 1, NULL, 1, 'value', NULL)")
     con.execute("INSERT INTO ducklake_data_file VALUES (1, 1, 1, 2, 100), (2, 1, 2, NULL, 30), (3, 1, 2, NULL, 20)")
-    con.execute("INSERT INTO ducklake_delete_file VALUES (1, 1, 2, NULL, 10)")
+    con.execute("INSERT INTO ducklake_delete_file VALUES (1, 1, 2, NULL, 2, 10)")
     con.execute("INSERT INTO ducklake_file_column_stats VALUES (1, 1, 1, 10), (2, 1, 1, 30), (3, 1, 1, 10)")
     return con
 
@@ -40,6 +40,14 @@ class StatsTest(unittest.TestCase):
         con = catalog()
         self.assertEqual(check_shrink.stats(con, 1), {"main.prices": (100, {"value": 10})})
         self.assertEqual(check_shrink.stats(con, 2), {"main.prices": (40, {"value": 40})})
+
+    def test_deletes_of_a_file_that_left_the_table_are_not_counted(self):
+        """一部の行を消してあったファイルの残りの行も消すと、ファイルは表から外れ、削除ファイルは残る。"""
+        con = catalog()
+        con.execute("UPDATE ducklake_data_file SET end_snapshot = 3 WHERE data_file_id = 2")
+        con.execute("INSERT INTO ducklake_data_file VALUES (4, 1, 3, NULL, 50)")
+        con.execute("INSERT INTO ducklake_file_column_stats VALUES (4, 1, 1, 0)")
+        self.assertEqual(check_shrink.stats(con, 3), {"main.prices": (70, {"value": 10})})
 
     def test_nulls_unknown_when_a_file_has_no_count(self):
         con = catalog()

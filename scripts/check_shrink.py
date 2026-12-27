@@ -44,8 +44,11 @@ QUERY = f"""
 WITH f AS (SELECT * FROM ducklake_data_file AS f WHERE {LIVE.format("f")}),
 r AS (SELECT table_id, sum(record_count) AS n FROM f GROUP BY table_id),
 d AS (
-    SELECT table_id, sum(delete_count) AS n FROM ducklake_delete_file AS d
-    WHERE {LIVE.format("d")} GROUP BY table_id
+    -- A data file whose rows are all deleted leaves the catalog, and its delete file stays:
+    -- only the deletes of the files still in the table count.
+    SELECT d.table_id, sum(d.delete_count) AS n FROM ducklake_delete_file AS d
+    JOIN f USING (data_file_id)
+    WHERE {LIVE.format("d")} GROUP BY d.table_id
 ),
 c AS (
     SELECT st.table_id, st.column_id, sum(st.null_count) AS nulls, count(st.null_count) AS known, count(*) AS files
