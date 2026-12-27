@@ -44,6 +44,8 @@
 #                was built and what reads them (scripts/changed_models.py; the Apply passes it with
 #                changed_only). The build gets their names as FDL_SELECT (empty: every model) and
 #                hands them to `dbt run --select`. For a dataset that pins the upstream datasets in its code
+#   FDL_V2       the path of the fdl v2 binary: the version is also published as FDL v2. Outside GitHub
+#                Actions, a dataset already published as v2 does not build without it
 #   FDL_PUSH_VERSION  a version a build committed and uploaded whose push did not move apply (the
 #                Apply passes it with push_version): move apply to it and bring it into main, without building
 #   FDL_FREE_DISK  1 to remove tools the runner has and the build does not use, before
@@ -100,6 +102,14 @@ if [ -z "$name" ]; then
 fi
 remote="${FDL_REMOTE:-https://data.queria.io/datasets/queria/$name/}"
 work=".fdl/work.sqlite"
+
+# Without FDL_V2, only v1 would become newer, and readers of v2 would keep the old data.
+# In GitHub Actions the workflow decides it (the variable FDL_V2).
+if [ -z "${FDL_V2:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ] &&
+    curl -fsS -o /dev/null --retry 3 "${remote%/}/datapackage.json" 2>/dev/null; then
+    echo "$remote is also published as FDL v2: set FDL_V2 to the path of the fdl v2 binary (README.md)" >&2
+    exit 2
+fi
 
 # The models follow the layers and the idempotency rules (README.md), or nothing is built.
 python3 "$(dirname "$0")/check_models.py" models
