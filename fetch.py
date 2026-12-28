@@ -12,7 +12,8 @@
 - download: 本文を少しずつファイルに書く。Range が効かない配信元から大きな配布物を
   取るときの代わりの手段
 - fetch_file: 配布元のファイルを取得し、source_file の 1 行（URL・sha256・ETag など）を返す。
-  前回の行を渡すと条件付き GET を送り、変わっていなければダウンロードしない
+  前回の行を渡すと条件付き GET を送り、変わっていなければダウンロードしない。
+  check を渡すと、期待した形式でないファイル（停止中のお知らせのページなど）で止まる
 - write_atomic / replacing: 一時ファイルに書いてから置き換える。途中で失敗したときや、
   呼び出し側が例外を投げたとき（0件だった、など）は前回の出力を残す
 """
@@ -199,9 +200,13 @@ def download(
     return request(Request(url, headers=headers), save, **options)
 
 
-def _conditions(previous: dict | None, path: Path) -> dict[str, str]:
-    """前回の行から条件付き GET のヘッダーを作る。手元にファイルが無ければ条件を付けない。"""
-    if not previous or not path.exists():
+class UnexpectedContent(RuntimeError):
+    """応答は成功したが、中身が期待した形式のファイルではない。"""
+
+
+def _conditions(previous: dict | None, kept: bool) -> dict[str, str]:
+    """前回の行から条件付き GET のヘッダーを作る。前回のファイルがどこにも残っていなければ条件を付けない。"""
+    if not previous or not kept:
         return {}
     pairs = (("If-None-Match", previous.get("etag")), ("If-Modified-Since", previous.get("last_modified")))
     return {key: value for key, value in pairs if value}
@@ -212,6 +217,8 @@ def fetch_file(
     path: Path,
     *,
     previous: dict | None = None,
+    stored: bool = False,
+    check: Callable[[Path], bool] | None = None,
     user_agent: str | None = None,
     chunk_size: int = 1 << 20,
     **options,
@@ -219,12 +226,16 @@ def fetch_file(
     """url を path に取得し、source_file の 1 行を返す。
 
     返す行: url・sha256・bytes・media_type・retrieved_at（UTC）・etag・last_modified。
-    previous に前回の行を渡し、path が手元にあれば、ETag と Last-Modified で条件付き GET を送る。
+    previous に前回の行を渡し、path が手元にあるか stored が真（アセットに保存済み）なら、
+    ETag と Last-Modified で条件付き GET を送る。
     304 が返ったらダウンロードせず previous をそのまま返す。ETag も Last-Modified も無い行では
     条件を付けずに毎回取得する。
+    check には、取得したファイルが期待する形式かを返す関数（zipfile.is_zipfile など）を渡す。
+    偽なら UnexpectedContent を投げ、path は前回のまま残す。配布元が停止中に、
+    ファイルの URL で 200 とお知らせのページを返すことがあるため。
     """
     headers = {"User-Agent": user_agent} if user_agent else {}
-    conditions = _conditions(previous, path)
+    conditions = _conditions(previous, stored or path.exists())
 
     def save(response) -> dict:
         digest = hashlib.sha256()
@@ -237,6 +248,9 @@ def fetch_file(
             expected = response.headers.get("Content-Length")
             if expected is not None and written != int(expected):
                 raise http.client.IncompleteRead(b"", int(expected) - written)
+            handle.flush()
+            if check and not check(partial):
+                raise UnexpectedContent(f"{url}: 期待した形式のファイルではない ({response.headers.get_content_type()})")
         return {
             "url": url,
             "sha256": digest.hexdigest(),

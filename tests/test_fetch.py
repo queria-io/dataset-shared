@@ -238,6 +238,28 @@ class FetchFileTest(unittest.TestCase):
             self.assertTrue(path.exists())
         self.assertEqual(second["sha256"], first["sha256"])
 
+    def test_skips_download_when_stored_as_asset(self):
+        url = self.route("/d.csv", _conditional(b"z\n", '"v1"'))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "d.csv"
+            first = fetch.fetch_file(url, path, **FAST)
+            path.unlink()
+            second = fetch.fetch_file(url, path, previous=first, stored=True, **FAST)
+            self.assertFalse(path.exists())
+        self.assertIs(second, first)
+
+    def test_stops_on_unexpected_content(self):
+        # 停止中のお知らせのページが、ファイルの URL で 200 で返ってくる
+        url = self.route("/e.zip", lambda h: _send(h, 200, b"<html></html>", {"Content-Type": "text/html"}))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "e.zip"
+            path.write_bytes(b"before")
+            with self.assertRaises(fetch.UnexpectedContent):
+                fetch.fetch_file(url, path, check=zipfile.is_zipfile, **FAST)
+            self.assertEqual(path.read_bytes(), b"before")
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+        self.assertEqual(self.server.hits["/e.zip"], 1)
+
 
 class ReplacingTest(unittest.TestCase):
     def setUp(self):
