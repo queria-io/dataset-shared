@@ -3,9 +3,12 @@
 実行: python -m unittest discover -s tests
 """
 
+import json
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -19,6 +22,30 @@ class LimitsTest(unittest.TestCase):
     def test_the_list_in_the_repository_is_read(self):
         text = (Path(__file__).resolve().parents[1] / "freshness.txt").read_text()
         self.assertEqual(check_freshness.limits(text)["e_stat"], 3)
+
+
+class ReadTest(unittest.TestCase):
+    V1 = {"refs/heads/main": b"a\n", "versions/a/version.json": b'{"created_at": "2026-12-01T00:00:00Z"}'}
+    V2 = {"datapackage.json": json.dumps({"resources": [{"created": "2026-12-03T00:00:00Z"}, {"created": "2026-12-05T00:00:00Z"}]}).encode()}
+
+    def read(self, files):
+        def get(url, _key):
+            name = url.removeprefix(f"{check_freshness.ROOT}/kkj/")
+            if name not in files:
+                raise urllib.error.URLError("not found")
+            return files[name]
+
+        with patch.object(check_freshness, "get", get):
+            return check_freshness.read("kkj", None).day
+
+    def test_the_latest_version_of_v1_or_v2(self):
+        self.assertEqual(self.read(self.V1), 1)
+        self.assertEqual(self.read(self.V2), 5)
+        self.assertEqual(self.read(self.V1 | self.V2), 5)
+
+    def test_neither_can_be_read(self):
+        with self.assertRaises(urllib.error.URLError):
+            self.read({})
 
 
 class LateTest(unittest.TestCase):

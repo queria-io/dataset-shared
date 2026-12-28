@@ -2,8 +2,8 @@
 
 README.md「公開が止まったとき」. A failed Apply is reported by the workflow that ran it,
 but a job that never started, a schedule that stopped and a build that is run by hand
-report nothing. This reads what was actually published: the date of the version each
-dataset's main points to on data.queria.io.
+report nothing. This reads what was actually published: the date of the latest version of
+each dataset on data.queria.io, in FDL v1 or v2.
 
 freshness.txt lists `<dataset> <days>` per line (# starts a comment). A dataset is late
 when its latest version is more than <days> days old. It is reported on the first day it
@@ -46,14 +46,36 @@ def get(url: str, key: str | None) -> bytes:
         return response.read()
 
 
-def read(name: str, key: str | None) -> datetime.datetime:
+def moment(text: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def v1(name: str, key: str | None) -> datetime.datetime:
     version = get(f"{ROOT}/{name}/refs/heads/main", key).decode().strip()
-    made = json.loads(get(f"{ROOT}/{name}/versions/{version}/version.json", key))["created_at"]
-    return datetime.datetime.fromisoformat(made.replace("Z", "+00:00"))
+    return moment(json.loads(get(f"{ROOT}/{name}/versions/{version}/version.json", key))["created_at"])
+
+
+def v2(name: str, key: str | None) -> datetime.datetime:
+    versions = json.loads(get(f"{ROOT}/{name}/datapackage.json", key))["resources"]
+    return max(moment(version["created"]) for version in versions)
+
+
+def read(name: str, key: str | None) -> datetime.datetime:
+    """The date of the latest version. A dataset is published as FDL v1, as v2 or as both,
+    and the files of v1 stay after its last version there."""
+    dates, errors = [], []
+    for published in (v2, v1):
+        try:
+            dates.append(published(name, key))
+        except (urllib.error.URLError, KeyError, ValueError) as error:
+            errors.append(error)
+    if not dates:
+        raise errors[-1]
+    return max(dates)
 
 
 def published_at(name: str) -> datetime.datetime | str:
-    """When the version main points to was made, or why the dataset cannot be read.
+    """When the latest version was made, or why the dataset cannot be read.
 
     A public dataset is read without the key first: a key that is wrong or has expired
     must not hide every dataset.
