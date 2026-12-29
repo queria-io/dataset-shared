@@ -105,10 +105,14 @@ def show(dataset, version, **options):
     )
     try:
         with urlopen(request, timeout=120) as answer:
-            answer.read()
+            warnings = json.load(answer).get("warnings", [])
     except HTTPError as error:
         reason = error.read().decode(errors="replace")
         raise RuntimeError(f"Queria does not show {version}: {error.code} {reason}") from None
+    for warning in warnings:
+        # A line break would end the annotation, and the rest could be read as a command.
+        line = " ".join(warning.split())
+        print(f"::warning::{line}" if in_actions() else f"warning: {line}")
 
 
 def client(auth):

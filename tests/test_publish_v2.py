@@ -102,7 +102,7 @@ class PublishTest(unittest.TestCase):
             patch.dict(os.environ, {"FDL_CONFIG": str(config)}, clear=True),
             patch.object(publish_v2.queria_token, "_github_oidc_token") as oidc,
             patch.object(publish_v2.queria_token, "_post", return_value=AUTH) as post,
-            patch.object(publish_v2, "urlopen") as opened,
+            patch.object(publish_v2, "urlopen", return_value=io.BytesIO(b'{"warnings": ["no license"]}')) as opened,
             patch("sys.stdout", new_callable=io.StringIO) as output,
         ):
             self.assertEqual(publish_v2.credentials("queria/shop"), AUTH)
@@ -118,8 +118,8 @@ class PublishTest(unittest.TestCase):
             "https://queria.io/api/datasets/queria/shop/store-credentials", {}, {"Authorization": "Bearer login"}
         )
         self.assertEqual(opened.call_args.args[0].get_header("Authorization"), "Bearer login")
-        # A terminal has no masks, so nothing may be printed.
-        self.assertEqual(output.getvalue(), "")
+        # A terminal has no masks, so nothing else may be printed.
+        self.assertEqual(output.getvalue(), "warning: no license\n")
 
     def test_queria_is_told_the_commit_only_if_asked(self):
         for readers in ("", "true"):
@@ -141,7 +141,7 @@ class PublishTest(unittest.TestCase):
             patch.object(publish_v2, "credentials", side_effect=RuntimeError("no v2")),
             patch.object(publish_v2, "local_token", return_value="login"),
             patch.object(publish_v2, "in_actions", return_value=False),
-            patch.object(publish_v2, "urlopen") as opened,
+            patch.object(publish_v2, "urlopen", return_value=io.BytesIO(b"{}")) as opened,
             self.assertRaisesRegex(RuntimeError, "no v2"),
         ):
             publish_v2.main(REMOTE, "version", "fdl")
@@ -153,9 +153,11 @@ class PublishTest(unittest.TestCase):
         with (
             patch.object(publish_v2.queria_token, "_github_oidc_token", return_value="jwt") as oidc,
             patch.object(publish_v2.queria_token, "_post", return_value={"token": "secret"}) as post,
+            patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}),
             patch.object(publish_v2, "urlopen") as opened,
             patch("sys.stdout", new_callable=io.StringIO) as output,
         ):
+            opened.return_value = io.BytesIO(b'{"ok": true, "warnings": ["no license\\n::error::x"]}')
             publish_v2.show("queria/shop", PARENT)
             refusal = publish_v2.HTTPError("", 409, "", {}, io.BytesIO(b"version_outdated"))
             opened.side_effect = refusal
@@ -163,7 +165,9 @@ class PublishTest(unittest.TestCase):
                 publish_v2.show("queria/shop", PARENT)
         oidc.assert_called_with("https://queria.io")
         post.assert_called_with("https://queria.io/api/oidc/github/token", {"token": "jwt"})
-        self.assertEqual(output.getvalue().splitlines()[0], "::add-mask::secret")
+        self.assertEqual(
+            output.getvalue().splitlines()[:2], ["::add-mask::secret", "::warning::no license ::error::x"]
+        )
         request = opened.call_args_list[0].args[0]
         self.assertEqual(request.full_url, "https://queria.io/api/datasets/queria/shop/publish")
         self.assertEqual(json.loads(request.data), {"version_id": PARENT})

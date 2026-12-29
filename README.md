@@ -38,7 +38,7 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `s
 
 リポジトリの Actions 変数 `FDL_V2` が `true` のときは、main の Apply で v1 を公開した後に、同じ Parquet を参照する v2 も公開します。`queria-io/places` は `PLACES_FDL_V2` でも有効になります。`POST /api/oidc/github/r2-credentials` がそのリポジトリとデータセットに認証情報を発行する設定が、先に必要です。無いと 403 で v2 の公開が失敗します。書き込みにはその場で取得した 1 時間の一時認証情報を使います。`fdl` は AWS の設定の `credential_process` として `publish_v2.py credentials <データセット>` を呼び、期限が切れる前に取り直します。`directory` で渡したデータセットは 1 つずつ公開します。`city_steps` の Apply では v2 を公開しません。
 
-Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true` にするまで v1 を読みます。`true` にして Apply を実行すると、v2 を公開した後に `POST /api/datasets/<handle>/<name>/publish` へ v2 のコミットの ID を送り、v2 に切り替えます。データが変わっていなくても切り替わります。送信に失敗したらビルドも失敗します。もう一度 Apply を実行すると、同じ ID を送り直します。
+Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true` にするまで v1 を読みます。`true` にして Apply を実行すると、v2 を公開した後に `POST /api/datasets/<handle>/<name>/publish` へ v2 のコミットの ID を送り、v2 に切り替えます。データが変わっていなくても切り替わります。送信に失敗したらビルドも失敗します。もう一度 Apply を実行すると、同じ ID を送り直します。Queria の応答に `warnings` があれば、警告としてログに出します。ビルドは失敗しません。
 
 v2 に切り替えた後で v1 に戻すときは、`FDL_V2_READERS` を `v1` にして Apply を実行します。v2 を公開する前に main の v1 のバージョンを送るので、v2 の公開に失敗しても v1 に戻ります。
 
