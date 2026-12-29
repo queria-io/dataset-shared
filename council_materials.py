@@ -73,6 +73,7 @@ MAX_PAGES = 500  # 1 つの会議でたどるページの上限
 SAMPLE_COUNCILS = 10  # FDL_WORKING が無い実行（ビルドの確認）で見る会議の数
 OCR_MAX_CHARS = 20  # 文字がこれより少ないページは文字認識にかける
 OCR_DPI = 200
+OCR_MAX_PIXELS = 32_000_000  # A1 を OCR_DPI で描いた大きさ。これより大きいページは解像度を下げる
 OCR_PAGES = 4  # 1 つのプロセスがまとめて文字認識するページの数。表の多いページは 1 ページに約 20 秒かかる
 LEADERS = re.compile(r"([\W_])\1{2,}")
 
@@ -503,6 +504,14 @@ def _ndlocr(*options: str) -> None:
         sys.argv = argv
 
 
+def ocr_dpi(width: float, height: float) -> int:
+    """ページの大きさ（ポイント）から決める、文字認識にかける画像の解像度。
+
+    画像の大きさは紙の面積に比例し、数メートル四方のページをそのまま描くとメモリが足りなくなる。
+    """
+    return max(1, min(OCR_DPI, int(72 * math.sqrt(OCR_MAX_PIXELS / (width * height)))))
+
+
 def ocr(path: Path, numbers: list[int]) -> dict[int, str]:
     """PDF のページ番号 → NDLOCR-Lite で読んだ文字。"""
     import pymupdf
@@ -515,7 +524,8 @@ def ocr(path: Path, numbers: list[int]) -> dict[int, str]:
         texts.mkdir()
         with pymupdf.open(path) as document:
             for number in numbers:
-                document[number - 1].get_pixmap(dpi=OCR_DPI).save(images / f"{number}.png")
+                page = document[number - 1]
+                page.get_pixmap(dpi=ocr_dpi(page.rect.width, page.rect.height)).save(images / f"{number}.png")
         _ndlocr("--sourcedir", str(images), "--output", str(texts), "--json-only")
         return {
             number: "\n".join(
@@ -615,8 +625,21 @@ def read_material(
     return kind, len(plain), pages if kind == "government" else []
 
 
-def _use_one_cpu(turn) -> None:
-    """1 つのプロセスが使う CPU を 1 つにする。文字認識は、決めないと全部の CPU を使って互いに待つ。"""
+def memory_share() -> int:
+    """PDF を読む 1 つのプロセスが使ってよいメモリ（バイト）。5 分の 1 を取得や書き込みに残し、CPU の数で分ける。"""
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") * 4 // 5 // (os.cpu_count() or 1)
+
+
+def _start_reader(turn, memory: int) -> None:
+    """PDF を読むプロセスの CPU を 1 つに、メモリを memory バイトまでにする。
+
+    文字認識は、決めないと全部の CPU を使って互いに待つ。メモリは、決めないと 1 つの PDF でマシンごと止まり、
+    その回に取り込んだ分がすべて失われる。超えたときは、その PDF だけが MemoryError になる。
+    """
+    if sys.platform == "linux":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_DATA, (memory, memory))
     if hasattr(os, "sched_setaffinity"):
         with turn.get_lock():
             number, turn.value = turn.value, turn.value + 1
@@ -639,7 +662,7 @@ class Readers:
     @staticmethod
     def _start() -> ProcessPoolExecutor:
         context = multiprocessing.get_context("spawn")
-        return ProcessPoolExecutor(os.cpu_count(), context, _use_one_cpu, (context.Value("i", 0),))
+        return ProcessPoolExecutor(os.cpu_count(), context, _start_reader, (context.Value("i", 0), memory_share()))
 
     def __call__(self, function: Callable, jobs: Sequence[tuple]) -> list:
         pool = self.pool
