@@ -13,6 +13,7 @@ import duckdb
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import check_description  # noqa: E402
+import check_shrink  # noqa: E402
 import fdl_read  # noqa: E402
 from check_description import Described, is_older, lost  # noqa: E402
 
@@ -53,7 +54,7 @@ class LostTest(unittest.TestCase):
 
 
 class CatalogTest(unittest.TestCase):
-    def test_compares_the_catalog_with_the_snapshot(self):
+    def test_compares_the_catalog_with_the_copy(self):
         with tempfile.TemporaryDirectory() as folder:
             working = f"{folder}/work.sqlite"
             con = duckdb.connect()
@@ -69,17 +70,21 @@ class CatalogTest(unittest.TestCase):
                 INSERT INTO lake._tabledoc.descriptions VALUES ('', '', '', 'ja', 'dataset', NULL), ('a', 't', '', 'ja', 'T', NULL), ('a', 't', 'i', 'ja', 'I', NULL);
                 """
             )
-            snapshot = con.execute("SELECT max(snapshot_id) FROM lake.snapshots()").fetchone()[0]
+            con.execute("DETACH lake")
+            before = check_shrink.copy(working)
+            con.execute(f"ATTACH 'ducklake:{working}' AS lake (META_TYPE 'sqlite')")
             con.execute("DELETE FROM lake._tabledoc.descriptions WHERE table_name = 't' AND column_name = ''")
+            # fdl push writes the catalog again, without its earlier snapshots.
+            con.execute("CALL ducklake_expire_snapshots('lake', older_than => now())")
             con.close()
             env = {"FDL_WORKING": working, "FDL_DATA_PATH": f"{folder}/data/", "FDL_ALLOW_SHRINK": ""}
             with mock.patch.dict(os.environ, env), mock.patch.object(fdl_read, "refresh"):
                 with self.assertRaises(SystemExit):
-                    check_description.main([str(snapshot)])
+                    check_description.main([before])
                 os.environ["FDL_ALLOW_SHRINK"] = "a.t"
-                check_description.main([str(snapshot)])
+                check_description.main([before])
                 os.environ["FDL_ALLOW_SHRINK"] = ""
-                check_description.main([str(snapshot + 1)])
+                check_description.main([working])
 
 
 class IsOlderTest(unittest.TestCase):

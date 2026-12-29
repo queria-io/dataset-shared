@@ -2,10 +2,11 @@
 
 README.md「行や値が大きく減ったとき」. A build can succeed while a table comes out
 nearly empty: an upstream file with only a header, a changed column name, a join that
-matches nothing. build-fdl.sh takes the working catalog's snapshot before the build
-(`snapshot`) and compares the catalog after the build with it (`check`), from DuckLake's
-own statistics (the rows of each data file and the nulls of each column), so no data
-file is read.
+matches nothing. build-fdl.sh copies the working catalog before the build (`copy`) and
+compares the catalog after the build with the copy (`check`), from DuckLake's own
+statistics (the rows of each data file and the nulls of each column), so no data file is
+read. It is a copy and not a snapshot of the working catalog: fdl push writes that file
+again, and a build that saves what it fetched (ingest.py) pushes in the middle.
 
 A table fails when
 - it held rows before and holds fewer than 80% of them now, or
@@ -21,8 +22,9 @@ A table the build dropped, a new table and a new column are not compared.
 FDL_ALLOW_SHRINK names the tables that may shrink in this build, as `schema.table`
 separated by spaces, or `*` for every table.
 
-Usage: python check_shrink.py snapshot
-       python check_shrink.py check <snapshot>
+Usage: python check_shrink.py copy            prints the path of the copy
+       python check_shrink.py check <copy>
+       python check_shrink.py snapshot        prints the number of the catalog's last snapshot
 The catalog is the SQLite file FDL_WORKING names.
 """
 
@@ -31,6 +33,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
+import tempfile
 
 ROWS_KEPT = 0.8
 NULLS_ADDED = 0.2
@@ -100,17 +103,32 @@ def shrunk(before: Stats, after: Stats, allowed: set[str]) -> list[str]:
     return found
 
 
-def connect() -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{os.environ['FDL_WORKING']}?mode=ro", uri=True)
+def connect(path: str) -> sqlite3.Connection:
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+
+def copy(path: str) -> str:
+    """Copy the catalog at ``path`` into a new folder. Returns the path of the copy."""
+    target = os.path.join(tempfile.mkdtemp(), "before.sqlite")
+    with connect(path) as source, sqlite3.connect(target) as held:
+        source.backup(held)
+    return target
+
+
+def last_snapshot(con: sqlite3.Connection) -> int:
+    return con.execute("SELECT max(snapshot_id) FROM ducklake_snapshot").fetchone()[0]
 
 
 def main(argv: list[str]) -> None:
-    con = connect()
-    latest = con.execute("SELECT max(snapshot_id) FROM ducklake_snapshot").fetchone()[0]
-    if argv == ["snapshot"]:
-        print(latest)
+    working = os.environ["FDL_WORKING"]
+    if argv == ["copy"]:
+        print(copy(working))
         return
-    found = shrunk(stats(con, int(argv[1])), stats(con, latest), set(os.environ.get("FDL_ALLOW_SHRINK", "").split()))
+    if argv == ["snapshot"]:
+        print(last_snapshot(connect(working)))
+        return
+    before, after = (stats(con, last_snapshot(con)) for con in map(connect, (argv[1], working)))
+    found = shrunk(before, after, set(os.environ.get("FDL_ALLOW_SHRINK", "").split()))
     if found:
         for line in found:
             print(f"::error::{line}")
@@ -122,6 +140,6 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["snapshot"] and not (len(sys.argv) == 3 and sys.argv[1] == "check"):
+    if sys.argv[1:] not in (["copy"], ["snapshot"]) and not (len(sys.argv) == 3 and sys.argv[1] == "check"):
         sys.exit(__doc__)
     main(sys.argv[1:])

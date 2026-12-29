@@ -75,6 +75,7 @@ export FDL_DATA_PATH="$FDL_SOURCE/tables/"
 QUERIA_USER_AGENT="${QUERIA_USER_AGENT:-queria-build/fdl-$FDL_CLI_VERSION}"
 export QUERIA_USER_AGENT
 before="$(python3 "$here/check_shrink.py" snapshot)"
+last="$(python3 "$here/check_shrink.py" copy)"
 
 # fdl reads the path, SQL and dependencies of each table in dbt's manifest. A build that ran no
 # dbt, because its source had nothing new, has none: dbt parse writes it, and build_v2.py takes
@@ -130,8 +131,8 @@ build() {
         shared drop_stale.py target/manifest.json "$name"
         shared check_names.py target/manifest.json "$name" ${NAMES_STRICT:+--strict}
     fi
-    python3 "$here/check_shrink.py" check "$before"
-    shared check_stats.py check "$before"
+    python3 "$here/check_shrink.py" check "$last"
+    shared check_stats.py check "$last"
     complete_manifest
 }
 
