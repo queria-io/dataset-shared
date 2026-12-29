@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.49.0"]
+# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.49.0", "pyyaml>=6,<7"]
 # ///
 """Publish the version that a build put on v1's main as FDL v2 too, on the same data files."""
 
@@ -25,6 +25,7 @@ from uuid import UUID
 
 import describe_v2
 import queria_token
+import upstreams
 
 QUERIA = "https://queria.io"
 EXCHANGE = QUERIA + "/api/oidc/github/r2-credentials"
@@ -375,9 +376,15 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     def fdl(*args, **extra):
         subprocess.run([binary, *args], cwd=root, env=plain | settings | extra, check=True)
 
-    # The definitions are public, so they need no credentials.
-    if config.get("fdl:definitions"):
-        subprocess.run([binary, "pin"], cwd=root, env=plain, check=True)
+    # What `pin` reads is public, so it needs no credentials.
+    built_from = upstreams.attached("profiles.yml", remote)
+    dbt = root / "target/manifest.json"
+    manifest = json.loads(dbt.read_bytes()) if dbt.is_file() else {"nodes": {}}
+    used = upstreams.declare(manifest, built_from)
+    upstreams.pin(lambda: subprocess.run([binary, "pin"], cwd=root, env=plain, check=True), package, used)
+    if used := {k: v for k, v in used.items() if k in upstreams.pinned(root / ".fdl")}:
+        dbt.write_text(json.dumps(manifest))
+        package.write_text(json.dumps(config | {"fdl:upstreams": used}))
     fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"])
     commit = (root / ".fdl/HEAD").read_text().strip()
     manifest = json.loads((root / ".fdl/commits" / commit / "datapackage.json").read_bytes())

@@ -41,6 +41,7 @@ from pathlib import Path
 import check_description
 import publish_v2
 import queria_token
+import upstreams
 
 STATE = Path(".fdl")
 #: The dataset directory that fdl commits.
@@ -147,6 +148,9 @@ def start():
     tables.mkdir(parents=True)
     STATE.mkdir(exist_ok=True)
     write_package(host)
+    # Before the build, which reads the versions of now.
+    candidates = upstreams.attached("profiles.yml", host.url)
+    upstreams.pin(lambda: host.fdl("pin"), SOURCE / "datapackage.json", candidates)
     entry, parent = publish_v2.restore_latest(SOURCE, name, host.read)
     if entry is None:
         catalog.create(WORKING, alias="lake", data_path=f"{tables}/")
@@ -308,6 +312,11 @@ def publish(message, since, meta_only):
     if dbt := (given.get("fdl:dbt") or {}).get("manifest"):
         published = {r["name"]: r["fdl:sql"] for r in tables_of(parent or {"resources": []}) if r.get("fdl:sql")}
         manifest = complete(json.loads(Path(dbt).read_bytes()), published)
+        others = upstreams.pinned(SOURCE / ".fdl")
+        upstreams.add_reads(manifest, others)
+        if used := upstreams.declare(manifest, others):
+            given["fdl:upstreams"] = used | (given.get("fdl:upstreams") or {})
+            (SOURCE / "datapackage.json").write_text(json.dumps(given, ensure_ascii=False))
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
     hide_internal(SOURCE, names)
@@ -316,8 +325,6 @@ def publish(message, since, meta_only):
         (SOURCE / "data").mkdir(exist_ok=True)
         (SOURCE / "data/assets").symlink_to(assets.resolve())
 
-    if given.get("fdl:definitions") or given.get("fdl:upstreams"):
-        host.fdl("pin")
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
     check(json.loads((SOURCE / ".fdl/commits" / commit / "datapackage.json").read_bytes()), parent, meta_only)
