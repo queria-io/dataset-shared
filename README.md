@@ -44,6 +44,8 @@ v2 に切り替えた後で v1 に戻すときは、`FDL_V2_READERS` を `v1` �
 
 `scripts/build-fdl.sh` が `scripts/publish_v2.py` を呼びます。説明は公開済みの v1 のカタログ（`_tabledoc`）から `scripts/describe_v2.py` が作るので、リポジトリのファイルを v2 の形に書き換える必要はありません。v2 の最新のコミットを検証して親に使い、v2 がまだ無ければ 1.0.0 から始めます。変更がなければ同じコミットを再公開します。データファイルは R2 に置いたまま、最新のコミットから変わったテーブルだけを `fdl commit --to` が R2 から読み、ハッシュとプロファイルを作ります。ダウンロードするのは、説明（`_tabledoc`）、README などの文書、v2 にまだ無い `asset: true` の列が指すファイルです。DuckLake のカタログの写しを v2 のコミットに残せないときと、読めないテーブルがあってプロファイルか主キーの検査が欠けたときは、公開せずに失敗します。
 
+SQL が読んだほかのデータセットのテーブルは、v2 の目録の `fdl:upstreams` に入ります。`scripts/upstreams.py` が、`profiles.yml` で ATTACH した data.queria.io のデータセットと、dbt がコンパイルした SQL から求めます。設定は要りません。v2 だけを公開するビルドは、始めたときのバージョンを記録します。v2 で公開していないデータセットと非公開のデータセットは、警告を出して記録から外します。Python のモデルが直接読むテーブルは記録しません。
+
 番号の定義（`entities`）と列の関係（`relations`）は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`entities` と、ほかのデータセットの定義を使うときの参照先（`fdl:definitions`）だけです。参照先は、公開のたびに `fdl pin` でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
 
 ```yaml
