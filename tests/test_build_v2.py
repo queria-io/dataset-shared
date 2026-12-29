@@ -82,6 +82,31 @@ class SourcesTest(Folder):
         self.assertEqual(written, [{"table": "_source.log", "hidden": True}])
 
 
+class CatalogTest(unittest.TestCase):
+    def test_delete_files_end_with_their_data_file(self):
+        import duckdb
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "metadata.db"
+            with duckdb.connect() as con:
+                con.execute(f"ATTACH 'ducklake:{path}' AS lake (DATA_PATH '{folder}/tables/', DATA_INLINING_ROW_LIMIT 0)")
+                for name in ("ended", "live"):
+                    con.execute(f"CREATE TABLE lake.{name} AS SELECT range AS i FROM range(5)")
+                    con.execute(f"DELETE FROM lake.{name} WHERE i < 2")
+                con.execute("DELETE FROM lake.ended")
+            build_v2.end_deletes(path)
+            with duckdb.connect(str(path)) as con:
+                self.assertEqual(
+                    con.execute(
+                        "SELECT table_name, x.end_snapshot IS NOT DISTINCT FROM d.end_snapshot FROM ducklake_delete_file x "
+                        "JOIN ducklake_data_file d USING (data_file_id) JOIN ducklake_table t ON t.table_id = d.table_id "
+                        "WHERE x.end_snapshot IS NULL OR table_name = 'ended' ORDER BY ALL"
+                    ).fetchall(),
+                    [("ended", True), ("live", True)],
+                )
+                self.assertEqual(con.execute("SELECT count(*) FROM ducklake_delete_file WHERE end_snapshot IS NULL").fetchone(), (1,))
+
+
 class StoreTest(Folder):
     def host(self):
         with patch.dict(os.environ, {"FDL_V2_STORE": str(self.top / "store")}):
@@ -135,9 +160,16 @@ class StoreTest(Folder):
 
 
 class CheckTest(Folder):
-    def check(self, made, parent=None, meta_only=False):
+    def check(self, made, parent=None, meta_only=False, python=frozenset()):
         with patch.object(build_v2.check_description, "is_older", return_value=False):
-            build_v2.check(made, parent, meta_only)
+            build_v2.check(made, parent, meta_only, python)
+
+    def test_only_tables_of_python_models_may_lose_their_sql(self):
+        nodes = {"p": {"resource_type": "model", "schema": "main", "name": "y", "alias": "x", "language": "python"}}
+        parent, made = manifest(table("main.x", **{"fdl:sql": "def model(dbt, session): ..."})), manifest(table("main.x"))
+        self.check(made, parent, python=build_v2.python_models({"nodes": nodes}))
+        with self.assertRaisesRegex(SystemExit, "main.x: lost its SQL"):
+            self.check(made, parent)
 
     def test_the_next_build_needs_the_catalog(self):
         with self.assertRaisesRegex(RuntimeError, "DuckLake catalog"):

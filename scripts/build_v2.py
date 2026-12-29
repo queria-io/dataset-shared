@@ -209,6 +209,15 @@ def complete(manifest, published):
     return manifest
 
 
+def python_models(manifest):
+    """The tables that Python models make. They have no SQL, so fdl keeps none for them."""
+    return {
+        f"{node.get('schema')}.{node.get('alias') or node.get('name')}"
+        for node in manifest["nodes"].values()
+        if node.get("resource_type") == "model" and node.get("language") == "python"
+    }
+
+
 def tables_of(manifest):
     return [r for r in manifest["resources"] if "fdl:files" in r]
 
@@ -235,8 +244,22 @@ def freeze(host):
     catalog.unpin_files(frozen, host.data + "tables/")
     if absolute := catalog.absolute_paths(frozen):
         raise RuntimeError(f"{len(absolute)} data files are outside the dataset, such as {absolute[0].path}")
+    end_deletes(frozen)
     catalog.fill_column_stats(frozen)
     return catalog.table_files(frozen, catalog.last_snapshot(WORKING))
+
+
+def end_deletes(frozen):
+    """End the delete files of data files that have ended. DuckLake leaves them open when the
+    last rows of a data file are deleted, and fdl does not commit a table with such a file."""
+    import duckdb
+
+    with duckdb.connect(str(frozen)) as con:
+        con.execute(
+            "UPDATE ducklake_delete_file AS x SET end_snapshot = greatest(d.end_snapshot, x.begin_snapshot) "
+            "FROM ducklake_data_file AS d "
+            "WHERE d.data_file_id = x.data_file_id AND x.end_snapshot IS NULL AND d.end_snapshot IS NOT NULL"
+        )
 
 
 def move_mixed(host, tables):
@@ -262,8 +285,9 @@ def same_rows(host, since):
     )
 
 
-def check(manifest, parent, meta_only):
-    """Stop before the push if the version would lack something."""
+def check(manifest, parent, meta_only, python=frozenset()):
+    """Stop before the push if the version would lack something. ``python`` names the tables
+    of Python models, which may lose the code that the v1 catalog kept as their SQL."""
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
     unread = [
@@ -284,8 +308,9 @@ def check(manifest, parent, meta_only):
     if left_out:
         raise RuntimeError(f"The version lacks documents that are in the repository: {', '.join(left_out)}")
     built = re.findall(r"^Built-From: ([0-9a-f]{40})$", parent.get("fdl:message") or "", re.M)
+    before = check_description.described_in(parent)
     lost = check_description.lost(
-        check_description.described_in(parent),
+        before._replace(sql=before.sql - python),
         check_description.described_in(manifest),
         set(os.environ.get("FDL_ALLOW_SHRINK", "").split()),
         check_description.is_older(built[-1] if built else ""),
@@ -309,6 +334,7 @@ def publish(message, since, meta_only):
 
     copy_sources(SOURCE)
     given = write_package(host)
+    python = set()
     if dbt := (given.get("fdl:dbt") or {}).get("manifest"):
         published = {r["name"]: r["fdl:sql"] for r in tables_of(parent or {"resources": []}) if r.get("fdl:sql")}
         manifest = complete(json.loads(Path(dbt).read_bytes()), published)
@@ -317,6 +343,7 @@ def publish(message, since, meta_only):
         if used := upstreams.declare(manifest, others):
             given["fdl:upstreams"] = used | (given.get("fdl:upstreams") or {})
             (SOURCE / "datapackage.json").write_text(json.dumps(given, ensure_ascii=False))
+        python = python_models(manifest)
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
     hide_internal(SOURCE, names)
@@ -327,7 +354,7 @@ def publish(message, since, meta_only):
 
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
-    check(json.loads((SOURCE / ".fdl/commits" / commit / "datapackage.json").read_bytes()), parent, meta_only)
+    check(json.loads((SOURCE / ".fdl/commits" / commit / "datapackage.json").read_bytes()), parent, meta_only, python)
     host.fdl("push", commit)
     host.fdl("publish", commit)
     if host.dataset:
