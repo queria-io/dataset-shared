@@ -131,6 +131,21 @@ class ReadersTest(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 run(time.sleep, [(1,)])
 
+    @unittest.skipUnless(sys.platform == "linux", "RLIMIT_DATA は Linux だけで効く")
+    def test_a_job_over_the_memory_limit_fails_alone(self):
+        with contextlib.closing(cm.Readers()) as run:
+            with self.assertRaises(MemoryError):
+                run(bytearray, [(2 * cm.memory_share(),)])
+            self.assertEqual(run(abs, [(-1,)]), [1])
+
+
+class OcrDpiTest(unittest.TestCase):
+    def test_large_pages_are_drawn_smaller(self):
+        self.assertEqual(cm.ocr_dpi(595, 842), cm.OCR_DPI)
+        self.assertEqual(cm.ocr_dpi(1684, 2384), cm.OCR_DPI)
+        side = 14400 / 72 * cm.ocr_dpi(14400, 14400)
+        self.assertLessEqual(side * side, cm.OCR_MAX_PIXELS)
+
 
 class ReadingVersionsTest(unittest.TestCase):
     def test_only_pdfs_with_ocr_are_read_again(self):

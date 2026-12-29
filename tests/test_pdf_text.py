@@ -53,6 +53,14 @@ class CidFontsTest(unittest.TestCase):
 
 
 class PdfPagesTest(unittest.TestCase):
+    def test_images_are_not_extracted(self):
+        page = pymupdf.open().new_page()
+        page.insert_text((50, 50), "text")
+        page.insert_image((50, 100, 150, 200), pixmap=pymupdf.Pixmap(pymupdf.csRGB, (0, 0, 10, 10)))
+        blocks = page.get_text("rawdict", flags=pdf_text.TEXT_FLAGS)["blocks"]
+        self.assertEqual([block["type"] for block in blocks], [0])
+        self.assertEqual(pdf_text.page_text(page, {}), ("text", 0))
+
     def test_pages(self):
         doc = pymupdf.open()
         for text in ("Page one", "Page two"):

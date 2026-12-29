@@ -31,6 +31,9 @@ PLAIN = ((0x20, 0x7F), (0xA0, 0x100), (0x2000, 0x2C00), (0x3000, 0x110000))
 CID_FONT_SHARE = 0.05
 HEX = re.compile(r"<([0-9a-fA-F]+)>")
 
+# rawdict の既定から画像を除く。画像も返させると、1 ページだけでメモリを 10 GB 以上使う PDF がある
+TEXT_FLAGS = pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+
 
 class Page(NamedTuple):
     page: int  # PDF の先頭から 1 始まり
@@ -87,7 +90,7 @@ def page_text(page: pymupdf.Page, cid_map: dict[int, str]) -> tuple[str, int]:
     """ページの本文と、CID から戻した文字の数を返す。"""
     lines = [
         line["spans"]
-        for block in page.get_text("rawdict")["blocks"]
+        for block in page.get_text("rawdict", flags=TEXT_FLAGS)["blocks"]
         for line in block.get("lines", [])
     ]
     fonts = cid_fonts(lines)
