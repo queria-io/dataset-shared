@@ -19,11 +19,12 @@ def hidden(resource):
 
 
 def unread(manifest):
-    """The tables that `fdl commit` could not read. It only warns of them."""
+    """The tables that `fdl commit` could not read. It only warns of them. An empty
+    `fdl:unchecked` says that all the keys were checked."""
     return [
         r["name"]
         for r in manifest["resources"]
-        if "fdl:unchecked" in r or (r.get("fdl:files") and not hidden(r) and "fdl:profile" not in r)
+        if r.get("fdl:unchecked") or (r.get("fdl:files") and not hidden(r) and "fdl:profile" not in r)
     ]
 
 

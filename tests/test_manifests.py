@@ -57,6 +57,11 @@ class ManifestsTest(unittest.TestCase):
         self.assertEqual(before, since)
         self.assertEqual(before.texts, {("main.sales", "ja"), ("main.sales", "en")})
 
+    def test_a_table_whose_keys_were_all_checked_is_read(self):
+        for unchecked, unread in (([], []), (["foreign_keys"], ["main.sales"])):
+            table = FILES | {"name": "main.sales", "fdl:profile": {}, "fdl:unchecked": unchecked}
+            self.assertEqual(manifests.unread({"resources": [table]}), unread)
+
     def test_translated_keywords_alone_describe_nothing(self):
         entry = {"fdl:translations": {"en": {"keywords": ["sales"]}}}
         self.assertEqual(manifests.languages(SINCE, entry), set())
