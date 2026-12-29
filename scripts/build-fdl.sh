@@ -297,8 +297,9 @@ if [ -n "${FDL_PUSH_VERSION:-}" ]; then
     exit 0
 fi
 
-# The last version, whose description the new one is compared with (check_description.py).
-last="$(python3 "$(dirname "$0")/check_shrink.py" snapshot)"
+# A copy of the catalog as the last version left it, to compare the new one with
+# (check_shrink.py, check_stats.py, check_description.py).
+last="$(python3 "$(dirname "$0")/check_shrink.py" copy)"
 last_built="$(uv run python "$(dirname "$0")/built_from.py" carry "$remote" | sed -n 's/^Built-From: //p')" || last_built=
 
 # A push to main that changed only the description and .github/ (a workflow only in
@@ -373,8 +374,6 @@ build() {
     fi
     # 前に手元で回した dbt の manifest を読まないように、ビルドの前に消す
     rm -f target/manifest.json
-    # The catalog as the last version left it, to compare the build's tables with (check_shrink.py).
-    before="$(python3 "$(dirname "$0")/check_shrink.py" snapshot)"
     if [ -n "$selected" ] && [ "$selected" != none ]; then
         echo "running only these dbt models: $selected"
         FDL_SELECT="$selected" uv run "$@"
@@ -390,10 +389,10 @@ build() {
     fi
     # A table that lost many of its rows or values since the last version stops the build
     # before fdl commit: FDL_ALLOW_SHRINK names the tables that may (README.md「行や値が大きく減ったとき」).
-    python3 "$(dirname "$0")/check_shrink.py" check "$before"
+    python3 "$(dirname "$0")/check_shrink.py" check "$last"
     # A file whose smallest or largest value the catalog holds wrongly makes queries lose rows, so it
     # stops the build before fdl commit (README.md「統計が実際の値と違うとき」).
-    uv run python "$(dirname "$0")/check_stats.py" check "$before"
+    uv run python "$(dirname "$0")/check_stats.py" check "$last"
     complete_manifest
     trailer="$(uv run python "$(dirname "$0")/built_from.py" trailer)"
 }

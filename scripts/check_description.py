@@ -2,8 +2,8 @@
 
 README.md「説明や表が消えたとき」. The description is written again for every version, so a
 build that hands tabledoc an incomplete manifest publishes good data without its titles,
-descriptions or SQL. build-fdl.sh takes the working catalog's snapshot after the clone
-(check_shrink.py snapshot) and runs this after `tabledoc load`.
+descriptions or SQL. build-fdl.sh copies the working catalog after the clone
+(check_shrink.py copy) and runs this after `tabledoc load`.
 
 The build fails when
 - a table that is still there lost its description, or those of all its columns, in a language it had;
@@ -15,7 +15,7 @@ The build fails when
 Schemas starting with _ are not compared. FDL_ALLOW_SHRINK names the tables that may lose
 these in this build, as check_shrink.py reads it.
 
-Usage: python check_description.py <snapshot> [<commit the last version was built from>]
+Usage: python check_description.py <copy> [<commit the last version was built from>]
 The catalog is the SQLite file FDL_WORKING names, attached with FDL_DATA_PATH.
 """
 
@@ -143,7 +143,6 @@ def main(argv: list[str]) -> None:
 
     from fdl_read import refresh
 
-    snapshot = int(argv[0])
     con = duckdb.connect()
     con.execute("INSTALL ducklake; LOAD ducklake; INSTALL sqlite; LOAD sqlite; INSTALL httpfs; LOAD httpfs")
     refresh(con)
@@ -152,8 +151,8 @@ def main(argv: list[str]) -> None:
         "META_TYPE 'sqlite', DATA_INLINING_ROW_LIMIT 0, READ_ONLY"
     )
     states = []
-    for at in (f", SNAPSHOT_VERSION {snapshot}", ""):
-        con.execute(f"ATTACH 'ducklake:{os.environ['FDL_WORKING']}' AS lake ({options}{at})")
+    for catalog in (argv[0], os.environ["FDL_WORKING"]):
+        con.execute(f"ATTACH 'ducklake:{catalog}' AS lake ({options})")
         states.append(described(con))
         con.execute("DETACH lake")
     before, after = states

@@ -33,7 +33,7 @@ COLUMNS = [
 ]
 
 
-def catalog(root: Path, stats: dict[int, tuple[str | None, str | None]], begin: int = 2) -> sqlite3.Connection:
+def catalog(root: Path, stats: dict[int, tuple[str | None, str | None]]) -> sqlite3.Connection:
     """main.prices の 1 ファイル（行グループ 3 つ）と、列ごとの最小値・最大値 ``stats`` を持つカタログ。"""
     folder = root / "main" / "prices"
     folder.mkdir(parents=True)
@@ -51,7 +51,7 @@ def catalog(root: Path, stats: dict[int, tuple[str | None, str | None]], begin: 
     con.execute("INSERT INTO ducklake_schema VALUES (1, 1, NULL, 'main', 'main/', 1)")
     con.execute("INSERT INTO ducklake_table VALUES (1, 1, NULL, 1, 'prices', 'prices/', 1)")
     con.executemany("INSERT INTO ducklake_column VALUES (?, 1, NULL, 1, ?, ?, NULL)", COLUMNS)
-    con.execute("INSERT INTO ducklake_data_file VALUES (1, 1, ?, NULL, 'a.parquet', 1)", [begin])
+    con.execute("INSERT INTO ducklake_data_file VALUES (1, 1, 2, NULL, 'a.parquet', 1)")
     con.executemany(
         "INSERT INTO ducklake_file_column_stats VALUES (1, 1, ?, ?, ?)",
         [(column, low, high) for column, (low, high) in stats.items()],
@@ -70,9 +70,9 @@ RIGHT = {
 
 
 class CheckTest(unittest.TestCase):
-    def check(self, stats, snapshot=1, begin=2):
+    def check(self, stats, held=()):
         with tempfile.TemporaryDirectory() as folder:
-            return check_stats.check(catalog(Path(folder), stats, begin), snapshot, f"{folder}/")
+            return check_stats.check(catalog(Path(folder), stats), {f"{folder}/{path}" for path in held}, f"{folder}/")
 
     def test_right_statistics_pass(self):
         self.assertEqual(self.check(RIGHT), ([], []))
@@ -93,13 +93,13 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(self.check({**RIGHT, 5: ("a", "b")}), ([], []))
 
     def test_files_of_earlier_versions_are_not_compared(self):
-        self.assertEqual(self.check({**RIGHT, 1: ("0.0000", "1.0000")}, snapshot=2, begin=2), ([], []))
+        self.assertEqual(self.check({**RIGHT, 1: ("0.0000", "1.0000")}, held=["main/prices/a.parquet"]), ([], []))
 
     def test_a_file_that_cannot_be_read_is_reported(self):
         with tempfile.TemporaryDirectory() as folder:
             con = catalog(Path(folder), RIGHT)
             (Path(folder) / "main" / "prices" / "a.parquet").unlink()
-            found, unread = check_stats.check(con, 1, f"{folder}/")
+            found, unread = check_stats.check(con, set(), f"{folder}/")
         self.assertEqual(found, [])
         self.assertEqual(len(unread), 1)
 

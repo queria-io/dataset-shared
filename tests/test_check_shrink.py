@@ -3,16 +3,21 @@
 実行: python -m unittest discover -s tests
 """
 
+import contextlib
+import os
 import sqlite3
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import check_shrink  # noqa: E402
 
 SCHEMA = """
+CREATE TABLE ducklake_snapshot (snapshot_id);
 CREATE TABLE ducklake_schema (schema_id, begin_snapshot, end_snapshot, schema_name);
 CREATE TABLE ducklake_table (table_id, begin_snapshot, end_snapshot, schema_id, table_name);
 CREATE TABLE ducklake_column (column_id, begin_snapshot, end_snapshot, table_id, column_name, parent_column);
@@ -93,6 +98,30 @@ class ShrunkTest(unittest.TestCase):
         after = {"a.t": (0, {}), "a.u": (0, {}), "_source.raw": (0, {})}
         self.assertEqual(check_shrink.shrunk(before, after, {"a.t"}), ["a.u: 100 rows -> 0 rows"])
         self.assertEqual(check_shrink.shrunk(before, after, {"*"}), [])
+
+
+class MainTest(unittest.TestCase):
+    def test_compares_with_the_copy_when_the_catalog_was_written_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            working = f"{folder}/work.sqlite"
+
+            def write(con):
+                con.commit()
+                with contextlib.closing(sqlite3.connect(working)) as target:
+                    con.backup(target)
+
+            before = catalog()
+            before.execute("INSERT INTO ducklake_snapshot VALUES (9)")
+            before.execute("UPDATE ducklake_data_file SET record_count = 1000 WHERE data_file_id = 2")
+            write(before)
+            copy = check_shrink.copy(working)
+            after = catalog()
+            after.execute("INSERT INTO ducklake_snapshot VALUES (2)")
+            write(after)
+            with mock.patch.dict(os.environ, {"FDL_WORKING": working, "FDL_ALLOW_SHRINK": ""}):
+                with self.assertRaises(SystemExit):
+                    check_shrink.main(["check", copy])
+                check_shrink.main(["check", working])
 
 
 if __name__ == "__main__":

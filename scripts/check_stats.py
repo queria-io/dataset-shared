@@ -14,9 +14,10 @@ numbers, floating point numbers, decimals and dates. A column whose footer has a
 group without statistics is not compared, and neither is a file that cannot be read
 (a warning is printed).
 
-Usage: python check_stats.py check <snapshot>
-<snapshot> is the catalog's snapshot before the build (check_shrink.py snapshot). The
-catalog is the SQLite file FDL_WORKING names, and the files are under FDL_DATA_PATH.
+Usage: python check_stats.py check <copy>
+<copy> is a copy of the catalog from before the build (check_shrink.py copy): the files it
+lacks are the ones the build wrote. The catalog is the SQLite file FDL_WORKING names, and
+the files are under FDL_DATA_PATH.
 """
 
 from __future__ import annotations
@@ -53,7 +54,7 @@ SELECT f.data_file_id, s.schema_name || '.' || t.table_name,
 FROM ducklake_data_file AS f
 JOIN ducklake_table AS t ON t.table_id = f.table_id AND t.end_snapshot IS NULL
 JOIN ducklake_schema AS s ON s.schema_id = t.schema_id AND s.end_snapshot IS NULL
-WHERE f.end_snapshot IS NULL AND f.begin_snapshot > :snapshot
+WHERE f.end_snapshot IS NULL
 ORDER BY 2, 1
 """
 
@@ -103,11 +104,17 @@ def wrong(con: duckdb.DuckDBPyConnection, path: str, columns: list[tuple[str, st
     return found
 
 
-def check(catalog: sqlite3.Connection, snapshot: int, root: str) -> tuple[list[str], list[str]]:
-    """(the wrong columns, the files that could not be read) of the files written after ``snapshot``."""
+def paths(catalog: sqlite3.Connection, root: str) -> set[str]:
+    return {path for _, _, path in catalog.execute(FILES, {"root": root})}
+
+
+def check(catalog: sqlite3.Connection, held: set[str], root: str) -> tuple[list[str], list[str]]:
+    """(the wrong columns, the files that could not be read) of the files not in ``held``."""
     con = duckdb.connect()
     found, unread = [], []
-    for file_id, table, path in catalog.execute(FILES, {"snapshot": snapshot, "root": root}).fetchall():
+    for file_id, table, path in catalog.execute(FILES, {"root": root}).fetchall():
+        if path in held:
+            continue
         columns = catalog.execute(COLUMNS, [file_id]).fetchall()
         try:
             lines = wrong(con, path, columns)
@@ -119,9 +126,10 @@ def check(catalog: sqlite3.Connection, snapshot: int, root: str) -> tuple[list[s
 
 
 def main(argv: list[str]) -> None:
-    catalog = sqlite3.connect(f"file:{os.environ['FDL_WORKING']}?mode=ro", uri=True)
+    before, catalog = (sqlite3.connect(f"file:{path}?mode=ro", uri=True) for path in (argv[1], os.environ["FDL_WORKING"]))
     root = os.environ["FDL_DATA_PATH"]
-    found, unread = check(catalog, int(argv[1]), root if root.endswith("/") else root + "/")
+    root = root if root.endswith("/") else root + "/"
+    found, unread = check(catalog, paths(before, root), root)
     for line in unread:
         print(f"::warning::statistics not compared: {line}")
     if found:
