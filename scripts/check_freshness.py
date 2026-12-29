@@ -57,7 +57,8 @@ def v1(name: str, key: str | None) -> datetime.datetime:
 
 def v2(name: str, key: str | None) -> datetime.datetime:
     versions = json.loads(get(f"{ROOT}/{name}/datapackage.json", key))["resources"]
-    return max(moment(version["created"]) for version in versions)
+    # A withdrawn version may have no date.
+    return max(moment(version["created"]) for version in versions if "fdl:withdrawn" not in version)
 
 
 def read(name: str, key: str | None) -> datetime.datetime:

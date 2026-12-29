@@ -1,10 +1,13 @@
 """Tests of check_fdl.py and of the v2 files in check_descriptions.py."""
 
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -61,6 +64,17 @@ class CheckFdlTest(Files):
         self.assertIn("models/orders.fdl.md: the file: ", table)
         self.assertIn("colums", table)
         self.assertIn("schemas/main.fdl.yml: title: ", described)
+
+    def test_takes_the_schemas_that_the_fdl_of_the_apply_has(self):
+        for served in ("table/v1.json", "v2/table.json"):
+
+            def answer(url, timeout, served=served):
+                if not url.endswith(f"/schemas/{served}"):
+                    raise HTTPError(url, 404, "Not Found", None, None)
+                return io.BytesIO(json.dumps({"$id": served}).encode())
+
+            with self.subTest(served), patch.object(check_fdl, "urlopen", answer):
+                self.assertEqual(check_fdl.download("table"), {"$id": served})
 
     def test_the_version_is_the_one_that_the_apply_downloads(self):
         self.assertRegex(check_fdl.tag(), r"^cli-v2\.")

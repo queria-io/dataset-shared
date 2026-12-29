@@ -193,6 +193,7 @@ class CheckTest(Folder):
         unread = table("main.x")
         del unread["fdl:profile"]
         self.check(manifest(unread | {"hidden": True}))
+        self.check(manifest(unread | {"fdl:hidden": True}))
         self.check(manifest(unread | {"fdl:files": []}))
         self.check(manifest(unread), meta_only=True)
         with self.assertRaisesRegex(RuntimeError, "main.x"):

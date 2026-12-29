@@ -43,6 +43,12 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(self.read(self.V2), 5)
         self.assertEqual(self.read(self.V1 | self.V2), 5)
 
+    def test_withdrawn_versions_do_not_count(self):
+        listed = json.loads(self.V2["datapackage.json"])["resources"]
+        for withdrawn in ({}, {"created": "2026-12-09T00:00:00Z"}):
+            versions = {"resources": [*listed, withdrawn | {"fdl:withdrawn": "wrong"}]}
+            self.assertEqual(self.read(self.V1 | {"datapackage.json": json.dumps(versions).encode()}), 5)
+
     def test_neither_can_be_read(self):
         with self.assertRaises(urllib.error.URLError):
             self.read({})

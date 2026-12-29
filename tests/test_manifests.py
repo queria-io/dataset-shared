@@ -1,0 +1,71 @@
+"""Tests of manifests.py and of what check_description.py takes from a manifest."""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import check_description  # noqa: E402
+import manifests  # noqa: E402
+
+FILES = {"fdl:files": [{"path": "tables/a.parquet"}]}
+# One dataset, as fdl wrote it before 2.0.0 and as it does since.
+BEFORE = {
+    "fdl:id": "a",
+    "language": "ja",
+    "resources": [
+        FILES
+        | {
+            "name": "main.sales",
+            "title": {"ja": "売上", "en": "Sales"},
+            "fdl:sql": "SELECT 1",
+            "schema": {"fields": [{"name": "id", "title": "番号"}, {"name": "n", "description": {"en": "Number"}}]},
+        },
+        FILES | {"name": "main.raw", "hidden": True, "schema": {"fields": []}},
+    ],
+}
+SINCE = {
+    "id": "a",
+    "languages": ["ja", "en"],
+    "resources": [
+        FILES
+        | {
+            "name": "main.sales",
+            "title": "売上",
+            "fdl:translations": {"en": {"title": "Sales", "keywords": ["sales"]}},
+            "fdl:sql": "SELECT 1",
+            "schema": {
+                "fields": [
+                    {"name": "id", "title": "番号"},
+                    {"name": "n", "fdl:translations": {"en": {"description": "Number"}}},
+                ]
+            },
+        },
+        FILES | {"name": "main.raw", "fdl:hidden": True, "schema": {"fields": []}},
+    ],
+}
+
+
+class ManifestsTest(unittest.TestCase):
+    def test_both_forms_say_the_same(self):
+        for manifest in (BEFORE, SINCE):
+            self.assertEqual(manifests.dataset_id(manifest), "a")
+            self.assertEqual([manifests.hidden(r) for r in manifest["resources"]], [False, True])
+            self.assertEqual(manifests.unread(manifest), ["main.sales"])
+        before, since = map(check_description.described_in, (BEFORE, SINCE))
+        self.assertEqual(before, since)
+        self.assertEqual(before.texts, {("main.sales", "ja"), ("main.sales", "en")})
+
+    def test_a_table_whose_keys_were_all_checked_is_read(self):
+        for unchecked, unread in (([], []), (["foreign_keys"], ["main.sales"])):
+            table = FILES | {"name": "main.sales", "fdl:profile": {}, "fdl:unchecked": unchecked}
+            self.assertEqual(manifests.unread({"resources": [table]}), unread)
+
+    def test_translated_keywords_alone_describe_nothing(self):
+        entry = {"fdl:translations": {"en": {"keywords": ["sales"]}}}
+        self.assertEqual(manifests.languages(SINCE, entry), set())
+
+
+if __name__ == "__main__":
+    unittest.main()
