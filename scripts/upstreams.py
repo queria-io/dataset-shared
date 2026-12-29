@@ -6,6 +6,7 @@ profiles.yml attaches it under, as `<alias>.<schema>.<table>`. FDL v2 takes them
 """
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -17,6 +18,12 @@ import yaml
 UPSTREAMS = "fdl:upstreams"
 DEFINITIONS = "fdl:definitions"
 DATASET = re.compile(r"https://data\.queria\.io/datasets/[a-z0-9_-]+/[a-z0-9_-]+/")
+ENV_VAR = re.compile(r"""\{\{\s*env_var\(\s*(['"])(\w+)\1\s*(?:,\s*(['"])(.*?)\3\s*)?\)\s*\}\}""")
+
+
+def rendered(text):
+    """`text` with each `{{ env_var('NAME', 'default') }}` replaced, as dbt does."""
+    return ENV_VAR.sub(lambda found: os.environ.get(found[2], found[4] or ""), text)
 
 
 def attached(profiles, own):
@@ -28,7 +35,7 @@ def attached(profiles, own):
         outputs = profile.get("outputs") if isinstance(profile, dict) else None
         for target in (outputs or {}).values():
             for attach in target.get("attach") or []:
-                url = DATASET.search(str(attach.get("path")))
+                url = DATASET.search(rendered(str(attach.get("path"))))
                 if url and url[0] != own and attach.get("alias"):
                     found[attach["alias"]] = url[0]
     return found

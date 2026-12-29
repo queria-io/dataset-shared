@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -40,6 +41,17 @@ class UpstreamsTest(unittest.TestCase):
         profiles.write_text(PROFILES)
         self.assertEqual(upstreams.attached(profiles, f"{BASE}/shop/"), {"poi": f"{BASE}/poi/"})
         self.assertEqual(upstreams.attached(self.root / "none.yml", ""), {})
+
+    def test_the_path_may_use_environment_variables(self):
+        profiles = self.root / "profiles.yml"
+        attach = [
+            {"path": f"ducklake:{{{{ env_var('UPSTREAM_CATALOGS', '{BASE}') }}}}/e_stat/metadata.db", "alias": "e_stat"},
+            {"path": "ducklake:{{ env_var('UPSTREAM_CODH') }}", "alias": "codh"},
+        ]
+        profiles.write_text(json.dumps({"shop": {"outputs": {"dev": {"attach": attach}}}}))
+        with patch.dict("os.environ", {"UPSTREAM_CODH": f"{BASE}/codh/versions/1/metadata.db"}):
+            found = upstreams.attached(profiles, f"{BASE}/shop/")
+        self.assertEqual(found, {"e_stat": f"{BASE}/e_stat/", "codh": f"{BASE}/codh/"})
 
     def pin(self, package, candidates, unreadable=()):
         """What each run of `fdl pin` was asked for."""
