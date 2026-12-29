@@ -276,9 +276,14 @@ def same_rows(host, since):
 
     if os.environ.get("FDL_ALLOW_EMPTY") == "1" or not PARENT.exists():
         return False
-    return catalog.same_contents(
-        WORKING, since, data_path=f"{(SOURCE / 'tables').resolve()}/", setup=host.secrets()
-    )
+    try:
+        return catalog.same_contents(
+            WORKING, since, data_path=f"{(SOURCE / 'tables').resolve()}/", setup=host.secrets()
+        )
+    except catalog.CatalogError as error:
+        # As fdl commit does: a table too large to compare in memory is published.
+        print(f"warning: could not tell whether anything changed ({error}); publishing", file=sys.stderr)
+        return False
 
 
 def check(manifest, parent, meta_only, python=frozenset()):

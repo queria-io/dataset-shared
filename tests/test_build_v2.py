@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -153,6 +153,20 @@ class StoreTest(Folder):
         for env in others:
             self.assertEqual(env["FDL_TOKEN"], "login")
             self.assertLessEqual(host.settings.items(), env.items())
+
+    def test_tables_that_cannot_be_compared_are_published(self):
+        from fdl import catalog
+
+        parent = self.top / "parent.json"
+        parent.write_text("{}")
+        host = Mock(**{"secrets.return_value": []})
+        for result, same in ((catalog.CatalogError("Out of Memory Error"), False), ([True], True)):
+            with (
+                patch.object(build_v2, "PARENT", parent),
+                patch.object(catalog, "same_contents", side_effect=result),
+                patch("sys.stderr"),
+            ):
+                self.assertIs(build_v2.same_rows(host, 1), same)
 
     def test_only_datasets_on_queria(self):
         with patch.dict(os.environ, {"FDL_REMOTE": "https://example.com/a/"}), self.assertRaisesRegex(ValueError, "Not a dataset"):
