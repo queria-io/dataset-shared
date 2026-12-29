@@ -4,7 +4,6 @@ import json
 
 import duckdb
 
-SCHEMA = "https://fdl.queria.io/schemas/{}/v1.json"
 DATASET = ("homepage", "repository", "language", "update_frequency")
 # The code systems of Japan that v1 descriptions name without the country.
 JAPAN = {"prefecture", "city", "town", "small_area", "mesh", "postal_code", "legal_entity"}
@@ -147,7 +146,6 @@ def convert(found, views):
         for r in sorted(found["contributors"], key=lambda r: r["position"])
     ]
     package = {
-        "$schema": SCHEMA.format("dataset"),
         "name": values["name"],
         **texts.get(("", "", ""), {}),
         **{k: values[k] for k in DATASET if values.get(k)},
@@ -168,7 +166,7 @@ def convert(found, views):
             record["hidden"] = row["hidden"]
         record.update(listed_documents((name, "")))
         if record:
-            files[f"schemas/{name}.fdl.yml"] = {"$schema": SCHEMA.format("schema"), "schema": name, **record}
+            files[f"schemas/{name}.fdl.yml"] = {"schema": name, **record}
 
     columns = {}
     for row in found["columns"]:
@@ -207,7 +205,6 @@ def convert(found, views):
         }
         if record:
             files["descriptions/{}/{}.fdl.yml".format(*at)] = {
-                "$schema": SCHEMA.format("table"),
                 "table": ".".join(at),
                 **record,
             }

@@ -26,6 +26,8 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+import manifests
+
 SQL_LOST = 0.5
 #: The language tabledoc gives a text written without one.
 UNKNOWN = "und"
@@ -76,13 +78,7 @@ def described_in(manifest: dict) -> Described:
     """What the manifest of an FDL v2 commit says of its tables."""
 
     def languages(entry: dict) -> set[str]:
-        texts = (entry.get(key) for key in ("title", "description"))
-        return {
-            language
-            for text in texts
-            if text
-            for language in (text if isinstance(text, dict) else {manifest.get("language") or UNKNOWN: text})
-        }
+        return {language or UNKNOWN for language in manifests.languages(manifest, entry)}
 
     tables = {
         r["name"]: r for r in manifest["resources"] if "fdl:files" in r and not r["name"].startswith("_")

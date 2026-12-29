@@ -83,7 +83,6 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(files["schemas/main.fdl.yml"]["title"], {"ja": "全体"})
         self.assertEqual(files["schemas/main.fdl.yml"]["documents"], ["main/README.md"])
         table = files["descriptions/main/sales.fdl.yml"]
-        table.pop("$schema")
         self.assertEqual(
             table,
             {

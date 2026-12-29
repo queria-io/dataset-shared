@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 import describe_v2
+import manifests
 import queria_token
 import upstreams
 
@@ -181,7 +182,7 @@ def restore_latest(root, name, read):
     if entry is None:
         return None, None
     commit = str(UUID(entry["fdl:commit"]))
-    if entry["path"] != f"commits/{commit}.json":
+    if entry["path"] not in manifests.paths(commit):
         raise ValueError("Unexpected commit path")
     raw = read(entry["path"])
     if entry["hash"] != "sha256:" + hashlib.sha256(raw).hexdigest():
@@ -323,7 +324,7 @@ def prepare(root, remote, name, version, auth, parent, fetch, media):
     package, files = describe_v2.convert(found, views)
     if package["name"] != name:
         raise ValueError(f"The description names {package['name']}, not {name}")
-    package["fdl:id"] = parent["fdl:id"] if parent else new_id()
+    package["fdl:id"] = manifests.dataset_id(parent) if parent else new_id()
     package["fdl:ducklake"] = {"catalog": frozen.name, "path": "tables/"}
     describe_v2.write(root, add_own(root, package, Path.cwd()), files)
     download_documents(root, found["files"], fetch)
@@ -394,14 +395,8 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     manifest = json.loads((root / ".fdl/commits" / commit / "datapackage.json").read_bytes())
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
-    # `fdl commit` only warns if it cannot read a table, and the next run finds nothing
-    # to commit, so such a version would stay.
-    unread = [
-        r["name"]
-        for r in manifest["resources"]
-        if "fdl:unchecked" in r or (r.get("fdl:files") and not r.get("hidden") and "fdl:profile" not in r)
-    ]
-    if unread:
+    # The next run finds nothing to commit, so such a version would stay.
+    if unread := manifests.unread(manifest):
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     # `fdl commit` leaves out a file that nothing describes or links to.
     hashes = {r["name"]: r.get("hash") for r in manifest["resources"]}

@@ -212,11 +212,19 @@ class PublishTest(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True), self.assertRaises(RuntimeError):
             publish_v2.credentials("queria/shop")
 
+    def test_the_latest_version_is_read_from_either_place(self):
+        for path in (f"commits/{PARENT}.json", f"datapackage-{PARENT}.json"):
+            with self.subTest(path), tempfile.TemporaryDirectory() as root, patch.dict(self.entry, {"path": path}):
+                entry, _ = publish_v2.restore_latest(Path(root), "shop", self.read)
+                self.assertEqual(entry["path"], path)
+                self.assertEqual((Path(root) / ".fdl/HEAD").read_text().strip(), PARENT)
+
     def test_invalid_parent_never_initializes_a_new_history(self):
         for change in (
             {"hash": "sha256:bad"},
             {"fdl:withdrawn": True},
             {"path": "../other"},
+            {"path": "datapackage-01a2a051-0000-7000-8000-000000000000.json"},
         ):
             with patch.dict(self.entry, change), self.assertRaises(ValueError):
                 publish_v2.restore_latest(self.root, "shop", self.read)
@@ -265,7 +273,7 @@ class PublishTest(unittest.TestCase):
             "    return keys | {'session_token': until.isoformat(), 'expires_at': until.isoformat()}\n"
         )
         scripts = Path(publish_v2.__file__).parent
-        for name in ("publish_v2.py", "describe_v2.py", "upstreams.py"):
+        for name in ("publish_v2.py", "describe_v2.py", "manifests.py", "upstreams.py"):
             (self.root / name).write_bytes((scripts / name).read_bytes())
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a b")))
         with patch.object(publish_v2, "__file__", str(self.root / "publish_v2.py")):
@@ -456,7 +464,11 @@ class PublishTest(unittest.TestCase):
     def test_known_files_are_those_of_the_latest_version(self):
         resources = [{"name": "main.photos"}, {"path": "assets/a", "fdl:role": "asset"}, {"path": "assets/b"}]
         column = {"schema_name": "main", "table_name": "photos", "column_name": "photo", "asset": True}
-        for parent, known in ((None, set()), ({"fdl:id": DATASET_ID, "resources": resources}, {"a"})):
+        for parent, known in (
+            (None, set()),
+            ({"fdl:id": DATASET_ID, "resources": resources}, {"a"}),
+            ({"id": DATASET_ID, "resources": resources}, {"a"}),
+        ):
             with (
                 self.subTest(known),
                 patch.object(publish_v2, "connect"),

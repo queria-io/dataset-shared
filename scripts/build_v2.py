@@ -39,6 +39,7 @@ from functools import cache
 from pathlib import Path
 
 import check_description
+import manifests
 import publish_v2
 import queria_token
 import upstreams
@@ -295,11 +296,7 @@ def check(manifest, parent, meta_only, python=frozenset()):
     of Python models, which may lose the code that the v1 catalog kept as their SQL."""
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
-    unread = [
-        r["name"]
-        for r in tables_of(manifest)
-        if "fdl:unchecked" in r or (r["fdl:files"] and not r.get("hidden") and "fdl:profile" not in r)
-    ]
+    unread = manifests.unread(manifest)
     if unread and not meta_only:
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     if not parent:

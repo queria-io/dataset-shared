@@ -15,6 +15,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import fdl_files
@@ -23,7 +24,7 @@ from referencing import Registry, Resource
 
 SYNC = Path(__file__).resolve().parents[1] / ".github/workflows/sync.yml"
 KINDS = ("dataset", "schema", "table")
-SCHEMAS = "https://raw.githubusercontent.com/queria-io/fdl/{tag}/crates/fdl/schemas/{kind}/v1.json"
+SCHEMAS = "https://raw.githubusercontent.com/queria-io/fdl/{tag}/crates/fdl/schemas/{path}"
 
 
 def tag() -> str:
@@ -34,8 +35,17 @@ def tag() -> str:
 
 
 def download(kind: str) -> dict:
-    with urlopen(SCHEMAS.format(tag=tag(), kind=kind), timeout=60) as answer:
-        return json.load(answer)
+    def get(path: str) -> dict:
+        with urlopen(SCHEMAS.format(tag=tag(), path=path), timeout=60) as answer:
+            return json.load(answer)
+
+    try:
+        # The alpha versions of fdl check these, and also hold those of v2/ before they use them.
+        return get(f"{kind}/v1.json")
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        return get(f"v2/{kind}.json")
 
 
 def problems(root: Path, schema_of) -> list[str]:
