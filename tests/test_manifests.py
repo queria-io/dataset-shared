@@ -1,6 +1,7 @@
 """Tests of manifests.py and of what check_description.py takes from a manifest."""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -61,6 +62,24 @@ class ManifestsTest(unittest.TestCase):
         for unchecked, unread in (([], []), (["foreign_keys"], ["main.sales"])):
             table = FILES | {"name": "main.sales", "fdl:profile": {}, "fdl:unchecked": unchecked}
             self.assertEqual(manifests.unread({"resources": [table]}), unread)
+
+    def test_the_schemas_of_2_0_0_are_named(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "models").mkdir()
+            texts = {
+                "datapackage.json": '{"$schema": "https://fdl.queria.io/schemas/%s.json"}',
+                "models/a.fdl.yml": "$schema: https://fdl.queria.io/schemas/%s.json\ntable: main.a\n",
+                "models/b.fdl.md": "---\n$schema: https://fdl.queria.io/schemas/%s.json\n---\n",
+            }
+            kinds = dict(zip(texts, ("dataset", "table", "schema"), strict=True))
+            for name, text in texts.items():
+                (root / name).write_text(text % f"{kinds[name]}/v1")
+            # What a repository already names stays.
+            for _ in range(2):
+                manifests.name_schemas(root)
+                for name, text in texts.items():
+                    self.assertEqual((root / name).read_text(), text % f"v2/{kinds[name]}")
 
     def test_translated_keywords_alone_describe_nothing(self):
         entry = {"fdl:translations": {"en": {"keywords": ["sales"]}}}

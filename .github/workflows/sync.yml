@@ -397,13 +397,15 @@ jobs:
           (vars.FDL_V2 == 'true' || vars.PLACES_FDL_V2 == 'true')
         continue-on-error: true
         env:
-          FDL_URL: https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.8/fdl-x86_64-unknown-linux-gnu.tar.gz
-          FDL_SHA256: fd72e601743a460e693727ecf2524d2cfb6168d55d2a17cf36826fe3ee22d070
+          # 新しいバージョンを 1 つのリポで先に試すときは、そのリポの変数で両方を指定する
+          FDL_VERSION: ${{ vars.FDL_V2_VERSION || '2.0.0-alpha.8' }}
+          FDL_SHA256: ${{ vars.FDL_V2_SHA256 || 'fd72e601743a460e693727ecf2524d2cfb6168d55d2a17cf36826fe3ee22d070' }}
         run: |
           dir="$RUNNER_TEMP/fdl-v2"
           echo "path=$dir/fdl" >> "$GITHUB_OUTPUT"
           mkdir -p "$dir"
-          curl -fsSL --retry 5 -o "$dir/fdl.tar.gz" "$FDL_URL"
+          curl -fsSL --retry 5 -o "$dir/fdl.tar.gz" \
+            "https://github.com/queria-io/fdl/releases/download/cli-v$FDL_VERSION/fdl-x86_64-unknown-linux-gnu.tar.gz"
           echo "$FDL_SHA256  $dir/fdl.tar.gz" | sha256sum -c -
           tar -xzf "$dir/fdl.tar.gz" -C "$dir" fdl
 

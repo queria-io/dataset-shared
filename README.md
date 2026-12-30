@@ -38,15 +38,17 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `s
 
 リポジトリの Actions 変数 `FDL_V2` が `true` のときは、main の Apply で v1 を公開した後に、同じ Parquet を参照する v2 も公開します。`queria-io/places` は `PLACES_FDL_V2` でも有効になります。`POST /api/oidc/github/r2-credentials` がそのリポジトリとデータセットに認証情報を発行する設定が、先に必要です。無いと 403 で v2 の公開が失敗します。書き込みにはその場で取得した 1 時間の一時認証情報を使います。`fdl` は AWS の設定の `credential_process` として `publish_v2.py credentials <データセット>` を呼び、期限が切れる前に取り直します。`directory` で渡したデータセットは 1 つずつ公開します。`city_steps` の Apply では v2 を公開しません。
 
+v2 を公開する fdl のバージョンは `sync.yml` が決めます。1 つのリポジトリだけ別のバージョンで試すときは、そのリポジトリの Actions 変数 `FDL_V2_VERSION` にバージョン（例: `2.0.0-rc.1`）、`FDL_V2_SHA256` に `fdl-x86_64-unknown-linux-gnu.tar.gz` の SHA-256 を設定します。片方だけを設定すると、取得したファイルの SHA-256 が合わず、v2 の公開が失敗します。両方の変数を消すと、`sync.yml` のバージョンに戻ります。2.0.0-alpha.9 より後の fdl を使うときは、説明の `$schema` を、コミットする写しの中で 2.0.0 の URL に置き換えます。リポジトリのファイルは変わりません。
+
 Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true` にするまで v1 を読みます。`true` にして Apply を実行すると、v2 を公開した後に `POST /api/datasets/<handle>/<name>/publish` へ v2 のコミットの ID を送り、v2 に切り替えます。データが変わっていなくても切り替わります。送信に失敗したらビルドも失敗します。もう一度 Apply を実行すると、同じ ID を送り直します。Queria の応答に `warnings` があれば、警告としてログに出します。ビルドは失敗しません。
 
 v2 に切り替えた後で v1 に戻すときは、`FDL_V2_READERS` を `v1` にして Apply を実行します。v2 を公開する前に main の v1 のバージョンを送るので、v2 の公開に失敗しても v1 に戻ります。
 
 `scripts/build-fdl.sh` が `scripts/publish_v2.py` を呼びます。説明は公開済みの v1 のカタログ（`_tabledoc`）から `scripts/describe_v2.py` が作るので、リポジトリのファイルを v2 の形に書き換える必要はありません。v2 の最新のコミットを検証して親に使い、v2 がまだ無ければ 1.0.0 から始めます。変更がなければ同じコミットを再公開します。データファイルは R2 に置いたまま、最新のコミットから変わったテーブルだけを `fdl commit --to` が R2 から読み、ハッシュとプロファイルを作ります。ダウンロードするのは、説明（`_tabledoc`）、README などの文書、v2 にまだ無い `asset: true` の列が指すファイルです。DuckLake のカタログの写しを v2 のコミットに残せないときと、読めないテーブルがあってプロファイルか主キーの検査が欠けたときは、公開せずに失敗します。
 
-SQL が読んだほかのデータセットのテーブルは、v2 の目録の `fdl:upstreams` に入ります。`scripts/upstreams.py` が、`profiles.yml` で ATTACH した data.queria.io のデータセットと、dbt がコンパイルした SQL から求めます。設定は要りません。v2 だけを公開するビルドは、始めたときのバージョンを記録します。v2 で公開していないデータセットと非公開のデータセットは、警告を出して記録から外します。Python のモデルが直接読むテーブルは記録しません。
+SQL が読んだほかのデータセットのテーブルは、v2 の目録の `fdl:dependencies`（2.0.0-alpha.9 までの fdl では `fdl:upstreams`）に入ります。`scripts/upstreams.py` が、`profiles.yml` で ATTACH した data.queria.io のデータセットと、dbt がコンパイルした SQL から求めます。設定は要りません。v2 だけを公開するビルドは、始めたときのバージョンを記録します。v2 で公開していないデータセットと非公開のデータセットは、警告を出して記録から外します。Python のモデルが直接読むテーブルは記録しません。
 
-番号の定義（`entities`）と列の関係（`relations`）は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`entities` と、ほかのデータセットの定義を使うときの参照先（`fdl:definitions`）だけです。参照先は、公開のたびに `fdl pin` でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
+番号の定義（`entities`）と列の関係（`relations`）は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`entities` と、ほかのデータセットの定義を使うときの参照先（`fdl:definitions`）だけです。参照先は、公開のたびに `fdl lock`（2.0.0-alpha.9 までの fdl では `fdl pin`）でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
 
 ```yaml
 # v2/sales.fdl.yml
@@ -55,7 +57,7 @@ relations:
   - { subject: order_id, property: customer, object: customer_id }
 ```
 
-Mac でビルドするデータセットも、同じスクリプトで v2 を公開できます。[fdl v2](https://github.com/queria-io/fdl/releases) の Mac 用のバイナリを、`sync.yml` の `FDL_URL` と同じバージョンでダウンロードし、`queria login` をしてから、次のように実行します。
+Mac でビルドするデータセットも、同じスクリプトで v2 を公開できます。[fdl v2](https://github.com/queria-io/fdl/releases) の Mac 用のバイナリを、`sync.yml` の `FDL_VERSION` と同じバージョンでダウンロードし、`queria login` をしてから、次のように実行します。
 
 ```bash
 FDL_V2=<fdl v2 のバイナリの絶対パス> scripts/build.sh
@@ -99,7 +101,7 @@ v2 の失敗は Apply の失敗として通知します。公開済みの v1 は
 
 Actions で公開するには、変数 `FDL_V2` を `true` にします。ビルドは最新の v2 のバージョンから始まり、変わったテーブルのデータファイルだけを送ります。行が最新のバージョンと同じときは、説明だけの新しいバージョンになります。main への push で説明か `.github/` だけが変わったときは、ビルドを実行せずに説明を公開します。
 
-公開せずに試すときは、公開済みのバージョンを手元のフォルダに写し、そのフォルダを公開先にします。
+公開せずに試すときは、公開済みのバージョンを 2.0.0-alpha.9 までの fdl で手元のフォルダに写し、そのフォルダを公開先にします。
 
 ```bash
 fdl mirror https://data.queria.io/datasets/queria/<名前>/ /tmp/store

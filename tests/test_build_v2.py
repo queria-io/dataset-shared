@@ -144,12 +144,13 @@ class StoreTest(Folder):
             patch.object(build_v2.subprocess, "run") as run,
         ):
             host = build_v2.Host("a")
-            for command in ("pin", "commit", "push"):
+            for command in ("lock", "pin", "commit", "push"):
                 host.fdl(command)
             config = Path(host.settings["AWS_CONFIG_FILE"]).read_text()
         self.assertIn('"credentials" "queria/a"', config)
-        pin, *others = [c.kwargs["env"] for c in run.call_args_list]
-        self.assertFalse({"FDL_TOKEN", "AWS_CONFIG_FILE"} & pin.keys())
+        lock, pin, *others = [c.kwargs["env"] for c in run.call_args_list]
+        for env in (lock, pin):
+            self.assertFalse({"FDL_TOKEN", "AWS_CONFIG_FILE"} & env.keys())
         for env in others:
             self.assertEqual(env["FDL_TOKEN"], "login")
             self.assertLessEqual(host.settings.items(), env.items())
@@ -171,6 +172,74 @@ class StoreTest(Folder):
     def test_only_datasets_on_queria(self):
         with patch.dict(os.environ, {"FDL_REMOTE": "https://example.com/a/"}), self.assertRaisesRegex(ValueError, "Not a dataset"):
             build_v2.Host("a")
+
+
+class CommandsTest(Folder):
+    """The commands of the alphas and of 2.0.0, with a stand-in for fdl."""
+
+    COMMIT = "01912345-6789-7890-aaaa-0123456789ab"
+
+    def setUp(self):
+        super().setUp()
+        self.write("cities/a/datapackage.json", json.dumps({"name": "a", "fdl:dbt": {"manifest": "target/manifest.json"}}))
+        self.write("cities/a/fdl-lock.json", "{}")
+        self.write("cities/a/target/manifest.json", json.dumps({"nodes": {}}))
+        self.write("models/main/x.fdl.yml", "$schema: https://fdl.queria.io/schemas/table/v1.json\ntable: main.x\n")
+        self.enterContext(patch.dict(os.environ, {"FDL_V2_STORE": str(self.top / "store")}))
+        self.enterContext(patch.object(build_v2, "binary", return_value="fdl"))
+        self.enterContext(patch("builtins.print"))
+        self.commands = []
+
+    def fdl(self, *args):
+        self.commands.append(args)
+        if args[0] == "commit":
+            folder = self.source / ".fdl/commits" / self.COMMIT
+            folder.mkdir(parents=True)
+            (self.source / ".fdl/HEAD").write_text(self.COMMIT)
+            (folder / "datapackage.json").write_text(json.dumps(manifest()))
+
+    def publish(self, lock):
+        with (
+            patch.object(build_v2.upstreams, "locks", return_value=lock),
+            patch.object(build_v2.Host, "fdl", lambda _, *args: self.fdl(*args)),
+            patch.object(build_v2, "PARENT", self.top / "parent.json"),
+        ):
+            (self.top / "parent.json").write_text(json.dumps(manifest()))
+            build_v2.publish("m", None, True)
+        return (self.source / "models/main/x.fdl.yml").read_text()
+
+    END = [("commit", "--to", "remote", "-m", "m", "--meta-only"), ("push", COMMIT), ("publish", COMMIT)]
+
+    def test_an_alpha_publishes_the_files_as_they_are(self):
+        self.assertIn("schemas/table/v1.json", self.publish(False))
+        self.assertEqual(self.commands, self.END)
+
+    def test_2_0_0_drops_unused_upstreams_from_the_lock_of_the_build(self):
+        noted = {"dependencies": {"poi": {"url": "https://example.com/poi/"}}}
+        (self.source / "fdl-lock.json").write_text(json.dumps(noted))
+        self.assertIn("schemas/v2/table.json", self.publish(True))
+        self.assertEqual(self.commands, [("lock",), *self.END])
+        self.assertEqual(json.loads((self.source / "fdl-lock.json").read_text()), noted)
+        self.assertNotIn("fdl:dependencies", json.loads((self.source / "datapackage.json").read_text()))
+
+    def test_the_catalog_is_fetched_with_the_command_of_the_version(self):
+        for lock, command in ((False, ("fetch",)), (True, ("ducklake", "fetch"))):
+            self.commands.clear()
+            with (
+                self.subTest(lock=lock),
+                patch.object(build_v2.upstreams, "locks", return_value=lock),
+                patch.object(build_v2, "SOURCE", self.top / f"source-{lock}"),
+                patch.object(build_v2.publish_v2, "restore_latest", return_value=({"fdl:commit": self.COMMIT}, {})),
+                patch.object(build_v2.Host, "fdl", side_effect=self.fetch, autospec=True),
+                self.assertRaises(StopIteration),
+            ):
+                build_v2.start()
+            self.assertEqual(self.commands, [(*command, "--to", "remote", self.COMMIT)])
+
+    def fetch(self, _, *args):
+        """What follows needs a catalog, so the test ends here."""
+        self.commands.append(args)
+        raise StopIteration
 
 
 class CheckTest(Folder):

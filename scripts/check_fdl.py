@@ -4,7 +4,7 @@ check.yml runs it on a pull request of a dataset that has no tabledoc.yml. `fdl 
 the tables, which a pull request does not have. So whether the described tables and columns
 exist is seen in the Apply, before anything is published.
 
-The schemas are those of the fdl that sync.yml downloads.
+The schemas are those of the fdl that sync.yml downloads by default.
 
 Usage: python check_fdl.py [directory]
 """
@@ -28,10 +28,10 @@ SCHEMAS = "https://raw.githubusercontent.com/queria-io/fdl/{tag}/crates/fdl/sche
 
 
 def tag() -> str:
-    found = re.search(r"queria-io/fdl/releases/download/([^/]+)/", SYNC.read_text(encoding="utf-8"))
+    found = re.search(r"FDL_VERSION: \$\{\{ vars\.FDL_V2_VERSION \|\| '([^']+)' \}\}", SYNC.read_text(encoding="utf-8"))
     if not found:
         raise ValueError(f"{SYNC} downloads no fdl")
-    return found[1]
+    return "cli-v" + found[1]
 
 
 def download(kind: str) -> dict:

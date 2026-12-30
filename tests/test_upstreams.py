@@ -53,32 +53,61 @@ class UpstreamsTest(unittest.TestCase):
             found = upstreams.attached(profiles, f"{BASE}/shop/")
         self.assertEqual(found, {"e_stat": f"{BASE}/e_stat/", "codh": f"{BASE}/codh/"})
 
-    def pin(self, package, candidates, unreadable=()):
-        """What each run of `fdl pin` was asked for."""
+    def pin(self, package, candidates, unreadable=(), lock=False):
+        """What each run of `fdl pin` or `fdl lock` was asked for."""
         self.package.write_text(json.dumps(package))
         asked = []
 
         def run():
-            names = json.loads(self.package.read_text()).get("fdl:upstreams") or {}
+            names = json.loads(self.package.read_text()).get("fdl:dependencies" if lock else "fdl:upstreams") or {}
             asked.append(sorted(names))
             if names.keys() & set(unreadable):
                 raise subprocess.CalledProcessError(1, "fdl")
 
         try:
-            upstreams.pin(run, self.package, candidates)
+            upstreams.pin(run, self.package, candidates, lock)
         finally:
             self.assertEqual(json.loads(self.package.read_text()), package)
         return asked
 
     def test_datasets_that_others_cannot_read_are_left_out(self):
-        self.assertEqual(self.pin({}, {}), [])
-        self.assertEqual(self.pin({}, {"a": "x", "b": "y"}), [["a", "b"]])
-        self.assertEqual(self.pin({}, {"a": "x", "b": "y"}, "b"), [["a", "b"], ["a"], ["b"], ["a"]])
-        self.assertEqual(self.pin({"fdl:definitions": {"d": "z"}}, {}), [[]])
+        for lock in (False, True):
+            self.assertEqual(self.pin({}, {}, lock=lock), [])
+            self.assertEqual(self.pin({}, {"a": "x", "b": "y"}, lock=lock), [["a", "b"]])
+            self.assertEqual(self.pin({}, {"a": "x", "b": "y"}, "b", lock), [["a", "b"], ["a"], ["b"], ["a"]])
+            self.assertEqual(self.pin({"fdl:definitions": {"d": "z"}}, {}, lock=lock), [[]])
 
     def test_a_dataset_that_the_repository_names_must_be_readable(self):
         with self.assertRaises(subprocess.CalledProcessError):
             self.pin({"fdl:upstreams": {"a": "x"}}, {"b": "y"}, "a")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.pin({"fdl:dependencies": {"a": {"url": "x", "version": "^1"}}}, {"b": "y"}, "a", True)
+
+    def test_the_names_have_the_form_that_fdl_reads(self):
+        package = {"name": "shop", "fdl:definitions": {"d": "z"}}
+        self.assertEqual(upstreams.named(package, {}, False), package)
+        self.assertEqual(upstreams.named(package, {"a": "x"}, False), package | {"fdl:upstreams": {"a": "x"}})
+        latest = {"fdl:definitions": {"d": {"url": "z", "version": "*"}}}
+        self.assertEqual(upstreams.named(package, {}, True), package | latest)
+        chosen = {"fdl:dependencies": {"b": {"url": "y", "version": "^1"}}}
+        both = {"fdl:dependencies": {"a": {"url": "x", "version": "*"}} | chosen["fdl:dependencies"]}
+        self.assertEqual(upstreams.named(package | chosen, {"a": "x"}, True), package | latest | both)
+
+    def test_what_was_noted_is_found_in_the_file_of_either_fdl(self):
+        (self.root / ".fdl").mkdir()
+        old = {"a": {"url": "x"}, "fdl:definitions": {"d": {"url": "z"}}}
+        (self.root / ".fdl/upstreams.json").write_text(json.dumps(old))
+        self.assertEqual(upstreams.pinned(self.root), {"a": "x"})
+        new = {"dependencies": {"b": {"url": "y"}}, "definitions": {"d": {"url": "z"}}}
+        (self.root / "fdl-lock.json").write_text(json.dumps(new))
+        self.assertEqual(upstreams.pinned(self.root), {"b": "y"})
+
+    def test_the_alphas_have_no_lock(self):
+        for version, lock in (("2.0.0-alpha.8", False), ("2.0.0-alpha.10", True), ("2.0.0-rc.1", True), ("2.1.0", True)):
+            path = self.root / version
+            path.write_text(f"#!/bin/sh\necho fdl {version}\n")
+            path.chmod(0o755)
+            self.assertEqual(upstreams.locks(str(path)), lock)
 
     def test_models_depend_on_the_tables_that_their_sql_reads(self):
         def model(sql, **more):
