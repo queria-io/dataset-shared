@@ -90,7 +90,7 @@ def pin(run, path, candidates, lock):
         try:
             tried({name: candidates[name]})
         except subprocess.CalledProcessError:
-            return {name: u if isinstance(u, dict) else {"url": u, "version": "*"} for name, u in urls.items()}
+            print(f"::warning::{candidates[name]} cannot be read as FDL v2: the version will not name it as an upstream")
             return False
         return True
 
