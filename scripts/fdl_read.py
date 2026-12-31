@@ -29,6 +29,7 @@ without a token, it does nothing.
 from __future__ import annotations
 
 import os
+import re
 import time
 import weakref
 from typing import Callable
@@ -51,6 +52,12 @@ def setup(remote: str | None, token_for: Callable[[str], str | None]) -> list[st
 
 
 def _token(remote: str) -> str | None:
+    if os.environ.get("FDL_NATIVE_BUILD") == "1":
+        import queria_token
+
+        if not re.fullmatch(r"https://data\.queria\.io/datasets/[a-z0-9_-]+/[a-z0-9_-]+/", remote):
+            return None
+        return queria_token.token()
     from fdl.stores import open_store
 
     return getattr(open_store(remote), "token", None)

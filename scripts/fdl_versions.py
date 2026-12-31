@@ -74,7 +74,7 @@ def main():
     policy = load()
     if args.sync_helpers:
         # PEP 723 is read by uv before the script itself can read the policy.
-        for name in ("build_v2.py", "publish_v2.py"):
+        for name in ("legacy_build.py", "publish_v2.py"):
             path = POLICY.with_name(name)
             text, count = re.subn(r'fdl-cli==[0-9.]+', 'fdl-cli==' + policy["python_cli"], path.read_text())
             if count != 1:
