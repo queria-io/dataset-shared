@@ -80,7 +80,7 @@ class VersionTest(unittest.TestCase):
         self.assertEqual((public["version"], public["enabled"]), ("0.51.0", "true"))
 
     def test_check_active_and_candidate_once(self):
-        for active, count in (("0.51.0", 1), ("2.0.0-alpha.8", 2)):
+        for active, count in ((self.policy["candidate"], 1), ("2.0.0-alpha.8", 2)):
             with patch.object(check_fdl, "tag", return_value="cli-v" + active), patch.object(
                 check_fdl, "problems", return_value=[]
             ) as check:
