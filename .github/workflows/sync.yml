@@ -220,18 +220,21 @@ jobs:
           persist-credentials: false
           path: shared
       - uses: astral-sh/setup-uv@v7
+      - name: Resolve the staging FDL version
+        id: staging-version
+        run: python3 shared/scripts/fdl_versions.py --staging
       - name: Install the verified FDL binary
-        run: |
-          mkdir "$RUNNER_TEMP/staging-fdl"
-          cd "$RUNNER_TEMP/staging-fdl"
-          curl -fsSL --retry 3 -o fdl.tar.gz https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.8/fdl-x86_64-unknown-linux-gnu.tar.gz
-          echo "fd72e601743a460e693727ecf2524d2cfb6168d55d2a17cf36826fe3ee22d070  fdl.tar.gz" | sha256sum -c -
-          tar -xzf fdl.tar.gz fdl
+        id: staging-binary
+        env:
+          FDL_VERSION: ${{ steps.staging-version.outputs.version }}
+          FDL_SHA256: ${{ steps.staging-version.outputs.sha256 }}
+        run: bash shared/scripts/install-fdl.sh
       - name: Create, publish twice and verify the staging dataset
         env:
           STG_ACCESS_CLIENT_ID: ${{ secrets.STG_ACCESS_CLIENT_ID }}
           STG_ACCESS_CLIENT_SECRET: ${{ secrets.STG_ACCESS_CLIENT_SECRET }}
-        run: uv run --no-project --script shared/scripts/staging_check.py "$RUNNER_TEMP/staging-fdl/fdl"
+          FDL_BINARY: ${{ steps.staging-binary.outputs.path }}
+        run: uv run --no-project --script shared/scripts/staging_check.py "$FDL_BINARY"
 
   sync:
     if: ${{ !inputs.staging_check }}
@@ -305,6 +308,52 @@ jobs:
           ref: ${{ steps.shared.outputs.ref }}
           path: ${{ inputs.working_directory != '' && format('{0}/shared', inputs.working_directory) || 'shared' }}
           persist-credentials: false
+
+      # During promotion the workflow on main can precede the scripts on stable.
+      - name: Locate FDL policy
+        id: policy
+        if: inputs.city_steps == false && github.ref == 'refs/heads/main'
+        working-directory: ${{ inputs.working_directory || '.' }}
+        run: |
+          if [ -f shared/scripts/fdl_versions.py ]; then
+            echo "scripts=$PWD/shared/scripts" >> "$GITHUB_OUTPUT"
+          else
+            echo "fallback=true" >> "$GITHUB_OUTPUT"
+            echo "scripts=$GITHUB_WORKSPACE/.fdl-policy/scripts" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v5
+        if: steps.policy.outputs.fallback == 'true'
+        with:
+          repository: queria-io/dataset-shared
+          ref: main
+          path: .fdl-policy
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/fdl_versions.py
+            /scripts/fdl_versions.json
+            /scripts/install-fdl.sh
+      - name: Resolve FDL version
+        id: version
+        if: inputs.city_steps == false && github.ref == 'refs/heads/main'
+        working-directory: ${{ inputs.working_directory || '.' }}
+        env:
+          SCRIPTS: ${{ steps.policy.outputs.scripts }}
+          DIRECTORIES: ${{ inputs.directory }}
+          FDL_V2: ${{ vars.FDL_V2 }}
+          PLACES_FDL_V2: ${{ vars.PLACES_FDL_V2 }}
+          FDL_V2_READERS: ${{ vars.FDL_V2_READERS }}
+          FDL_V2_VERSION: ${{ vars.FDL_V2_VERSION }}
+          FDL_V2_SHA256: ${{ vars.FDL_V2_SHA256 }}
+        run: python3 "$SCRIPTS/fdl_versions.py"
+      - name: Download FDL v2
+        id: fdl-v2
+        if: steps.version.outputs.enabled == 'true'
+        env:
+          SCRIPTS: ${{ steps.policy.outputs.scripts }}
+          FDL_VERSION: ${{ steps.version.outputs.version }}
+          FDL_SHA256: ${{ steps.version.outputs.sha256 }}
+        run: bash "$SCRIPTS/install-fdl.sh"
 
       # Install can fail before any target starts. Keep the entire group visible.
       - name: Record planned targets
@@ -447,27 +496,6 @@ jobs:
           python3 -m edinet.recovery
           echo "EDINET_RECOVERY_DIR=$RUNNER_TEMP/edinet-recovery" >> "$GITHUB_ENV"
 
-      # v1 の公開に続けて v2 も公開するリポ (scripts/publish_v2.py)。取得に失敗しても v1 は公開し、
-      # v2 の公開の段階で失敗させる
-      - name: Download FDL v2
-        id: fdl-v2
-        if: >-
-          inputs.city_steps == false && github.ref == 'refs/heads/main' &&
-          (vars.FDL_V2 == 'true' || vars.PLACES_FDL_V2 == 'true')
-        continue-on-error: true
-        env:
-          # 新しいバージョンを 1 つのリポで先に試すときは、そのリポの変数で両方を指定する
-          FDL_VERSION: ${{ vars.FDL_V2_VERSION || '2.0.0-alpha.8' }}
-          FDL_SHA256: ${{ vars.FDL_V2_SHA256 || 'fd72e601743a460e693727ecf2524d2cfb6168d55d2a17cf36826fe3ee22d070' }}
-        run: |
-          dir="$RUNNER_TEMP/fdl-v2"
-          echo "path=$dir/fdl" >> "$GITHUB_OUTPUT"
-          mkdir -p "$dir"
-          curl -fsSL --retry 5 -o "$dir/fdl.tar.gz" \
-            "https://github.com/queria-io/fdl/releases/download/cli-v$FDL_VERSION/fdl-x86_64-unknown-linux-gnu.tar.gz"
-          echo "$FDL_SHA256  $dir/fdl.tar.gz" | sha256sum -c -
-          tar -xzf "$dir/fdl.tar.gz" -C "$dir" fdl
-
       # 取得元の API キーはこの手順にだけ渡す。job の env に置くと、checkout・setup-uv・
       # 依存のインストールの手順からも読める
       - name: Build and push
@@ -476,7 +504,7 @@ jobs:
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
           FDL_V2: ${{ steps.fdl-v2.outputs.path }}
-          FDL_V2_READERS: ${{ vars.FDL_V2_READERS }}
+          FDL_V2_READERS: ${{ steps.version.outputs.readers }}
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}
           REINFOLIB_API_KEY: ${{ secrets.REINFOLIB_API_KEY }}
           EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}

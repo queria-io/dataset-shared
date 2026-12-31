@@ -39,6 +39,7 @@ from functools import cache
 from pathlib import Path
 
 import check_description
+import check_entities
 import manifests
 import publish_v2
 import queria_token
@@ -121,7 +122,7 @@ class Host:
 def binary():
     path = os.environ.get("FDL_V2")
     if not path or not Path(path).is_file():
-        sys.exit("FDL_V2 must be the path of the fdl v2 binary: in GitHub Actions, set the variable FDL_V2 to true")
+        sys.exit("FDL_V2 must point to the fdl v2 binary: check the download step and scripts/fdl_versions.json")
     return str(Path(path).resolve())
 
 
@@ -293,10 +294,11 @@ def same_rows(host, since):
         return False
 
 
-def check(folder, parent, meta_only, python=frozenset()):
+def check(folder, parent, meta_only, python=frozenset(), *, declared=None):
     """Stop before the push if the version would lack something. ``python`` names the tables
     of Python models, which may lose the code that the v1 catalog kept as their SQL."""
     manifest = json.loads((folder / "datapackage.json").read_bytes())
+    check_entities.check(manifest, declared, parent)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
     unread = manifests.unread(manifest, folder)
@@ -364,7 +366,7 @@ def publish(message, since, meta_only):
 
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
-    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python)
+    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, declared=given)
     host.fdl("push", commit)
     host.fdl("publish", commit)
     if host.dataset:

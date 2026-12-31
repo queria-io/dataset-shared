@@ -38,7 +38,15 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `s
 
 リポジトリの Actions 変数 `FDL_V2` が `true` のときは、main の Apply で v1 を公開した後に、同じ Parquet を参照する v2 も公開します。`queria-io/places` は `PLACES_FDL_V2` でも有効になります。`POST /api/oidc/github/r2-credentials` がそのリポジトリとデータセットに認証情報を発行する設定が、先に必要です。無いと 403 で v2 の公開が失敗します。書き込みにはその場で取得した 1 時間の一時認証情報を使います。`fdl` は AWS の設定の `credential_process` として `publish_v2.py credentials <データセット>` を呼び、期限が切れる前に取り直します。`directory` で渡したデータセットは 1 つずつ公開します。`city_steps` の Apply では v2 を公開しません。
 
-v2 を公開する fdl のバージョンは `sync.yml` が決めます。1 つのリポジトリだけ別のバージョンで試すときは、そのリポジトリの Actions 変数 `FDL_V2_VERSION` にバージョン（例: `2.0.0-rc.1`）、`FDL_V2_SHA256` に `fdl-x86_64-unknown-linux-gnu.tar.gz` の SHA-256 を設定します。片方だけを設定すると、取得したファイルの SHA-256 が合わず、v2 の公開が失敗します。両方の変数を消すと、`sync.yml` のバージョンに戻ります。2.0.0-alpha.9 より後の fdl を使うときは、説明の `$schema` を、コミットする写しの中で 2.0.0 の URL に置き換えます。リポジトリのファイルは変わりません。
+### FDL のバージョンを変える
+
+[共通設定](scripts/fdl_versions.json) の `default` が公開用のバージョンです。`linux_x86_64` に公式配布物のバージョンと SHA-256 を一緒に登録します。特定のリポジトリで先に試す場合は `repositories` の `owner/repo` に `version` を指定します。PR のスキーマ検査も同じバージョンを参照します。認証の検証専用の `staging_check` は実データのビルドと別に指定します。
+
+- `build_cli` はビルド中に uv が使う Python の fdl-cli です。各リポジトリの uv.lock と異なる場合があります。
+- `publish_helper_cli` はカタログ変換用の Python 依存です。変更したら `python3 scripts/fdl_versions.py --sync-helpers` で両スクリプトの依存宣言を更新します。CI で一致を検査します。
+- 旧 Actions 変数 `FDL_V2_VERSION` と `FDL_V2_SHA256` が残っている場合は設定と一致する組だけを受け付けます。次にバージョンを変える前に両方の変数を外します。取得や照合に失敗すると、v1 の公開も始めません。
+- `repositories` の `parallel`（真偽値）は v1 との並行公開を、`readers`（文字列 `"true"`、`"v1"`、`""`）は読取先を指定します。省略すると従来の Actions 変数を使います。`city_steps` の対象は従来どおり v1 です。
+- `GITHUB_REPOSITORY=queria-io/ontology python3 scripts/fdl_versions.py` で選択結果を確認できます。対象ディレクトリで実行してください。通常の Apply はスクリプトの参照先（stable、main、SHARED_REF）の設定を使います。旧 stable に設定がない移行期間だけ、取得処理が main の設定を読みます。公開前検査の適用にはスクリプト側も更新が必要です。
 
 Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true` にするまで v1 を読みます。`true` にして Apply を実行すると、v2 を公開した後に `POST /api/datasets/<handle>/<name>/publish` へ v2 のコミットの ID を送り、v2 に切り替えます。データが変わっていなくても切り替わります。送信に失敗したらビルドも失敗します。もう一度 Apply を実行すると、同じ ID を送り直します。Queria の応答に `warnings` があれば、警告としてログに出します。ビルドは失敗しません。
 
@@ -99,7 +107,13 @@ v2 の失敗は Apply の失敗として通知します。公開済みの v1 は
 
 公開先（`fdl:publish`）とカタログの場所（`fdl:ducklake`）は、ビルドが足すので書きません。説明の無いテーブルを隠すときは、環境変数 `FDL_UNDESCRIBED` の代わりに `datapackage.json` に `"fdl:undescribed": "hidden"` と書きます。
 
-Actions で公開するには、変数 `FDL_V2` を `true` にします。ビルドは最新の v2 のバージョンから始まり、変わったテーブルのデータファイルだけを送ります。行が最新のバージョンと同じときは、説明だけの新しいバージョンになります。main への push で説明か `.github/` だけが変わったときは、ビルドを実行せずに説明を公開します。
+main の通常の Apply は `datapackage.json` があり `tabledoc.yml` がない対象に v2 を自動で用意します。ビルドは最新の v2 のバージョンから始まり、変わったテーブルのデータファイルだけを送ります。行が最新のバージョンと同じときは、説明だけの新しいバージョンになります。main への push で説明か `.github/` だけが変わったときは、ビルドを実行せずに説明を公開します。
+
+### 実体の定義を公開前に検査する
+
+共通の Check は PR のマージ結果とベースを比較します。独自の CI では、PR のマージコミットを親まで取得し、`python3 shared/scripts/check_entities.py --base "$BASE_SHA" dataset/datapackage.json` のように対象ファイルを渡してください。
+
+v2 の公開処理では、コミット後、push 前に、今回の宣言と直前の公開バージョンの両方を生成した目録と比べます。初回は宣言だけを使います。実体名、言語別の題・説明・別名、旧名、パターン、登録簿の有無を検査します。文章の変更は許容します。別名の一部だけの削除や意味の違いは判定しません。意図的に定義を廃止する場合も止まるため、参照元の移行を確認し、検査の変更を別途レビューしてください。並行公開では v1 はこの検査より先に公開されます。
 
 公開せずに試すときは、公開済みのバージョンを 2.0.0-alpha.9 までの fdl で手元のフォルダに写し、そのフォルダを公開先にします。
 

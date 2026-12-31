@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 import describe_v2
+import check_entities
 import manifests
 import queria_token
 import upstreams
@@ -369,7 +370,7 @@ def aws(folder, dataset, auth):
     }
 
 
-def publish(root, binary, remote, dataset, name, version, store, parent, documents, settings):
+def publish(root, binary, remote, dataset, name, version, store, parent, documents, settings, *, previous=None):
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
     package = root / "datapackage.json"
@@ -399,6 +400,7 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     commit = (root / ".fdl/HEAD").read_text().strip()
     folder = root / ".fdl/commits" / commit
     manifest = json.loads((folder / "datapackage.json").read_bytes())
+    check_entities.check(manifest, config, previous)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
     # The next run finds nothing to commit, so such a version would stay.
@@ -437,7 +439,7 @@ def main(remote, version, binary):
         documents = prepare(root, remote, name, version, auth, parent, fetch, media)
         settings = aws(Path(folder), dataset[1], auth)
         commit = publish(
-            root, binary, remote, dataset[1], name, version, auth["store"], entry, documents, settings
+            root, binary, remote, dataset[1], name, version, auth["store"], entry, documents, settings, previous=parent
         )
         if readers == "true":
             show(dataset[1], commit)

@@ -257,6 +257,11 @@ class CheckTest(Folder):
         with self.assertRaisesRegex(SystemExit, "main.x: lost its SQL"):
             self.check(made, parent)
 
+    def test_metadata_only_cannot_strip_the_last_published_definitions(self):
+        before = manifest(**{"fdl:entities": [{"name": "jp.city", "title": "City"}]})
+        with self.assertRaisesRegex(RuntimeError, "jp.city"):
+            self.check(manifest(**{"fdl:entities": [{"name": "jp.city"}]}), before, meta_only=True)
+
     def test_the_next_build_needs_the_catalog(self):
         with self.assertRaisesRegex(RuntimeError, "DuckLake catalog"):
             self.check({"resources": []})

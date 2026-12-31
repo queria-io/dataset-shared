@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       # 先に試すデータセットは main、ほかは試し終えた stable を使う (README.md「どのコミットの
       # dataset-shared で動くか」)。リポジトリの変数 SHARED_REF があれば、そのブランチを使う
@@ -61,6 +62,12 @@ jobs:
           ref: ${{ steps.shared.outputs.ref }}
           path: shared
           persist-credentials: false
+
+      - name: Keep entity definitions
+        if: github.event_name == 'pull_request' && hashFiles('shared/scripts/check_entities.py') != ''
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 shared/scripts/check_entities.py --base "$BASE" datapackage.json v2/datapackage.json
 
       - uses: astral-sh/setup-uv@v7
         with:
