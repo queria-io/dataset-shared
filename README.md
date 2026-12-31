@@ -48,19 +48,19 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `s
 
 ### FDL のバージョンを変える
 
-[共通設定](scripts/fdl_versions.json) の `default` が公開用のバージョンです。Rust 版は `linux_x86_64`、Python 版は `python_wheels` に、公式リリースの版と SHA-256 を一緒に登録します。Python 版は安定版の `fdl_cli-<version>-py3-none-any.whl` を使い、同じ版を両方に登録すると検査で止まります。特定のリポジトリで先に試す場合は `repositories` の `owner/repo` に `version` を指定します。PR のスキーマ検査も同じバージョンを参照します。認証の検証専用の `staging_check` は実データのビルドと別に指定します。
+[共通設定](scripts/fdl_versions.json) の `default` が公開用のバージョンです。現在は Python 版だけを選択し、 `python_wheels` に、公式リリースの版と SHA-256 を一緒に登録します。Python 版は安定版の `fdl_cli-<version>-py3-none-any.whl` を使い、同じ版を両方に登録すると検査で止まります。特定のリポジトリで先に試す場合は `repositories` の `owner/repo` に `version` を指定します。PR のスキーマ検査も同じバージョンを参照します。認証の検証専用の `staging_check` は実データのビルドと別に指定します。
 
 Python 版の CLI はハッシュ照合後に実行ごとの仮想環境へ入れ、バージョンを照合してから実行パスを渡します。`fdl.build` を含む wheel なら、v2 専用のビルドと公開に同じ仮想環境を使います。スキーマは同じタグの `src/fdl/schemas/v2/` を参照します。
 
 - Python 版の依存は `scripts/fdl-requirements.txt` のバージョンとハッシュで固定します。Python 版のバージョンを変えたら、fdl のリポジトリの同じタグで `uv export --frozen --no-emit-project --no-dev --no-annotate --no-header` を実行し、このファイルを置き換えてください。
 - `candidate` は移行先の候補です。FDL 形式の宣言を持つ PR では、公開中のバージョンと移行候補の両方のスキーマを検査します。候補の指定だけでは公開に使うバージョンは変わりません。
-- 0.51.0 で列の識別子に外部定義が必要な場合、指定がなければ `queria/vocabulary` の 1.2.0 を `fdl:definitions` に追加し、`fdl lock` で解決します。独自の定義元がある場合は宣言に明記してください。公開前に前のバージョンの列の識別子が消えていないか、識別子が実際に解決されたかを確認します。
+- 0.53.0 で列の識別子に外部定義が必要な場合、指定がなければ `queria/vocabulary` の 1.2.0 を `fdl:definitions` に追加し、`fdl lock` で解決します。独自の定義元がある場合は宣言に明記してください。公開前に前のバージョンの列の識別子が消えていないか、識別子が実際に解決されたかを確認します。
 - 旧形式で `entities: null` のバージョンは、0.51.0 の `repackage` で移せません。既存の公開ファイルを保持し、元の表と列の宣言を含む通常のビルドで新しいコミットを作ります。初回と次回の更新を隔離先で確認してから公開に使うバージョンを切り替えます。
 - v1 と旧 CLI 用の変換処理には [fdl-cli 0.50.2 まで](https://github.com/queria-io/fdl/tree/cli-v0.51.0#readme)を指定します。0.51.0 は PyPI からインストールしても Rust の実行ファイルだけが入ります。
 - `python_cli` で v1 のビルド、旧 CLI 用のカタログ変換、単体テストに使う Python パッケージ fdl-cli を一括指定します。各リポジトリの uv.lock と異なる場合があります。変更したら `python3 scripts/fdl_versions.py --sync-helpers` で変換スクリプト2本の依存宣言を更新してください。CI で一致を検査します。
 - 旧 Actions 変数 `FDL_V2_VERSION` と `FDL_V2_SHA256` が残っている場合は設定と一致する組だけを受け付けます。次にバージョンを変える前に両方の変数を外します。取得や照合に失敗すると、v1 の公開も始めません。
 - `repositories` の `parallel`（真偽値）は v1 との並行公開を、`readers`（文字列 `"true"`、`"v1"`、`""`）は読取先を指定します。省略すると従来の Actions 変数を使います。`city_steps` の対象は従来どおり v1 です。
-- `GITHUB_REPOSITORY=queria-io/ontology python3 scripts/fdl_versions.py` で選択結果を確認できます。対象ディレクトリで実行してください。通常の Apply はスクリプトの参照先（stable、main、SHARED_REF）の設定を使います。公開用 CLI の既定版は 0.52.0 です。版の設定を持たない旧 stable は旧コマンドを呼ぶため、移行期間だけ 2b26508 の設定（既定 2.0.0-alpha.8）を使います。stable に設定が入ると、その設定に自動で切り替わります。公開前検査の適用にはスクリプト側も更新が必要です。
+- `GITHUB_REPOSITORY=queria-io/ontology python3 scripts/fdl_versions.py` で選択結果を確認できます。対象ディレクトリで実行してください。通常の Apply はスクリプトの参照先（stable、main、SHARED_REF）の設定を使います。公開用 CLI の既定版は 0.53.0 です。版の設定を持たない旧 stable は旧コマンドを呼ぶため、移行期間だけ 2b26508 の設定（既定 2.0.0-alpha.8）を使います。stable に設定が入ると、その設定に自動で切り替わります。公開前検査の適用にはスクリプト側も更新が必要です。
 
 Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true` にするまで v1 を読みます。`true` にして Apply を実行すると、v2 を公開した後に `POST /api/datasets/<handle>/<name>/publish` へ v2 のコミットの ID を送り、v2 に切り替えます。データが変わっていなくても切り替わります。送信に失敗したらビルドも失敗します。もう一度 Apply を実行すると、同じ ID を送り直します。Queria の応答に `warnings` があれば、警告としてログに出します。ビルドは失敗しません。
 
@@ -935,7 +935,7 @@ Ontology と INSEE の各リポジトリで、Actions の「Verify staging publi
 `main` を選んで手動実行する。通常の公開ジョブは実行しない。
 `sync.yml@main` に `staging_check: true` を渡した場合だけ、共通の検証ジョブが動く。
 
-検証用の CLI は 0.51.0 です。通常の公開ジョブの既定は変わりません。
+検証用の CLI は 0.53.0 です。通常の公開ジョブの既定は変わりません。
 表のファイル一覧が目録にないバージョンでは、そのコミットの Iceberg カタログから
 現在のスナップショットを開きます。削除用のファイルはデータファイル数に含めません。
 

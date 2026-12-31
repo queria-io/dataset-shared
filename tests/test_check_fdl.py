@@ -79,11 +79,11 @@ class CheckFdlTest(Files):
 
     def test_the_version_is_the_one_that_the_apply_downloads(self):
         with patch.dict(os.environ, GITHUB_REPOSITORY="queria-io/dataset-example"):
-            self.assertEqual(check_fdl.tag(), "cli-v0.52.0")
+            self.assertEqual(check_fdl.tag(), "cli-v0.53.0")
             with patch.object(check_fdl, "urlopen", return_value=io.BytesIO(b"{}")) as get:
                 check_fdl.download("table")
             get.assert_called_once_with(
-                "https://raw.githubusercontent.com/queria-io/fdl/cli-v0.52.0/src/fdl/schemas/v2/table.json",
+                "https://raw.githubusercontent.com/queria-io/fdl/cli-v0.53.0/src/fdl/schemas/v2/table.json",
                 timeout=60,
             )
 
