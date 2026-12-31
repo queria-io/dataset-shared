@@ -1,6 +1,9 @@
 """The staging workflow must never fall back to production."""
 
 import os
+import tempfile
+
+import duckdb
 from pathlib import Path
 import sys
 import unittest
@@ -42,6 +45,31 @@ class StagingTest(unittest.TestCase):
         self.assertEqual(job["steps"][-1]["env"]["FDL_BINARY"], "${{ steps.staging-binary.outputs.path }}")
         for repo, (number, _, _) in stage.SOURCES.items():
             self.assertIn(repo + ":" + number, job["steps"][0]["run"])
+
+    def test_sample_targets_are_isolated(self):
+        for name in ("calendar", "vocabulary"):
+            source = {"name": name, "fdl:id": ID}
+            with patch.object(stage, "sample_rows", return_value=[("1", "一"), ("2", "二")]):
+                target = stage.staging_source(source)
+                self.assertEqual(target["name"], name + "-staging")
+                self.assertNotEqual(stage.manifests.dataset_id(target), ID)
+                self.assertEqual(target, stage.staging_source(source))
+            with patch.object(stage, "sample_rows", return_value=[("1", "一")]):
+                with self.assertRaisesRegex(RuntimeError, "Invalid sample"):
+                    stage.staging_source(source)
+        self.assertEqual(stage.staging_source({"name": "insee"}), {"name": "insee"})
+
+    def test_sample_values_preserve_duplicates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "source.parquet"
+            with duckdb.connect() as db:
+                db.execute("COPY (SELECT '01' AS item, '元日' AS label FROM range(2)) TO ? (FORMAT PARQUET)",
+                           [str(path)])
+            raw = path.read_bytes()
+            stage.verify_sample(raw, [("01", "元日")] * 2, root)
+            with self.assertRaisesRegex(RuntimeError, "Sample values"):
+                stage.verify_sample(raw, [("01", "元日"), ("02", "元日")], root)
 
     def test_refuses_wrong_ref_event_or_identity(self):
         env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
@@ -86,7 +114,7 @@ class StagingTest(unittest.TestCase):
     def test_does_not_replace_unrelated_data(self):
         with patch.object(stage.publish_v2, "restore_latest", return_value=({"path": "old"}, {})), \
                 self.assertRaisesRegex(RuntimeError, "Not a staging check"):
-            stage.release(None, {"name": "insee"}, "1", None, {}, None, None)
+            stage.release(None, {"name": "insee"}, "1", None, {}, None, None, step=1)
 
     def test_create_and_repeat(self):
         for _, name, _ in stage.SOURCES.values():
@@ -117,5 +145,6 @@ class StagingTest(unittest.TestCase):
                     stage.check(None, {"name": name}, "123-1")
                     self.assertEqual(row["catalog_etag"], "updated")
                     self.assertEqual(release.call_args.args[-1], "initial")
+                    self.assertEqual([call.kwargs["step"] for call in release.call_args_list], [1, 2])
                     self.assertEqual([c.args[0] for c in oidc.call_args_list],
                                      [stage.queria_token.AUDIENCE, stage.publish_v2.EXCHANGE] * 2)
