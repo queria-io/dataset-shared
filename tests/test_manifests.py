@@ -64,6 +64,39 @@ class ManifestsTest(unittest.TestCase):
             table = FILES | {"name": "main.sales", "fdl:profile": {}, "fdl:unchecked": unchecked}
             self.assertEqual(manifests.unread({"resources": [table]}, None), unread)
 
+    def test_restored_parent_checks_only_unprofiled_tables_at_its_own_snapshot(self):
+        commit = "01912345-6789-7890-aaaa-0123456789ab"
+        manifest = {"resources": [
+            {"name": "main.a", "type": "table", "fdl:profile": {}},
+            {"name": "main.old", "fdl:files": []},
+            {"name": "main.b", "type": "table"},
+        ]}
+        metadata = {"current-snapshot-id": 2, "snapshots": [
+            {"snapshot-id": 1, "summary": {"total-data-files": "1"}},
+            {"snapshot-id": 2, "summary": {"total-data-files": "0"}},
+        ]}
+
+        def read(key):
+            self.assertEqual(key, f"rest/{commit}/v1/namespaces/main/tables/b")
+            return json.dumps({"metadata": metadata}).encode()
+
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / commit
+            folder.mkdir()
+            self.assertEqual(manifests.unread(manifest, folder, read), [])
+            metadata["current-snapshot-id"] = 1
+            self.assertEqual(manifests.unread(manifest, folder, read), ["main.b"])
+            with self.assertRaisesRegex(ValueError, "Missing parent table"):
+                manifests.unread(manifest, folder, lambda _: None)
+            metadata["current-snapshot-id"] = 3
+            with self.assertRaisesRegex(ValueError, "snapshot"):
+                manifests.unread(manifest, folder, read)
+            with self.assertRaises(FileNotFoundError):
+                manifests.unread(manifest, folder)
+            (folder / "catalog").mkdir()
+            with self.assertRaises(FileNotFoundError):
+                manifests.unread(manifest, folder, read)
+
     def test_a_local_commit_tells_the_files_of_a_table_in_its_iceberg_metadata(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
