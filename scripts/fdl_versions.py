@@ -31,6 +31,9 @@ def load(path=POLICY):
     for key in ("default", "candidate", "staging_check"):
         if policy[key] not in releases:
             raise ValueError(f"No binary for {key}")
+    for repo, version in policy.get("staging_versions", {}).items():
+        if not re.fullmatch(r"queria-io/[a-z0-9_.-]+", repo) or version not in wheels:
+            raise ValueError(f"Invalid staging wheel for {repo}")
     for repo, entry in policy["repositories"].items():
         if not re.fullmatch(r"queria-io/[a-z0-9_.-]+", repo) or entry.keys() - {"version", "parallel", "readers"}:
             raise ValueError(f"Invalid FDL override: {repo}")
@@ -49,7 +52,10 @@ def version_for(repo, policy=None):
 def resolve(policy, env, directories, staging=False):
     repo = env.get("GITHUB_REPOSITORY", "").lower()
     entry = policy["repositories"].get(repo, {})
-    version = policy["staging_check"] if staging else version_for(repo, policy)
+    if staging:
+        version = policy.get("staging_versions", {}).get(repo, policy["staging_check"])
+    else:
+        version = version_for(repo, policy)
     wheel = version in policy.get("python_wheels", {})
     digest = policy["python_wheels" if wheel else "linux_x86_64"][version]
     # Legacy repository settings must never silently select another executable.

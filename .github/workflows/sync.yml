@@ -202,7 +202,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_REF" = refs/heads/main
           case "$GITHUB_REPOSITORY:$REPOSITORY_ID" in
-            queria-io/ontology:1430566541|queria-io/dataset-insee:1515965534) ;;
+            queria-io/dataset-calendar:1188632800|queria-io/ontology:1430566541|queria-io/dataset-insee:1515965534) ;;
             *) exit 1 ;;
           esac
       - uses: actions/checkout@v5
@@ -213,6 +213,7 @@ jobs:
           sparse-checkout: |
             /datapackage.json
             /dataset/datapackage.json
+            /data_elements.csv
       - uses: actions/checkout@v5
         with:
           repository: queria-io/dataset-shared

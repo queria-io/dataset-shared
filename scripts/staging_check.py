@@ -6,6 +6,7 @@
 
 import csv
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import sys
 import tempfile
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from uuid import UUID
+from uuid import UUID, uuid5
 
 import manifests
 import publish_v2
@@ -25,6 +26,7 @@ import queria_token
 API = "https://stg.queria.io/api"
 DATA = "https://data-stg.queria.io/datasets/queria/"
 SOURCES = {
+    "queria-io/dataset-calendar": ("1188632800", "calendar", "datapackage.json"),
     "queria-io/ontology": ("1430566541", "vocabulary", "dataset/datapackage.json"),
     "queria-io/dataset-insee": ("1515965534", "insee", "datapackage.json"),
 }
@@ -96,7 +98,41 @@ def store_for(auth, dataset_id):
     }
 
 
-def release(binary, source, run, store, settings, read, current):
+def sample_rows(name):
+    if name == "calendar":
+        url = "https://www8.cao.go.jp/chosei/shukujitsu/syukujitsu.csv"
+        with build_opener(NoRedirect()).open(url, timeout=30) as response:
+            rows = csv.reader(io.StringIO(response.read().decode("cp932")))
+            next(rows)
+            return [(date, title) for date, title in rows]
+    if name == "vocabulary":
+        with Path("source/data_elements.csv").open(encoding="utf-8-sig", newline="") as file:
+            return [(row["name"], row["title"]) for row in csv.DictReader(file)]
+    return None
+
+
+def staging_source(source):
+    name = source["name"]
+    rows = sample_rows(name)
+    if rows is None:
+        return source
+    require(len(rows) > 1 and all(key and title for key, title in rows), "Invalid sample")
+    # Keep the staging package distinct from the source package even when both exist.
+    target = name + "-staging"
+    return source | {"name": target, "id": str(uuid5(UUID(manifests.dataset_id(source)), target)),
+                     "sample": rows}
+
+
+def verify_sample(raw, rows, root):
+    import duckdb
+    path = root / "verified.parquet"
+    path.write_bytes(raw)
+    with duckdb.connect() as db:
+        actual = db.execute("SELECT item, label FROM read_parquet(?)", [str(path)]).fetchall()
+    require(sorted(actual) == sorted(rows), "Sample values differ")
+
+
+def release(binary, source, run, store, settings, read, current, *, step):
     """Build on the latest staging commit. Only our own check may be updated."""
     name = source["name"]
     with tempfile.TemporaryDirectory() as folder:
@@ -121,13 +157,24 @@ def release(binary, source, run, store, settings, read, current):
         language = (source.get("languages") or [source.get("language")])[0]
         require(language, "Missing language")
         spec.update({"id": manifests.dataset_id(source), "language": language,
-                     "title": MARKER + name, "licenses": ["CC0-1.0"]})
+                     "title": MARKER + name, "licenses": source.get("licenses", ["CC0-1.0"])})
+        if source.get("sample"):
+            spec["description"] = MARKER + run.rsplit("-", 1)[0]
+            spec["sources"] = source["sources"]
         package.write_text(json.dumps(spec))
+        rows = source.get("sample")
+        if rows and step == 2:
+            rows = rows[:-1]
         with (root / "staging_check.csv").open("w", newline="") as file:
             writer = csv.writer(file)
-            writer.writerow(["dataset", "language", "run"])
-            writer.writerow([name, language, run])
-        fdl("table", "add", "staging_check.csv")
+            if rows:
+                writer.writerow(["item", "label"])
+                writer.writerows(rows)
+            else:
+                writer.writerow(["dataset", "language", "run"])
+                writer.writerow([name, language, run])
+        types = ["--type", "item=string", "--type", "label=string"] if rows else []
+        fdl("table", "add", "staging_check.csv", *types)
         fdl("host", "add", store, "--name", "remote", "--url", DATA + name + "/")
         fdl("commit", "--to", "remote", "-m", MARKER + run)
         commit = str(UUID((root / ".fdl/HEAD").read_text().strip()))
@@ -144,8 +191,12 @@ def release(binary, source, run, store, settings, read, current):
                 "Unexpected publication")
         [table] = [t for t in manifest["resources"] if manifests.is_table(t) and qualified(t["name"]) == "main.staging_check"]
         [data] = data_files(table, commit, DATA + name + "/", read)
-        digest = hashlib.sha256(read(data["path"])).hexdigest()
-        require(data["rows"] == 1 and data["hash"] == "sha256:" + digest, "Parquet mismatch")
+        raw = read(data["path"])
+        digest = hashlib.sha256(raw).hexdigest()
+        require(data["rows"] == (len(rows) if rows else 1) and data["hash"] == "sha256:" + digest, "Parquet mismatch")
+        if rows:
+            verify_sample(raw, rows, root)
+            print(f"Verified {len(rows)} rows")
         return commit
 
 
@@ -166,7 +217,7 @@ def check(binary, source, run):
         auth = exchange("r2-credentials", dataset="queria/" + name)
         settings = store_for(auth, dataset_id)
         read, *_ = publish_v2.storage(auth)
-        commit = release(binary, source, f"{run}-{step}", auth["store"], settings, read, row["catalog_etag"])
+        commit = release(binary, source, f"{run}-{step}", auth["store"], settings, read, row["catalog_etag"], step=step)
         api(path + "/publish", {"version_id": commit}, token, (200, 201))
         row = api(path, token=token)[1]["dataset"]
         require(checked_dataset(row, name) == dataset_id and row["catalog_etag"] == commit,
@@ -183,7 +234,7 @@ def main():
     require(env["GITHUB_REPOSITORY_ID"] == repo_id, "Wrong repository ID")
     source = json.loads((Path("source") / path).read_bytes())
     require(source["name"] == name and str(UUID(manifests.dataset_id(source))) == manifests.dataset_id(source), "Wrong package")
-    check(Path(sys.argv[1]).resolve(), source, env["GITHUB_RUN_ID"] + "-" + env["GITHUB_RUN_ATTEMPT"])
+    check(Path(sys.argv[1]).resolve(), staging_source(source), env["GITHUB_RUN_ID"] + "-" + env["GITHUB_RUN_ATTEMPT"])
 
 
 if __name__ == "__main__":
