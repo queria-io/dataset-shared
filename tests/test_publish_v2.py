@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import publish_v2
 
+SCHEMA = "https://fdl.queria.io/schemas/%s.json"
 PARENT = "01912345-6789-7890-aaaa-0123456789ab"
 DATASET_ID = "01a2a051-c728-7ec3-b730-c3caa1105a74"
 REMOTE = "https://data.queria.io/datasets/queria/shop/"
@@ -54,6 +56,7 @@ class PublishTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "datapackage.json").write_text('{"name":"shop"}')
+        self.enterContext(patch.object(publish_v2.upstreams, "locks", return_value=False))
         self.raw = json.dumps({"name": "shop", "fdl:id": DATASET_ID, "fdl:commit": PARENT}).encode()
         self.entry = {
             "path": f"commits/{PARENT}.json",
@@ -75,6 +78,8 @@ class PublishTest(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", download["if"])
         self.assertIn("vars.FDL_V2 == 'true'", download["if"])
         self.assertIn("sha256sum -c", download["run"])
+        for name, given in (("FDL_VERSION", "FDL_V2_VERSION"), ("FDL_SHA256", "FDL_V2_SHA256")):
+            self.assertRegex(download["env"][name], rf"^\$\{{\{{ vars\.{given} \|\| '[0-9a-z.-]+' \}}\}}$")
         self.assertIs(download["continue-on-error"], True)
         self.assertNotIn("secrets.", str(download))
         self.assertEqual(by_id["build"]["env"]["FDL_V2"], "${{ steps.fdl-v2.outputs.path }}")
@@ -182,6 +187,10 @@ class PublishTest(unittest.TestCase):
                 path = self.root / ".fdl/commits" / PARENT / "datapackage.json"
                 self.assertEqual(path.read_bytes(), self.raw)
                 path.write_text(json.dumps(manifest))
+                # Later versions of fdl record the files of a table here alone.
+                metadata = path.parent / "catalog/main.d/metadata/v1.metadata.json"
+                metadata.parent.mkdir(parents=True)
+                metadata.write_text('{"snapshots": [{"summary": {"total-data-files": "1"}}]}')
 
         run.side_effect = fdl
         entry, _ = publish_v2.restore_latest(self.root, "shop", self.read)
@@ -244,7 +253,7 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(check.call_args_list, [call(REMOTE, "version")] * 2)
         calls = run.call_args_list
         commit = ["fdl", "commit", "--to", "remote", "-m", "build"]
-        self.assertEqual([c.args[0] for c in calls], [commit, ["fdl", "push"], ["fdl", "publish"]])
+        self.assertEqual([c.args[0] for c in calls], [commit, ["fdl", "push", PARENT], ["fdl", "publish", PARENT]])
         self.assertEqual(calls[0].kwargs["env"]["FDL_AUTHOR_NAME"], "bot")
         for c in calls:
             self.assertEqual(c.kwargs["env"]["AWS_CONFIG_FILE"], "config")
@@ -257,11 +266,18 @@ class PublishTest(unittest.TestCase):
     def test_definitions_of_other_datasets_are_pinned_without_credentials(self, run, _check):
         source = self.root / "datapackage.json"
         package = json.loads(source.read_text())
-        source.write_text(json.dumps(package | {"fdl:definitions": {"acme": "https://example.com/acme"}}))
-        self.publish(run, COMMITTED, DOCUMENTS)
-        pin, commit, *_ = run.call_args_list
-        self.assertEqual((pin.args[0], commit.args[0][1]), (["fdl", "pin"], "commit"))
-        self.assertFalse({"AWS_CONFIG_FILE", *publish_v2.LOGIN} & pin.kwargs["env"].keys())
+        for lock, command in ((False, "pin"), (True, "lock")):
+            run.reset_mock()
+            shutil.rmtree(self.root / ".fdl", ignore_errors=True)
+            given = {"$schema": SCHEMA % "dataset/v1", "fdl:definitions": {"acme": "https://example.com/acme"}}
+            source.write_text(json.dumps(package | given))
+            with patch.object(publish_v2.upstreams, "locks", return_value=lock):
+                self.publish(run, COMMITTED, DOCUMENTS)
+            pin, commit, *_ = run.call_args_list
+            self.assertEqual((pin.args[0], commit.args[0][1]), (["fdl", command], "commit"))
+            named = json.loads(source.read_text())["$schema"]
+            self.assertEqual(named, SCHEMA % ("v2/dataset" if lock else "dataset/v1"))
+            self.assertFalse({"AWS_CONFIG_FILE", *publish_v2.LOGIN} & pin.kwargs["env"].keys())
 
     def test_the_tools_of_aws_get_credentials_and_new_ones_before_they_expire(self):
         (self.root / "queria_token.py").write_text(
@@ -293,6 +309,7 @@ class PublishTest(unittest.TestCase):
         for change, message in (
             ({"fdl:ducklakeCatalog": None}, "not kept"),
             ({"resources": [{"name": "main.b"} | FILES]}, "main.b"),
+            ({"resources": [{"name": "main.d", "type": "table"}]}, "main.d"),
             ({"resources": [{"name": "main.c", "hidden": True, "fdl:unchecked": ["key"]} | FILES]}, "main.c"),
             ({"resources": []}, "lacks documents: README.md"),
             ({"resources": [{"name": "README.md", "hash": "sha256:old"}]}, "lacks documents: README.md"),

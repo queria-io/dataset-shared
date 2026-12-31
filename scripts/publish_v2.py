@@ -381,36 +381,42 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     def fdl(*args, **extra):
         subprocess.run([binary, *args], cwd=root, env=plain | settings | extra, check=True)
 
-    # What `pin` reads is public, so it needs no credentials.
+    # What it reads of the others is public, so it needs no credentials.
     built_from = upstreams.attached("profiles.yml", remote)
     dbt = root / "target/manifest.json"
     manifest = json.loads(dbt.read_bytes()) if dbt.is_file() else {"nodes": {}}
     used = upstreams.declare(manifest, built_from)
-    upstreams.pin(lambda: subprocess.run([binary, "pin"], cwd=root, env=plain, check=True), package, used)
-    if used := {k: v for k, v in used.items() if k in upstreams.pinned(root / ".fdl")}:
-        dbt.write_text(json.dumps(manifest))
-        package.write_text(json.dumps(config | {"fdl:upstreams": used}))
+    lock = upstreams.locks(binary)
+    if used or config.get(upstreams.DEFINITIONS):
+        note = [binary, "lock" if lock else "pin"]
+        upstreams.pin(lambda: subprocess.run(note, cwd=root, env=plain, check=True), package, used, lock)
+        if used := {k: v for k, v in used.items() if k in upstreams.pinned(root)}:
+            dbt.write_text(json.dumps(manifest))
+        package.write_text(json.dumps(upstreams.named(config, used, lock)))
+    if lock:
+        manifests.name_schemas(root)
     fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"])
     commit = (root / ".fdl/HEAD").read_text().strip()
-    manifest = json.loads((root / ".fdl/commits" / commit / "datapackage.json").read_bytes())
+    folder = root / ".fdl/commits" / commit
+    manifest = json.loads((folder / "datapackage.json").read_bytes())
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
     # The next run finds nothing to commit, so such a version would stay.
-    if unread := manifests.unread(manifest):
+    if unread := manifests.unread(manifest, folder):
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     # `fdl commit` leaves out a file that nothing describes or links to.
     hashes = {r["name"]: r.get("hash") for r in manifest["resources"]}
     lost = [d["path"] for d in documents if hashes.get(d["path"]) != "sha256:" + d["sha256"]]
     if lost:
         raise RuntimeError(f"The version lacks documents: {', '.join(lost)}")
-    fdl("push")
+    fdl("push", commit)
     # The first ones can have expired by now.
     read, *_ = storage(credentials(dataset))
     current_v1(remote, version)
     if latest_entry(name, read) != parent:
         raise RuntimeError("The v2 versions changed during push")
     # Also run on an unchanged HEAD to repair an interrupted REST config update.
-    fdl("publish")
+    fdl("publish", commit)
     return commit
 
 

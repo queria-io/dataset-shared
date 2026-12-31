@@ -2,13 +2,18 @@
 
 dbt does not know them: the SQL names a table of another dataset by the alias that
 profiles.yml attaches it under, as `<alias>.<schema>.<table>`. FDL v2 takes them from
-`fdl:upstreams` in datapackage.json and from the sources in dbt's manifest.
+datapackage.json and from the sources in dbt's manifest.
+
+FDL 2.0.0 names them in `fdl:dependencies`, with a range of versions, and notes the versions
+with `fdl lock` in fdl-lock.json. The alphas up to 2.0.0-alpha.9 name them in `fdl:upstreams`
+and note the versions with `fdl pin` in .fdl/upstreams.json.
 """
 
 import json
 import os
 import re
 import subprocess
+from functools import cache
 from pathlib import Path
 
 import describe_v2
@@ -16,6 +21,9 @@ import duckdb
 import yaml
 
 UPSTREAMS = "fdl:upstreams"
+DEPENDENCIES = "fdl:dependencies"
+LOCK = "fdl-lock.json"
+OLD = re.compile(r"\b2\.0\.0-alpha\.[1-9]$")
 DEFINITIONS = "fdl:definitions"
 DATASET = re.compile(r"https://data\.queria\.io/datasets/[a-z0-9_-]+/[a-z0-9_-]+/")
 ENV_VAR = re.compile(r"""\{\{\s*env_var\(\s*(['"])(\w+)\1\s*(?:,\s*(['"])(.*?)\3\s*)?\)\s*\}\}""")
@@ -41,24 +49,46 @@ def attached(profiles, own):
     return found
 
 
-def pin(run, path, candidates):
+@cache
+def locks(binary):
+    """Whether this fdl has the commands of 2.0.0, such as `fdl lock`."""
+    version = subprocess.run([binary, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    return not OLD.search(version)
+
+
+def named(package, upstreams, lock):
+    """`package`, a datapackage.json, with these upstreams, as {name: URL}, beside those that
+    it names, in the form that fdl reads."""
+    given = package.get(DEPENDENCIES if lock else UPSTREAMS) or {}
+    definitions = package.get(DEFINITIONS) or {}
+    if lock:
+        # The latest version, as the builds read it.
+        def ranged(urls):
+            return {name: {"url": u, "version": "*"} if isinstance(u, str) else u for name, u in urls.items()}
+
+        upstreams, definitions = ranged(upstreams), ranged(definitions)
+    found = {DEPENDENCIES if lock else UPSTREAMS: upstreams | given, DEFINITIONS: definitions}
+    return package | {key: names for key, names in found.items() if names}
+
+
+def pin(run, path, candidates, lock):
     """Note the versions of the datasets that `path`, a datapackage.json, names and of the
-    candidates, with `run`, which runs `fdl pin`. A candidate that others cannot read as
-    FDL v2 is left out. The file is as it was afterwards."""
+    candidates, with `run`, which runs `fdl lock` or `fdl pin`. A candidate that others cannot
+    read as FDL v2 is left out. The file is as it was afterwards."""
     source = path.read_bytes()
     package = json.loads(source)
-    given = package.get(UPSTREAMS) or {}
+    given = package.get(DEPENDENCIES if lock else UPSTREAMS) or {}
     candidates = {name: url for name, url in candidates.items() if name not in given}
 
     def tried(upstreams):
-        if not upstreams and not package.get(DEFINITIONS):
+        if not upstreams and not given and not package.get(DEFINITIONS):
             return
-        path.write_text(json.dumps(package | {UPSTREAMS: upstreams}))
+        path.write_text(json.dumps(named(package, upstreams, lock)))
         run()
 
     def readable(name):
         try:
-            tried(given | {name: candidates[name]})
+            tried({name: candidates[name]})
         except subprocess.CalledProcessError:
             print(f"::warning::{candidates[name]} cannot be read as FDL v2: the version will not name it as an upstream")
             return False
@@ -66,18 +96,22 @@ def pin(run, path, candidates):
 
     try:
         try:
-            tried(given | candidates)
+            tried(candidates)
         except subprocess.CalledProcessError:
             if not candidates:
                 raise
-            tried(given | {name: url for name, url in candidates.items() if readable(name)})
+            tried({name: url for name, url in candidates.items() if readable(name)})
     finally:
         path.write_bytes(source)
 
 
-def pinned(state):
-    """Alias -> URL of what `pin` noted in the folder `.fdl`."""
-    path = Path(state) / "upstreams.json"
+def pinned(root):
+    """Alias -> URL of what `pin` noted in the dataset directory `root`."""
+    path = Path(root) / LOCK
+    if path.is_file():
+        noted = json.loads(path.read_bytes()).get("dependencies") or {}
+        return {name: entry["url"] for name, entry in noted.items()}
+    path = Path(root) / ".fdl/upstreams.json"
     noted = json.loads(path.read_bytes()) if path.is_file() else {}
     return {name: entry["url"] for name, entry in noted.items() if name != DEFINITIONS}
 

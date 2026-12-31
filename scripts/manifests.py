@@ -1,8 +1,22 @@
-"""Read what fdl writes: the version list and the manifest of a commit.
+"""Read what fdl writes, the version list and the manifest of a commit, and prepare what it reads.
 
 FDL 2.0.0 renames some properties and moves the manifest from `commits/<commit>.json` to
 `datapackage-<commit>.json`. Versions published before keep their files, so both are read.
 """
+
+import json
+import re
+
+SCHEMA = re.compile(r"(https://fdl\.queria\.io/schemas/)(dataset|schema|table)/v1(\.json)")
+
+
+def name_schemas(root):
+    """Name the JSON Schemas of 2.0.0 in the descriptions in `root`, a copy that fdl commits.
+    The repositories name those of the alphas, which 2.0.0 refuses."""
+    for path in (root / "datapackage.json", *root.rglob("*.fdl.yml"), *root.rglob("*.fdl.md")):
+        text = path.read_text()
+        if (new := SCHEMA.sub(r"\1v2/\2\3", text)) != text:
+            path.write_text(new)
 
 
 def dataset_id(manifest):
@@ -18,13 +32,28 @@ def hidden(resource):
     return bool(resource.get("fdl:hidden", resource.get("hidden")))
 
 
-def unread(manifest):
+def is_table(resource):
+    """A local commit of FDL 2.0.0 can lack `fdl:files`, so that does not tell a table."""
+    return resource.get("type") == "table" or "fdl:files" in resource
+
+
+def has_files(resource, folder):
+    """Whether a table has data files. Without `fdl:files`, the Iceberg metadata in `folder`,
+    that of the local commit, tells."""
+    if "fdl:files" in resource:
+        return bool(resource["fdl:files"])
+    metadata = folder / "catalog" / resource["name"] / "metadata/v1.metadata.json"
+    return json.loads(metadata.read_bytes())["snapshots"][0]["summary"]["total-data-files"] != "0"
+
+
+def unread(manifest, folder):
     """The tables that `fdl commit` could not read. It only warns of them. An empty
     `fdl:unchecked` says that all the keys were checked."""
     return [
         r["name"]
         for r in manifest["resources"]
-        if r.get("fdl:unchecked") or (r.get("fdl:files") and not hidden(r) and "fdl:profile" not in r)
+        if r.get("fdl:unchecked")
+        or (is_table(r) and not hidden(r) and "fdl:profile" not in r and has_files(r, folder))
     ]
 
 

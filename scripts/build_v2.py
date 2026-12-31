@@ -102,8 +102,8 @@ class Host:
         env = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ}
         if os.environ.get("FDL_AUTHOR"):
             env["FDL_AUTHOR_NAME"] = os.environ["FDL_AUTHOR"]
-        # What `pin` reads is public and on other hosts, so it needs no credentials.
-        if self.dataset and args[0] != "pin":
+        # What these read is public and on other hosts, so they need no credentials.
+        if self.dataset and args[0] not in ("lock", "pin"):
             env |= self.settings
         subprocess.run([binary(), *args], cwd=SOURCE, env=env, check=True)
 
@@ -151,13 +151,14 @@ def start():
     write_package(host)
     # Before the build, which reads the versions of now.
     candidates = upstreams.attached("profiles.yml", host.url)
-    upstreams.pin(lambda: host.fdl("pin"), SOURCE / "datapackage.json", candidates)
+    lock = upstreams.locks(binary())
+    upstreams.pin(lambda: host.fdl("lock" if lock else "pin"), SOURCE / "datapackage.json", candidates, lock)
     entry, parent = publish_v2.restore_latest(SOURCE, name, host.read)
     if entry is None:
         catalog.create(WORKING, alias="lake", data_path=f"{tables}/")
         print("nothing is published as FDL v2 yet: starting from an empty catalog")
         return
-    host.fdl("fetch", "--to", HOST, entry["fdl:commit"])
+    host.fdl(*(["ducklake"] if lock else []), "fetch", "--to", HOST, entry["fdl:commit"])
     fetched = SOURCE / "metadata.db"
     catalog.pin_files(fetched, host.data + "tables/")
     catalog.convert(fetched, WORKING, data_path=f"{tables}/")
@@ -174,8 +175,9 @@ def copy_sources(root):
     )
     for name in filter(None, listed.stdout.split("\0")):
         path = Path(name)
-        # A name that ends in / is another repository, such as shared/.
-        if name.endswith("/") or path.parts[0] in (*DATA, "shared") or not path.exists():
+        # A name that ends in / is another repository, such as shared/. The versions are those
+        # that `start` noted, which the build reads, not those of a lock in the repository.
+        if name.endswith("/") or path.parts[0] in (*DATA, "shared", upstreams.LOCK) or not path.exists():
             continue
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -220,7 +222,7 @@ def python_models(manifest):
 
 
 def tables_of(manifest):
-    return [r for r in manifest["resources"] if "fdl:files" in r]
+    return [r for r in manifest["resources"] if manifests.is_table(r)]
 
 
 def hide_internal(root, names):
@@ -291,12 +293,13 @@ def same_rows(host, since):
         return False
 
 
-def check(manifest, parent, meta_only, python=frozenset()):
+def check(folder, parent, meta_only, python=frozenset()):
     """Stop before the push if the version would lack something. ``python`` names the tables
     of Python models, which may lose the code that the v1 catalog kept as their SQL."""
+    manifest = json.loads((folder / "datapackage.json").read_bytes())
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
-    unread = manifests.unread(manifest)
+    unread = manifests.unread(manifest, folder)
     if unread and not meta_only:
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     if not parent:
@@ -305,7 +308,7 @@ def check(manifest, parent, meta_only, python=frozenset()):
     left_out = [
         r["name"]
         for r in parent["resources"]
-        if "fdl:files" not in r and r.get("fdl:role") != "asset" and r["name"] not in documents and (SOURCE / r["name"]).is_file()
+        if not manifests.is_table(r) and r.get("fdl:role") != "asset" and r["name"] not in documents and (SOURCE / r["name"]).is_file()
     ]
     if left_out:
         raise RuntimeError(f"The version lacks documents that are in the repository: {', '.join(left_out)}")
@@ -336,18 +339,23 @@ def publish(message, since, meta_only):
 
     copy_sources(SOURCE)
     given = write_package(host)
-    python = set()
+    python, used = set(), {}
     if dbt := (given.get("fdl:dbt") or {}).get("manifest"):
         published = {r["name"]: r["fdl:sql"] for r in tables_of(parent or {"resources": []}) if r.get("fdl:sql")}
         manifest = complete(json.loads(Path(dbt).read_bytes()), published)
-        others = upstreams.pinned(SOURCE / ".fdl")
+        others = upstreams.pinned(SOURCE)
         upstreams.add_reads(manifest, others)
-        if used := upstreams.declare(manifest, others):
-            given["fdl:upstreams"] = used | (given.get("fdl:upstreams") or {})
-            (SOURCE / "datapackage.json").write_text(json.dumps(given, ensure_ascii=False))
+        used = upstreams.declare(manifest, others)
         python = python_models(manifest)
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
+    lock = upstreams.locks(binary())
+    (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock), ensure_ascii=False))
+    if lock:
+        manifests.name_schemas(SOURCE)
+        if (SOURCE / upstreams.LOCK).is_file():
+            # Without the datasets that the build turned out not to read.
+            host.fdl("lock")
     hide_internal(SOURCE, names)
     assets = Path(os.environ.get("FDL_ASSETS") or "data/assets")
     if assets.is_dir():
@@ -356,7 +364,7 @@ def publish(message, since, meta_only):
 
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
-    check(json.loads((SOURCE / ".fdl/commits" / commit / "datapackage.json").read_bytes()), parent, meta_only, python)
+    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python)
     host.fdl("push", commit)
     host.fdl("publish", commit)
     if host.dataset:
