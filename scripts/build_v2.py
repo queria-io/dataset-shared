@@ -222,7 +222,7 @@ def python_models(manifest):
 
 
 def tables_of(manifest):
-    return [r for r in manifest["resources"] if "fdl:files" in r]
+    return [r for r in manifest["resources"] if manifests.is_table(r)]
 
 
 def hide_internal(root, names):
@@ -293,12 +293,13 @@ def same_rows(host, since):
         return False
 
 
-def check(manifest, parent, meta_only, python=frozenset()):
+def check(folder, parent, meta_only, python=frozenset()):
     """Stop before the push if the version would lack something. ``python`` names the tables
     of Python models, which may lose the code that the v1 catalog kept as their SQL."""
+    manifest = json.loads((folder / "datapackage.json").read_bytes())
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
-    unread = manifests.unread(manifest)
+    unread = manifests.unread(manifest, folder)
     if unread and not meta_only:
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     if not parent:
@@ -307,7 +308,7 @@ def check(manifest, parent, meta_only, python=frozenset()):
     left_out = [
         r["name"]
         for r in parent["resources"]
-        if "fdl:files" not in r and r.get("fdl:role") != "asset" and r["name"] not in documents and (SOURCE / r["name"]).is_file()
+        if not manifests.is_table(r) and r.get("fdl:role") != "asset" and r["name"] not in documents and (SOURCE / r["name"]).is_file()
     ]
     if left_out:
         raise RuntimeError(f"The version lacks documents that are in the repository: {', '.join(left_out)}")
@@ -363,7 +364,7 @@ def publish(message, since, meta_only):
 
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
-    check(json.loads((SOURCE / ".fdl/commits" / commit / "datapackage.json").read_bytes()), parent, meta_only, python)
+    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python)
     host.fdl("push", commit)
     host.fdl("publish", commit)
     if host.dataset:

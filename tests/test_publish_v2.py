@@ -187,6 +187,10 @@ class PublishTest(unittest.TestCase):
                 path = self.root / ".fdl/commits" / PARENT / "datapackage.json"
                 self.assertEqual(path.read_bytes(), self.raw)
                 path.write_text(json.dumps(manifest))
+                # Later versions of fdl record the files of a table here alone.
+                metadata = path.parent / "catalog/main.d/metadata/v1.metadata.json"
+                metadata.parent.mkdir(parents=True)
+                metadata.write_text('{"snapshots": [{"summary": {"total-data-files": "1"}}]}')
 
         run.side_effect = fdl
         entry, _ = publish_v2.restore_latest(self.root, "shop", self.read)
@@ -305,6 +309,7 @@ class PublishTest(unittest.TestCase):
         for change, message in (
             ({"fdl:ducklakeCatalog": None}, "not kept"),
             ({"resources": [{"name": "main.b"} | FILES]}, "main.b"),
+            ({"resources": [{"name": "main.d", "type": "table"}]}, "main.d"),
             ({"resources": [{"name": "main.c", "hidden": True, "fdl:unchecked": ["key"]} | FILES]}, "main.c"),
             ({"resources": []}, "lacks documents: README.md"),
             ({"resources": [{"name": "README.md", "hash": "sha256:old"}]}, "lacks documents: README.md"),

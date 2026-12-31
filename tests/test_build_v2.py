@@ -244,8 +244,11 @@ class CommandsTest(Folder):
 
 class CheckTest(Folder):
     def check(self, made, parent=None, meta_only=False, python=frozenset()):
+        folder = self.top / "commit"
+        folder.mkdir(exist_ok=True)
+        (folder / "datapackage.json").write_text(json.dumps(made))
         with patch.object(build_v2.check_description, "is_older", return_value=False):
-            build_v2.check(made, parent, meta_only, python)
+            build_v2.check(folder, parent, meta_only, python)
 
     def test_only_tables_of_python_models_may_lose_their_sql(self):
         nodes = {"p": {"resource_type": "model", "schema": "main", "name": "y", "alias": "x", "language": "python"}}
@@ -267,6 +270,17 @@ class CheckTest(Folder):
         self.check(manifest(unread), meta_only=True)
         with self.assertRaisesRegex(RuntimeError, "main.x"):
             self.check(manifest(unread))
+        # Without the files in the manifest, the Iceberg metadata of the commit tells of them.
+        del unread["fdl:files"]
+        metadata = self.top / "commit/catalog/main.x/metadata/v1.metadata.json"
+        metadata.parent.mkdir(parents=True)
+        metadata.write_text('{"snapshots": [{"summary": {"total-data-files": "1"}}]}')
+        with self.assertRaisesRegex(RuntimeError, "main.x"):
+            self.check(manifest(unread | {"type": "table"}))
+
+    def test_a_table_needs_no_files_in_the_manifest(self):
+        made = manifest({"name": "main.x", "type": "table"}, {"name": "README.md", "path": "assets/a"})
+        self.assertEqual([r["name"] for r in build_v2.tables_of(made)], ["main.x"])
 
     def test_a_document_is_missing_only_while_the_repository_has_it(self):
         parent = manifest({"name": "README.md", "path": "assets/a"}, {"name": "old.md", "path": "assets/b"})
@@ -280,6 +294,11 @@ class CheckTest(Folder):
         self.check(manifest(table("main.x", description="Y")), parent)
         with self.assertRaises(SystemExit):
             self.check(manifest(table("main.x")), parent)
+        # A local commit can lack the files of its tables.
+        made = table("main.x", type="table")
+        del made["fdl:files"]
+        with self.assertRaisesRegex(SystemExit, "main.x: lost its description"):
+            self.check(manifest(made), parent)
 
 
 if __name__ == "__main__":

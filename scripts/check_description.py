@@ -81,7 +81,7 @@ def described_in(manifest: dict) -> Described:
         return {language or UNKNOWN for language in manifests.languages(manifest, entry)}
 
     tables = {
-        r["name"]: r for r in manifest["resources"] if "fdl:files" in r and not r["name"].startswith("_")
+        r["name"]: r for r in manifest["resources"] if manifests.is_table(r) and not r["name"].startswith("_")
     }
     return Described(
         set(tables),

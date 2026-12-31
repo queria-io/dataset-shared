@@ -1,5 +1,6 @@
 """Tests of manifests.py and of what check_description.py takes from a manifest."""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -53,7 +54,7 @@ class ManifestsTest(unittest.TestCase):
         for manifest in (BEFORE, SINCE):
             self.assertEqual(manifests.dataset_id(manifest), "a")
             self.assertEqual([manifests.hidden(r) for r in manifest["resources"]], [False, True])
-            self.assertEqual(manifests.unread(manifest), ["main.sales"])
+            self.assertEqual(manifests.unread(manifest, None), ["main.sales"])
         before, since = map(check_description.described_in, (BEFORE, SINCE))
         self.assertEqual(before, since)
         self.assertEqual(before.texts, {("main.sales", "ja"), ("main.sales", "en")})
@@ -61,7 +62,17 @@ class ManifestsTest(unittest.TestCase):
     def test_a_table_whose_keys_were_all_checked_is_read(self):
         for unchecked, unread in (([], []), (["foreign_keys"], ["main.sales"])):
             table = FILES | {"name": "main.sales", "fdl:profile": {}, "fdl:unchecked": unchecked}
-            self.assertEqual(manifests.unread({"resources": [table]}), unread)
+            self.assertEqual(manifests.unread({"resources": [table]}, None), unread)
+
+    def test_a_local_commit_tells_the_files_of_a_table_in_its_iceberg_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, files in (("main.sales", "2"), ("main.empty", "0")):
+                metadata = root / "catalog" / name / "metadata/v1.metadata.json"
+                metadata.parent.mkdir(parents=True)
+                metadata.write_text(json.dumps({"snapshots": [{"summary": {"total-data-files": files}}]}))
+            tables = [{"name": name, "type": "table"} for name in ("main.sales", "main.empty")]
+            self.assertEqual(manifests.unread({"resources": tables}, root), ["main.sales"])
 
     def test_the_schemas_of_2_0_0_are_named(self):
         with tempfile.TemporaryDirectory() as folder:

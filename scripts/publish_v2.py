@@ -397,11 +397,12 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
         manifests.name_schemas(root)
     fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"])
     commit = (root / ".fdl/HEAD").read_text().strip()
-    manifest = json.loads((root / ".fdl/commits" / commit / "datapackage.json").read_bytes())
+    folder = root / ".fdl/commits" / commit
+    manifest = json.loads((folder / "datapackage.json").read_bytes())
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
     # The next run finds nothing to commit, so such a version would stay.
-    if unread := manifests.unread(manifest):
+    if unread := manifests.unread(manifest, folder):
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     # `fdl commit` leaves out a file that nothing describes or links to.
     hashes = {r["name"]: r.get("hash") for r in manifest["resources"]}
