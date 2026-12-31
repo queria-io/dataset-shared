@@ -12,8 +12,11 @@ curl -fsSL --retry 5 -o "$dir/$name" \
   "https://github.com/queria-io/fdl/releases/download/cli-v$FDL_VERSION/$name"
 echo "$FDL_SHA256  $dir/$name" | sha256sum -c -
 if [[ "$name" == *.whl ]]; then
-  uv venv --python 3.13 "$dir/venv"
-  uv pip install --python "$dir/venv/bin/python" "$dir/$name" 'duckdb==2.0.1'
+  uv venv --no-config --python 3.13 "$dir/venv"
+  # The dependencies are those in the uv.lock of the release, checked by hash.
+  uv pip install --no-config --python "$dir/venv/bin/python" --only-binary :all: --require-hashes \
+    -r "$(dirname "$0")/fdl-requirements.txt"
+  uv pip install --no-config --python "$dir/venv/bin/python" --no-deps "$dir/$name"
   cli="$dir/venv/bin/fdl"
   test "$("$cli" --version)" = "fdl $FDL_VERSION"
 else

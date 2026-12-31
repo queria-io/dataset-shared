@@ -52,6 +52,7 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `s
 
 Python 版の CLI はハッシュ照合後に実行ごとの仮想環境へ入れ、バージョンを照合してから実行パスを渡します。`fdl.build` を含む wheel なら、v2 専用のビルドと公開に同じ仮想環境を使います。スキーマは同じタグの `src/fdl/schemas/v2/` を参照します。
 
+- Python 版の依存は `scripts/fdl-requirements.txt` のバージョンとハッシュで固定します。Python 版のバージョンを変えたら、fdl のリポジトリの同じタグで `uv export --frozen --no-emit-project --no-dev --no-annotate --no-header` を実行し、このファイルを置き換えてください。
 - `candidate` は移行先の候補です。FDL 形式の宣言を持つ PR では、公開中のバージョンと移行候補の両方のスキーマを検査します。候補の指定だけでは公開に使うバージョンは変わりません。
 - 0.51.0 で列の識別子に外部定義が必要な場合、指定がなければ `queria/vocabulary` の 1.2.0 を `fdl:definitions` に追加し、`fdl lock` で解決します。独自の定義元がある場合は宣言に明記してください。公開前に前のバージョンの列の識別子が消えていないか、識別子が実際に解決されたかを確認します。
 - 旧形式で `entities: null` のバージョンは、0.51.0 の `repackage` で移せません。既存の公開ファイルを保持し、元の表と列の宣言を含む通常のビルドで新しいコミットを作ります。初回と次回の更新を隔離先で確認してから公開に使うバージョンを切り替えます。

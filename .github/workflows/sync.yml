@@ -336,6 +336,7 @@ jobs:
             /scripts/fdl_versions.py
             /scripts/fdl_versions.json
             /scripts/install-fdl.sh
+            /scripts/fdl-requirements.txt
       - name: Resolve FDL version
         id: version
         if: inputs.city_steps == false && github.ref == 'refs/heads/main'
