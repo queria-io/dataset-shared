@@ -7,7 +7,7 @@ and prints what it finds; with --strict a finding stops the build.
 - no raw or stg table is published (README.md「層の切り方」)
 - a table is snake_case and does not start with mart_, its schema or the dataset.
   Intermediate tables and tables marked `hidden: true` are not checked
-- a column is snake_case and is not an alias of a name in queria-io/vocabulary's
+- a column is snake_case and is not an alias of a name in queria-io/ontology's
   data_elements.csv (lg_code is local_government_code) or of a name README.md fixes
   (fetched_at is retrieved_at, mesh1 is mesh_80km_code). A suffix counts too
   (office_lat is office_latitude)
@@ -32,7 +32,7 @@ from pathlib import Path
 
 import yaml
 
-VOCABULARY = "https://raw.githubusercontent.com/queria-io/vocabulary/main/data_elements.csv"
+VOCABULARY = "https://raw.githubusercontent.com/queria-io/ontology/main/data_elements.csv"
 SNAKE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
 LAYERS = ("raw_", "stg_", "mart_")
 # Generic words vocabulary lists as aliases of address parts (Google's and Mapbox's

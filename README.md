@@ -777,7 +777,7 @@ Excel・CSV・PDF・ZIP など、配布元がファイルで配るデータは�
 - テーブルは 1 行が表すものの複数形（`minutes.speeches`）。スキーマ名・データセット名・層を重ねない。
   `dbt_project.yml` に `vars: {public_names: true}` を書くと `macros/generate_alias_name.sql` が外す
 - 名前は英語の一般名詞の `snake_case`。ローマ字（`kaigo`）や制度・システムの固有名は使わない
-- 列名は [queria-io/vocabulary](https://github.com/queria-io/vocabulary) の `data_elements.csv` の正式名にする
+- 列名は [queria-io/ontology](https://github.com/queria-io/ontology) の `data_elements.csv` の正式名にする
   （`local_government_code`・`prefecture_code`・`latitude`・`longitude`・`legal_entity_number`）。別名（`lg_code`・`lat`・`corporate_number`）は使わない。
   一般のデータは schema.org、日本の公的データは GIF に揃え、列の `entity:` に書くコード体系の名前は実体の語彙に揃える
 - vocabulary に無いもの: 形は `geometry`、その行のメッシュは `mesh_code`、上位のメッシュは大きさで `mesh_80km_code`・`mesh_10km_code`・`mesh_1km_code`・`mesh_500m_code`・`mesh_250m_code`、
