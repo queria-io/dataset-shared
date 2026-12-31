@@ -59,7 +59,7 @@ Python 版の CLI はハッシュ照合後に実行ごとの仮想環境へ入�
 - `python_cli` で v1 のビルド、旧 CLI 用のカタログ変換、単体テストに使う Python パッケージ fdl-cli を一括指定します。各リポジトリの uv.lock と異なる場合があります。変更したら `python3 scripts/fdl_versions.py --sync-helpers` で変換スクリプト2本の依存宣言を更新してください。CI で一致を検査します。
 - 旧 Actions 変数 `FDL_V2_VERSION` と `FDL_V2_SHA256` が残っている場合は設定と一致する組だけを受け付けます。次にバージョンを変える前に両方の変数を外します。取得や照合に失敗すると、v1 の公開も始めません。
 - `repositories` の `parallel`（真偽値）は v1 との並行公開を、`readers`（文字列 `"true"`、`"v1"`、`""`）は読取先を指定します。省略すると従来の Actions 変数を使います。`city_steps` の対象は従来どおり v1 です。
-- `GITHUB_REPOSITORY=queria-io/ontology python3 scripts/fdl_versions.py` で選択結果を確認できます。対象ディレクトリで実行してください。通常の Apply はスクリプトの参照先（stable、main、SHARED_REF）の設定を使います。旧 stable に設定がない移行期間だけ、取得処理が main の設定を読みます。公開前検査の適用にはスクリプト側も更新が必要です。
+- `GITHUB_REPOSITORY=queria-io/ontology python3 scripts/fdl_versions.py` で選択結果を確認できます。対象ディレクトリで実行してください。通常の Apply はスクリプトの参照先（stable、main、SHARED_REF）の設定を使います。公開用 CLI の既定版は 0.52.0 です。版の設定を持たない旧 stable は旧コマンドを呼ぶため、移行期間だけ 2b26508 の設定（既定 2.0.0-alpha.8）を使います。stable に設定が入ると、その設定に自動で切り替わります。公開前検査の適用にはスクリプト側も更新が必要です。
 
 Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true` にするまで v1 を読みます。`true` にして Apply を実行すると、v2 を公開した後に `POST /api/datasets/<handle>/<name>/publish` へ v2 のコミットの ID を送り、v2 に切り替えます。データが変わっていなくても切り替わります。送信に失敗したらビルドも失敗します。もう一度 Apply を実行すると、同じ ID を送り直します。Queria の応答に `warnings` があれば、警告としてログに出します。ビルドは失敗しません。
 
