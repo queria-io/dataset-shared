@@ -1,6 +1,6 @@
 """scripts/superseded.py のテスト。
 
-実行: uv run --no-project --with fdl-cli python -m unittest discover -s tests
+実行: uv run --no-project --with 'fdl-cli<0.51' python -m unittest discover -s tests
 """
 
 import sys
