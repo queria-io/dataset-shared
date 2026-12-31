@@ -51,6 +51,39 @@ class TestPlanner(unittest.TestCase):
             self.assertEqual(row["upgrade"], old)
             self.assertEqual(row["tables_with_delete_sources"], 1)
 
+    def test_current_snapshot_only_and_mixed_tables(self):
+        data = fixture(resources=[
+            {"type": "table", "name": "main.empty"},
+            {"type": "table", "name": "main.live"},
+            {"type": "table", "name": "main.old", "fdl:files": [{"deletes": {"rows": 1}}]},
+            {"type": "file", "path": "assets/guide"},
+        ])
+        base = ROOT + f"rest/{COMMIT}/v1/namespaces/main/tables/"
+        totals = {"total-delete-files": "1", "total-position-deletes": "2"}
+        for table, active in [("empty", False), ("live", True)]:
+            metadata = {
+                "current-snapshot-id": 2,
+                "snapshots": [
+                    {"snapshot-id": 1, "summary": totals},
+                    {"snapshot-id": 2, "summary": totals if active else {}},
+                ],
+                "properties": {"fdl.delete-source.a": "{}"} if active else {},
+            }
+            data[base + table] = json.dumps({"metadata": metadata}).encode()
+        self.assertEqual(planner.inspect("towns", data.get)["tables_with_delete_sources"], 2)
+        metadata["properties"] = {}
+        data[base + "live"] = json.dumps({"metadata": metadata}).encode()
+        with self.assertRaisesRegex(ValueError, "Inconsistent"):
+            planner.inspect("towns", data.get)
+        del data[base + "live"]
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            planner.inspect("towns", data.get)
+
+    def test_invalid_table_name_never_fetched(self):
+        data = fixture(resources=[{"type": "table", "name": "main../other"}])
+        with self.assertRaisesRegex(ValueError, "table name"):
+            planner.inspect("towns", data.__getitem__)
+
     def test_modern_path_alone_is_not_enough(self):
         data = fixture(**{"$schema": planner.OLD})
         self.assertTrue(planner.inspect("towns", data.__getitem__)["upgrade"])

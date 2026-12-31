@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 import manifests
+from published_snapshot import published_snapshot
 
 ROOT = "https://data.queria.io/datasets/queria/"
 NAME = re.compile(r"[a-z0-9_-]+")
@@ -20,6 +21,22 @@ OLD = "https://fdl.queria.io/profiles/2/datapackage.json"
 def read(url):
     with urlopen(Request(url, headers={"User-Agent": "dataset-shared-plan-v2"}), timeout=45) as response:
         return response.read()
+
+
+def has_delete_sources(table, commit, read_object):
+    if "fdl:files" in table:
+        return any(f.get("deletes") for f in table["fdl:files"])
+
+    metadata, snapshot = published_snapshot(commit, table["name"], read_object)
+    summary = snapshot["summary"]
+    # FDL omits both totals on tables without deletes. A missing source for
+    # an active delete must not be reported as a clean table.
+    files = int(summary.get("total-delete-files", "0"))
+    rows = int(summary.get("total-position-deletes", "0"))
+    sources = sum(k.startswith("fdl.delete-source.") for k in metadata.get("properties", {}))
+    if files != sources or rows < 0 or bool(rows) != bool(files):
+        raise ValueError(f"Inconsistent delete metadata for {table['name']}")
+    return files > 0
 
 
 def inspect(name, get):
@@ -73,7 +90,7 @@ def inspect(name, get):
         "upgrade": entry["path"] != modern or doc["$schema"] != SCHEMA,
         "tables": len(tables),
         "tables_with_delete_sources": sum(
-            any(f.get("deletes") for f in r.get("fdl:files", [])) for r in tables
+            has_delete_sources(r, commit, lambda key: get(root + key)) for r in tables
         ),
         "saved_catalog": bool(doc.get("fdl:ducklakeCatalog")),
         "upstreams": sorted(upstreams),
