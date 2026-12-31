@@ -38,6 +38,25 @@ def is_table(resource):
     return resource.get("type") == "table" or "fdl:files" in resource
 
 
+def published_snapshot(commit, name, read):
+    """Return the metadata and current snapshot of this commit's static REST table."""
+    if "." not in name:
+        name = "main." + name
+    if not re.fullmatch(r"[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*", name):
+        raise ValueError(f"Invalid table name: {name}")
+    namespace, table = name.split(".")
+    key = f"rest/{UUID(commit)}/v1/namespaces/{namespace}/tables/{table}"
+    raw = read(key)
+    if raw is None:
+        raise ValueError(f"Missing parent table: {key}")
+    metadata = json.loads(raw)["metadata"]
+    current = metadata["current-snapshot-id"]
+    snapshots = [s for s in metadata["snapshots"] if s["snapshot-id"] == current]
+    if len(snapshots) != 1:
+        raise ValueError(f"Missing or ambiguous current snapshot for {name}")
+    return metadata, snapshots[0]
+
+
 def has_files(resource, folder, read_parent=None):
     """Find data files in a legacy manifest, the local catalog or a restored parent."""
     if "fdl:files" in resource:
@@ -47,17 +66,7 @@ def has_files(resource, folder, read_parent=None):
         raise ValueError(f"Invalid table name: {name}")
     if read_parent and not (folder / "catalog").exists():
         # Nothing to commit. The verified parent has its original descriptor alone.
-        namespace, table = name.split(".")
-        key = f"rest/{UUID(folder.name)}/v1/namespaces/{namespace}/tables/{table}"
-        raw = read_parent(key)
-        if raw is None:
-            raise ValueError(f"Missing parent table: {key}")
-        metadata = json.loads(raw)["metadata"]
-        current = metadata["current-snapshot-id"]
-        snapshots = [s for s in metadata["snapshots"] if s["snapshot-id"] == current]
-        if len(snapshots) != 1:
-            raise ValueError(f"Missing or ambiguous current snapshot for {name}")
-        snapshot = snapshots[0]
+        _, snapshot = published_snapshot(folder.name, name, read_parent)
     else:
         metadata = folder / "catalog" / name / "metadata/v1.metadata.json"
         snapshot = json.loads(metadata.read_bytes())["snapshots"][0]
