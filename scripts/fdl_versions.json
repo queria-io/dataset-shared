@@ -1,6 +1,7 @@
 {
   "build_cli": "0.44.1",
   "publish_helper_cli": "0.49.0",
+  "python_wheels": {},
   "linux_x86_64": {
     "2.0.0-alpha.8": "fd72e601743a460e693727ecf2524d2cfb6168d55d2a17cf36826fe3ee22d070",
     "0.51.0": "fda9cb14bcba9e4626c010ba23ee7c7e176e60b2edc9373ef5ad7f16180826c6"

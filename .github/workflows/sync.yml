@@ -227,6 +227,7 @@ jobs:
         id: staging-binary
         env:
           FDL_VERSION: ${{ steps.staging-version.outputs.version }}
+          FDL_ARTIFACT: ${{ steps.staging-version.outputs.artifact }}
           FDL_SHA256: ${{ steps.staging-version.outputs.sha256 }}
         run: bash shared/scripts/install-fdl.sh
       - name: Create, publish twice and verify the staging dataset
@@ -346,12 +347,17 @@ jobs:
           FDL_V2_VERSION: ${{ vars.FDL_V2_VERSION }}
           FDL_V2_SHA256: ${{ vars.FDL_V2_SHA256 }}
         run: python3 "$SCRIPTS/fdl_versions.py"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv python install 3.13
       - name: Download FDL v2
         id: fdl-v2
         if: steps.version.outputs.enabled == 'true'
         env:
           SCRIPTS: ${{ steps.policy.outputs.scripts }}
           FDL_VERSION: ${{ steps.version.outputs.version }}
+          FDL_ARTIFACT: ${{ steps.version.outputs.artifact }}
           FDL_SHA256: ${{ steps.version.outputs.sha256 }}
         run: bash "$SCRIPTS/install-fdl.sh"
 
@@ -368,11 +374,6 @@ jobs:
         run: |
           echo "FDL_OBSERVE=1" >> "$GITHUB_ENV"
           timeout 6s python3 shared/scripts/dataset_event.py planned "${DIRECTORIES:-.}"
-
-      - uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-      - run: uv python install 3.13
 
       - uses: actions/setup-node@v7
         if: inputs.node_version != ''

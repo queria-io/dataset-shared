@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
-# The caller supplies a version and digest resolved together by fdl_versions.py.
+# Install the release selected by fdl_versions.py without changing the build CLI.
 set -euo pipefail
 dir="$RUNNER_TEMP/fdl-v2"
 mkdir "$dir"
-curl -fsSL --retry 5 -o "$dir/fdl.tar.gz" \
-  "https://github.com/queria-io/fdl/releases/download/cli-v$FDL_VERSION/fdl-x86_64-unknown-linux-gnu.tar.gz"
-echo "$FDL_SHA256  $dir/fdl.tar.gz" | sha256sum -c -
-tar -xzf "$dir/fdl.tar.gz" -C "$dir" fdl
-"$dir/fdl" --version
-echo "path=$dir/fdl" >> "$GITHUB_OUTPUT"
+case "${FDL_ARTIFACT:-tar}" in
+  tar) name=fdl-x86_64-unknown-linux-gnu.tar.gz ;;
+  wheel) name="fdl_cli-${FDL_VERSION}-py3-none-any.whl" ;;
+  *) echo "Unknown FDL artifact" >&2; exit 1 ;;
+esac
+curl -fsSL --retry 5 -o "$dir/$name" \
+  "https://github.com/queria-io/fdl/releases/download/cli-v$FDL_VERSION/$name"
+echo "$FDL_SHA256  $dir/$name" | sha256sum -c -
+if [[ "$name" == *.whl ]]; then
+  uv venv --python 3.13 "$dir/venv"
+  uv pip install --python "$dir/venv/bin/python" "$dir/$name" 'duckdb==2.0.1'
+  cli="$dir/venv/bin/fdl"
+  test "$("$cli" --version)" = "fdl $FDL_VERSION"
+else
+  tar -xzf "$dir/$name" -C "$dir" fdl
+  cli="$dir/fdl"
+  "$cli" --version
+fi
+echo "path=$cli" >> "$GITHUB_OUTPUT"

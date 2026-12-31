@@ -88,3 +88,41 @@ class VersionTest(unittest.TestCase):
             ) as check:
                 self.assertEqual(check_fdl.main([]), 0)
                 self.assertEqual(check.call_count, count)
+
+    def test_isolated_wheel_and_schema(self):
+        from io import BytesIO
+        path = self.root / "policy.json"
+        version = "0.52.0"
+        self.policy["python_wheels"] = {version: "b" * 64}
+        self.policy["staging_check"] = version
+        path.write_text(json.dumps(self.policy))
+        policy = versions.load(path)
+        resolved = versions.resolve(policy, {}, [], staging=True)
+        self.assertEqual((resolved["artifact"], resolved["sha256"]), ("wheel", "b" * 64))
+        self.assertEqual(versions.resolve(policy, {}, [])["artifact"], "tar")
+        with patch.object(versions, "load", return_value=policy), patch.object(
+            check_fdl, "urlopen", return_value=BytesIO(b"{}")
+        ) as get:
+            check_fdl.download("table", "cli-v" + version)
+            self.assertIn("/src/fdl/schemas/v2/table.json", get.call_args.args[0])
+        self.policy["linux_x86_64"][version] = "a" * 64
+        path.write_text(json.dumps(self.policy))
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            versions.load(path)
+
+    def test_reject_damaged_artifacts_before_install(self):
+        import subprocess
+        script = (SCRIPTS / "install-fdl.sh").read_text()
+        for artifact, name in (("wheel", "fdl_cli-0.52.0-py3-none-any.whl"),
+                               ("tar", "fdl-x86_64-unknown-linux-gnu.tar.gz")):
+            work = self.root / artifact
+            work.mkdir()
+            (work / name).write_bytes(b"damaged")
+            local = script.replace("https://github.com/queria-io/fdl/releases/download/cli-v$FDL_VERSION",
+                                   work.as_uri())
+            result = subprocess.run(["bash", "-c", local], capture_output=True, env=dict(
+                os.environ, RUNNER_TEMP=str(work), FDL_VERSION="0.52.0", FDL_ARTIFACT=artifact,
+                FDL_SHA256="a" * 64, GITHUB_OUTPUT=str(work / "output")))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"FAILED", result.stdout)
+            self.assertFalse((work / "output").exists())
