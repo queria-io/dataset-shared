@@ -7,6 +7,8 @@ FDL 2.0.0 renames some properties and moves the manifest from `commits/<commit>.
 import json
 import re
 
+from published_snapshot import published_snapshot
+
 SCHEMA = re.compile(r"(https://fdl\.queria\.io/schemas/)(dataset|schema|table)/v1(\.json)")
 
 
@@ -37,23 +39,30 @@ def is_table(resource):
     return resource.get("type") == "table" or "fdl:files" in resource
 
 
-def has_files(resource, folder):
-    """Whether a table has data files. Without `fdl:files`, the Iceberg metadata in `folder`,
-    that of the local commit, tells."""
+def has_files(resource, folder, read_parent, base):
+    """Find data files in a legacy manifest, the local catalog or a restored parent."""
     if "fdl:files" in resource:
         return bool(resource["fdl:files"])
-    metadata = folder / "catalog" / resource["name"] / "metadata/v1.metadata.json"
-    return json.loads(metadata.read_bytes())["snapshots"][0]["summary"]["total-data-files"] != "0"
+    name = resource["name"]
+    if not re.fullmatch(r"[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*", name):
+        raise ValueError(f"Invalid table name: {name}")
+    if read_parent and not (folder / "catalog").exists():
+        # Nothing to commit. The verified parent has its original descriptor alone.
+        _, snapshot = published_snapshot(folder.name, name, base, read_parent)
+    else:
+        metadata = folder / "catalog" / name / "metadata/v1.metadata.json"
+        snapshot = json.loads(metadata.read_bytes())["snapshots"][0]
+    return str(snapshot["summary"]["total-data-files"]) != "0"
 
 
-def unread(manifest, folder):
+def unread(manifest, folder, read_parent=None, base=None):
     """The tables that `fdl commit` could not read. It only warns of them. An empty
     `fdl:unchecked` says that all the keys were checked."""
     return [
         r["name"]
         for r in manifest["resources"]
         if r.get("fdl:unchecked")
-        or (is_table(r) and not hidden(r) and "fdl:profile" not in r and has_files(r, folder))
+        or (is_table(r) and not hidden(r) and "fdl:profile" not in r and has_files(r, folder, read_parent, base))
     ]
 
 

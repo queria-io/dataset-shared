@@ -8,7 +8,7 @@
   },
   "default": "2.0.0-alpha.8",
   "candidate": "0.51.0",
-  "staging_check": "2.0.0-alpha.8",
+  "staging_check": "0.51.0",
   "repositories": {
     "queria-io/dataset-calendar": {"version": "0.51.0"},
     "queria-io/dataset-positive-ryouritsu": {"version": "0.51.0", "parallel": true},
