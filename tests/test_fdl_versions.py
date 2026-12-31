@@ -75,6 +75,11 @@ class VersionTest(unittest.TestCase):
         resolved = self.resolve(GITHUB_REPOSITORY="queria-io/example", FDL_V2_READERS="v1")
         self.assertEqual((resolved["enabled"], resolved["readers"]), ("true", "true"))
 
+    def test_gleif_uses_python_release(self):
+        result = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-gleif", FDL_V2="true", FDL_V2_READERS="true")
+        self.assertEqual((result["version"], result["artifact"], result["enabled"], result["readers"]),
+                         ("0.52.0", "wheel", "true", "true"))
+
     def test_former_workflow_pin(self):
         public = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-positive-ryouritsu")
         self.assertEqual((public["version"], public["enabled"]), ("0.51.0", "true"))
