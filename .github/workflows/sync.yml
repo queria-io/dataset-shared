@@ -224,8 +224,8 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/staging-fdl"
           cd "$RUNNER_TEMP/staging-fdl"
-          curl -fsSL --retry 3 -o fdl.tar.gz https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.8/fdl-x86_64-unknown-linux-gnu.tar.gz
-          echo "fd72e601743a460e693727ecf2524d2cfb6168d55d2a17cf36826fe3ee22d070  fdl.tar.gz" | sha256sum -c -
+          curl -fsSL --retry 3 -o fdl.tar.gz https://github.com/queria-io/fdl/releases/download/cli-v0.51.0/fdl-x86_64-unknown-linux-gnu.tar.gz
+          echo "fda9cb14bcba9e4626c010ba23ee7c7e176e60b2edc9373ef5ad7f16180826c6  fdl.tar.gz" | sha256sum -c -
           tar -xzf fdl.tar.gz fdl
       - name: Create, publish twice and verify the staging dataset
         env:

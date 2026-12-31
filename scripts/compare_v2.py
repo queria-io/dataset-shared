@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["duckdb==2.0.1"]
+# dependencies = ["duckdb==2.0.1", "fastavro==1.12.1"]
 # ///
 """Compare the version of a dataset that v1 readers get with the one that FDL v2 readers get.
 
@@ -18,6 +18,9 @@ import sys
 from urllib.request import Request, urlopen
 
 import duckdb
+
+from manifests import is_table, paths
+from published_files import data_files, qualified
 
 ROOT = "https://data.queria.io/datasets/queria"
 AGENT = "dataset-shared-compare"
@@ -128,17 +131,24 @@ def v1(root):
 def v2(root):
     listing = json.loads(get(f"{root}/datapackage.json"))["resources"]
     latest = max(listing, key=lambda r: tuple(map(int, r["fdl:version"].split("."))))
+    commit = latest["fdl:commit"]
+    if latest["path"] not in paths(commit):
+        raise ValueError("Unexpected commit path")
     manifest = json.loads(get(f"{root}/{latest['path']}"))
+    if manifest["fdl:commit"] != commit:
+        raise ValueError("Unexpected commit")
     served = json.loads(get(f"{root}/rest/v1/config"))["overrides"]["prefix"]
     if served != latest["fdl:commit"]:
         raise ValueError(f"/rest serves {served}, not the latest version {latest['fdl:commit']}")
     with connect() as con:
-        con.execute(f"ATTACH '' AS i (TYPE iceberg, ENDPOINT '{root}/rest', AUTHORIZATION_TYPE 'none', READ_ONLY)")
+        con.execute(f"ATTACH '' AS i (TYPE iceberg, ENDPOINT '{root}/rest/{commit}', AUTHORIZATION_TYPE 'none', READ_ONLY)")
         found = tables(con, "i")
-    for resource in manifest["resources"]:
-        if resource["name"] in found:
-            files = resource.get("fdl:files", [])
-            found[resource["name"]]["files"] = sorted((f["path"].rsplit("/", 1)[-1], f["bytes"]) for f in files)
+    resources = {qualified(r["name"]): r for r in manifest["resources"] if is_table(r)}
+    for name, table in found.items():
+        if name not in resources:
+            raise ValueError(f"No table description for {name}")
+        files = data_files(resources[name], commit, root + "/", lambda path: get(f"{root}/{path}"))
+        table["files"] = sorted((f["path"].rsplit("/", 1)[-1], f["bytes"]) for f in files)
     return f"{latest['fdl:version']} {latest['fdl:commit']}", found
 
 
@@ -165,7 +175,7 @@ def main(names):
     for name in names:
         try:
             (old, before), (new, after) = v1(f"{ROOT}/{name}"), v2(f"{ROOT}/{name}")
-        except (OSError, ValueError, duckdb.Error) as error:
+        except (OSError, KeyError, EOFError, ValueError, duckdb.Error) as error:
             print(f"{name}: could not be read: {error}")
             status = 2
             continue

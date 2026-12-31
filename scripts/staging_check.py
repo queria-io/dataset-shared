@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "pyyaml>=6,<7"]
+# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fastavro==1.12.1", "pyyaml>=6,<7"]
 # ///
 """Manual staging-only two-version FDL check. No production or local token fallback."""
 
@@ -17,7 +17,9 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID
 
+import manifests
 import publish_v2
+from published_files import data_files, qualified
 import queria_token
 
 API = "https://stg.queria.io/api"
@@ -102,7 +104,7 @@ def release(binary, source, run, store, settings, read, current):
         entry, previous = publish_v2.restore_latest(root, name, read)
         if entry:
             require(previous.get("fdl:message", "").startswith(MARKER)
-                    and previous["fdl:id"] == source["fdl:id"], "Not a staging check dataset")
+                    and manifests.dataset_id(previous) == manifests.dataset_id(source), "Not a staging check dataset")
         else:
             require(not current, "Refusing to replace an existing dataset")
         env = {"PATH": os.environ["PATH"], "HOME": folder, "FDL_AUTHOR_NAME": "GitHub Actions"}
@@ -116,14 +118,16 @@ def release(binary, source, run, store, settings, read, current):
         fdl("init", "--name", name)
         package = root / "datapackage.json"
         spec = json.loads(package.read_bytes())
-        spec.update({"fdl:id": source["fdl:id"], "language": source["language"],
+        language = (source.get("languages") or [source.get("language")])[0]
+        require(language, "Missing language")
+        spec.update({"id": manifests.dataset_id(source), "language": language,
                      "title": MARKER + name, "licenses": ["CC0-1.0"]})
         package.write_text(json.dumps(spec))
         with (root / "staging_check.csv").open("w", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(["dataset", "language", "run"])
-            writer.writerow([name, source["language"], run])
-        fdl("add", "staging_check.csv")
+            writer.writerow([name, language, run])
+        fdl("table", "add", "staging_check.csv")
         fdl("host", "add", store, "--name", "remote", "--url", DATA + name + "/")
         fdl("commit", "--to", "remote", "-m", MARKER + run)
         commit = str(UUID((root / ".fdl/HEAD").read_text().strip()))
@@ -132,9 +136,14 @@ def release(binary, source, run, store, settings, read, current):
         fdl("publish", "--to", "remote", commit)
         latest = publish_v2.latest_entry(name, read)
         require(latest and latest["fdl:commit"] == commit, "Unexpected latest commit")
-        manifest = json.loads(read(latest["path"]))
-        table = next(t for t in manifest["resources"] if t["name"] == "staging_check")
-        [data] = table["fdl:files"]
+        require(latest["path"] in manifests.paths(commit), "Unexpected commit path")
+        raw = read(latest["path"])
+        require("sha256:" + hashlib.sha256(raw).hexdigest() == latest["hash"], "Manifest mismatch")
+        manifest = json.loads(raw)
+        require(manifest["fdl:commit"] == commit and manifests.dataset_id(manifest) == manifests.dataset_id(source),
+                "Unexpected publication")
+        [table] = [t for t in manifest["resources"] if manifests.is_table(t) and qualified(t["name"]) == "main.staging_check"]
+        [data] = data_files(table, commit, DATA + name + "/", read)
         digest = hashlib.sha256(read(data["path"])).hexdigest()
         require(data["rows"] == 1 and data["hash"] == "sha256:" + digest, "Parquet mismatch")
         return commit
@@ -173,7 +182,7 @@ def main():
     repo_id, name, path = SOURCES[repo]
     require(env["GITHUB_REPOSITORY_ID"] == repo_id, "Wrong repository ID")
     source = json.loads((Path("source") / path).read_bytes())
-    require(source["name"] == name and str(UUID(source["fdl:id"])) == source["fdl:id"], "Wrong package")
+    require(source["name"] == name and str(UUID(manifests.dataset_id(source))) == manifests.dataset_id(source), "Wrong package")
     check(Path(sys.argv[1]).resolve(), source, env["GITHUB_RUN_ID"] + "-" + env["GITHUB_RUN_ATTEMPT"])
 
 

@@ -28,6 +28,8 @@ class StagingTest(unittest.TestCase):
         self.assertEqual(job["if"], "inputs.staging_check")
         self.assertEqual(job["environment"], "staging")
         self.assertNotIn("build-v2.sh", str(job))
+        self.assertIn("/cli-v0.51.0/", str(job))
+        self.assertIn("sha256sum -c -", str(job))
         for repo, (number, _, _) in stage.SOURCES.items():
             self.assertIn(repo + ":" + number, job["steps"][0]["run"])
 
