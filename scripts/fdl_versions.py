@@ -10,7 +10,13 @@ POLICY = Path(__file__).with_suffix(".json")
 
 def load(path=POLICY):
     policy = json.loads(path.read_bytes())
-    releases = policy["linux_x86_64"]
+    wheels = policy.get("python_wheels", {})
+    if wheels.keys() & policy["linux_x86_64"].keys():
+        raise ValueError("FDL version registered as both a wheel and a binary")
+    for version in wheels:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or tuple(map(int, version.split("."))) < (0, 52, 0):
+            raise ValueError(f"Invalid FDL wheel version: {version}")
+    releases = {**policy["linux_x86_64"], **wheels}
     for version, digest in releases.items():
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+\.[0-9]+)?", version):
             raise ValueError(f"Invalid FDL version: {version}")
@@ -19,9 +25,9 @@ def load(path=POLICY):
     for name in ("build_cli", "publish_helper_cli"):
         if not re.fullmatch(r"\d+\.\d+\.\d+", policy[name]):
             raise ValueError(f"Invalid {name}")
-        # PyPI still distributes fdl-cli, but 0.51.0 ships only the Rust executable.
+        # These tools import the legacy Python API, even when publication uses a wheel.
         if tuple(map(int, policy[name].split("."))) > (0, 50, 2):
-            raise ValueError(f"{name} needs Python fdl-cli (through 0.50.2)")
+            raise ValueError(f"{name} needs the legacy Python API (through 0.50.2)")
     for key in ("default", "candidate", "staging_check"):
         if policy[key] not in releases:
             raise ValueError(f"No binary for {key}")
@@ -44,7 +50,8 @@ def resolve(policy, env, directories, staging=False):
     repo = env.get("GITHUB_REPOSITORY", "").lower()
     entry = policy["repositories"].get(repo, {})
     version = policy["staging_check"] if staging else version_for(repo, policy)
-    digest = policy["linux_x86_64"][version]
+    wheel = version in policy.get("python_wheels", {})
+    digest = policy["python_wheels" if wheel else "linux_x86_64"][version]
     # Legacy repository settings must never silently select another executable.
     if not staging and (env.get("FDL_V2_VERSION") or env.get("FDL_V2_SHA256")):
         if (env.get("FDL_V2_VERSION"), env.get("FDL_V2_SHA256")) != (version, digest):
@@ -54,7 +61,7 @@ def resolve(policy, env, directories, staging=False):
     readers = entry.get("readers", env.get("FDL_V2_READERS", ""))
     if readers not in ("", "true", "v1", "false"):
         raise ValueError("Invalid FDL_V2_READERS")
-    return dict(version=version, sha256=digest, readers=readers,
+    return dict(version=version, sha256=digest, artifact="wheel" if wheel else "binary", readers=readers,
                 enabled="true" if staging or native or parallel else "false")
 
 
