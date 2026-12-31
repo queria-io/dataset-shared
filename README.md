@@ -40,8 +40,10 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `s
 
 ### FDL のバージョンを変える
 
-[共通設定](scripts/fdl_versions.json) の `default` が公開用のバージョンです。`linux_x86_64` に公式配布物のバージョンと SHA-256 を一緒に登録します。特定のリポジトリで先に試す場合は `repositories` の `owner/repo` に `version` を指定します。PR のスキーマ検査も同じバージョンを参照します。認証の検証専用の `staging_check` は実データのビルドと別に指定します。
+[共通設定](scripts/fdl_versions.json) の `default` が公開用のバージョンです。Rust 版は `linux_x86_64`、Python 版は `python_wheels` に公式配布物のバージョンと SHA-256 を一緒に登録します。特定のリポジトリで先に試す場合は `repositories` の `owner/repo` に `version` を指定します。PR のスキーマ検査も同じバージョンを参照します。認証の検証専用の `staging_check` は実データのビルドと別に指定します。
 
+- Python 版は 0.52.0 以降の正式版に対応します。公開後、GitHub Releases の `cli-v0.52.0` にある `SHA256SUMS` で `fdl_cli-0.52.0-py3-none-any.whl` の値を確認して登録します。共通処理は wheel のハッシュを確認し、専用の Python 3.13 環境に依存とともにインストールします。依存パッケージはインストール時に解決します。旧 API を使うビルドと公開補助の指定は変更しません。
+- 先行導入時は既存の `FDL_V2_VERSION` と `FDL_V2_SHA256` を削除するか新しい指定と合わせてください。途中の push は元の CLI で完了してから切り替えます。
 - `candidate` は移行先の候補です。FDL 形式の宣言を持つ PR では、公開中のバージョンと移行候補の両方のスキーマを検査します。候補の指定だけでは公開に使うバージョンは変わりません。
 - 0.51.0 で列の識別子に外部定義が必要な場合、指定がなければ `queria/vocabulary` の 1.2.0 を `fdl:definitions` に追加し、`fdl lock` で解決します。独自の定義元がある場合は宣言に明記してください。公開前に前のバージョンの列の識別子が消えていないか、識別子が実際に解決されたかを確認します。
 - 旧形式で `entities: null` のバージョンは、0.51.0 の `repackage` で移せません。既存の公開ファイルを保持し、元の表と列の宣言を含む通常のビルドで新しいコミットを作ります。初回と次回の更新を隔離先で確認してから公開に使うバージョンを切り替えます。
