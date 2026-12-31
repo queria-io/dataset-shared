@@ -1,5 +1,7 @@
 """What compare_v2 calls a difference between v1 and v2."""
 
+import hashlib
+import json
 import sys
 import tempfile
 import unittest
@@ -9,6 +11,46 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import compare_v2
 
 TABLE = {"rows": 2, "columns": [("id", "INTEGER")], "files": [("a.parquet", 10)]}
+
+
+class LatestManifestTest(unittest.TestCase):
+    def setUp(self):
+        self.root = "https://example.org/demo"
+        self.commit = "01912345-6789-7890-aaaa-0123456789ab"
+        self.doc = {"name": "demo", "fdl:commit": self.commit, "resources": []}
+
+    def load(self, old=False, inactive=False, tamper=False):
+        raw = json.dumps(self.doc | {"fdl:id" if old else "id": "abc"}).encode()
+        path = compare_v2.paths(self.commit)[old]
+        active = {"fdl:commit": self.commit, "path": path, "fdl:version": "1.10.0",
+                  "hash": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        entries = [{"fdl:version": "2.0.0", "fdl:expired": "2026-01-01"},
+                   {"fdl:version": "3.0.0", "fdl:withdrawn": True}]
+        if not inactive:
+            entries.extend([{"fdl:version": "1.9.0"}, active])
+        index = {"name": "demo", "resources": entries}
+        if not old:
+            index["id"] = "abc"
+        files = {self.root + "/datapackage.json": json.dumps(index).encode(),
+                 self.root + "/" + path: raw + (b" " if tamper else b"")}
+        return compare_v2.latest_manifest(self.root, files.__getitem__)
+
+    def test_highest_active_and_exact_hash_for_both_paths(self):
+        for old in (True, False):
+            self.assertEqual(self.load(old)[0]["fdl:version"], "1.10.0")
+            with self.assertRaisesRegex(ValueError, "hash"):
+                self.load(old, tamper=True)
+
+    def test_no_active_version(self):
+        with self.assertRaisesRegex(ValueError, "No active"):
+            self.load(inactive=True)
+
+    def test_manifest_must_match_index_and_be_active(self):
+        doc = self.doc
+        for key in ("fdl:commit", "fdl:withdrawn", "fdl:expired", "name"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Unexpected manifest"):
+                self.doc = doc | {key: "other"}
+                self.load()
 
 
 class DifferencesTest(unittest.TestCase):

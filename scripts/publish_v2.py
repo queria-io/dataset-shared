@@ -171,6 +171,8 @@ def latest_entry(name, read):
     entry = max(listing["resources"], key=lambda r: tuple(map(int, r["fdl:version"].split("."))))
     if entry.get("fdl:withdrawn"):
         raise ValueError("The latest version is withdrawn")
+    if entry.get("fdl:expired"):
+        raise ValueError("The latest version is expired")
     return entry
 
 
@@ -186,6 +188,8 @@ def restore_latest(root, name, read):
     if entry["path"] not in manifests.paths(commit):
         raise ValueError("Unexpected commit path")
     raw = read(entry["path"])
+    if raw is None:
+        raise ValueError("Missing parent manifest")
     if entry["hash"] != "sha256:" + hashlib.sha256(raw).hexdigest():
         raise ValueError("Parent checksum mismatch")
     manifest = json.loads(raw)
@@ -193,6 +197,8 @@ def restore_latest(root, name, read):
         raise ValueError("Unexpected dataset or commit")
     folder = root / ".fdl/commits" / commit
     folder.mkdir(parents=True)
+    # FDL checks byte identity before loading the published Iceberg catalog.
+    # Do not reserialize the manifest or create a partial local catalog.
     (folder / "datapackage.json").write_bytes(raw)
     (root / ".fdl/HEAD").write_text(commit + "\n")
     return entry, manifest
@@ -408,22 +414,28 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
         check_entities.check_resolved(manifest)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
+
+    def read_parent(key):
+        read, *_ = storage(credentials(dataset))
+        return read(key)
+
     # The next run finds nothing to commit, so such a version would stay.
-    if unread := manifests.unread(manifest, folder):
+    restored = parent and parent["fdl:commit"] == commit
+    if unread := manifests.unread(manifest, folder, read_parent if restored else None, remote):
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     # `fdl commit` leaves out a file that nothing describes or links to.
     hashes = {r["name"]: r.get("hash") for r in manifest["resources"]}
     lost = [d["path"] for d in documents if hashes.get(d["path"]) != "sha256:" + d["sha256"]]
     if lost:
         raise RuntimeError(f"The version lacks documents: {', '.join(lost)}")
-    fdl("push", commit)
+    fdl("push", "--to", "remote", commit)
     # The first ones can have expired by now.
     read, *_ = storage(credentials(dataset))
     current_v1(remote, version)
     if latest_entry(name, read) != parent:
         raise RuntimeError("The v2 versions changed during push")
     # Also run on an unchanged HEAD to repair an interrupted REST config update.
-    fdl("publish", commit)
+    fdl("publish", "--to", "remote", commit)
     return commit
 
 

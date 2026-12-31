@@ -10,7 +10,13 @@ POLICY = Path(__file__).with_suffix(".json")
 
 def load(path=POLICY):
     policy = json.loads(path.read_bytes())
-    releases = policy["linux_x86_64"]
+    wheels = policy.get("python_wheels", {})
+    if wheels.keys() & policy["linux_x86_64"].keys():
+        raise ValueError("Ambiguous FDL release")
+    for version in wheels:
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            raise ValueError("Python wheels require a stable FDL version")
+    releases = policy["linux_x86_64"] | wheels
     for version, digest in releases.items():
         if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+\.[0-9]+)?", version):
             raise ValueError(f"Invalid FDL version: {version}")
@@ -44,7 +50,8 @@ def resolve(policy, env, directories, staging=False):
     repo = env.get("GITHUB_REPOSITORY", "").lower()
     entry = policy["repositories"].get(repo, {})
     version = policy["staging_check"] if staging else version_for(repo, policy)
-    digest = policy["linux_x86_64"][version]
+    wheel = version in policy.get("python_wheels", {})
+    digest = policy["python_wheels" if wheel else "linux_x86_64"][version]
     # Legacy repository settings must never silently select another executable.
     if not staging and (env.get("FDL_V2_VERSION") or env.get("FDL_V2_SHA256")):
         if (env.get("FDL_V2_VERSION"), env.get("FDL_V2_SHA256")) != (version, digest):
@@ -54,7 +61,7 @@ def resolve(policy, env, directories, staging=False):
     readers = entry.get("readers", env.get("FDL_V2_READERS", ""))
     if readers not in ("", "true", "v1", "false"):
         raise ValueError("Invalid FDL_V2_READERS")
-    return dict(version=version, sha256=digest, readers=readers,
+    return dict(version=version, sha256=digest, artifact="wheel" if wheel else "tar", readers=readers,
                 enabled="true" if staging or native or parallel else "false")
 
 

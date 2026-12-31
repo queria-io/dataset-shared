@@ -208,7 +208,11 @@ class CommandsTest(Folder):
             build_v2.publish("m", None, True)
         return (self.source / "models/main/x.fdl.yml").read_text()
 
-    END = [("commit", "--to", "remote", "-m", "m", "--meta-only"), ("push", COMMIT), ("publish", COMMIT)]
+    END = [
+        ("commit", "--to", "remote", "-m", "m", "--meta-only"),
+        ("push", "--to", "remote", COMMIT),
+        ("publish", "--to", "remote", COMMIT),
+    ]
 
     def test_an_alpha_publishes_the_files_as_they_are(self):
         self.assertIn("schemas/table/v1.json", self.publish(False))

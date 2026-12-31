@@ -25,7 +25,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 KINDS = ("dataset", "schema", "table")
-SCHEMAS = "https://raw.githubusercontent.com/queria-io/fdl/{tag}/crates/fdl/schemas/{path}"
+SCHEMAS = "https://raw.githubusercontent.com/queria-io/fdl/{tag}/{root}/fdl/schemas/{path}"
 
 
 def tag() -> str:
@@ -33,10 +33,16 @@ def tag() -> str:
 
 
 def download(kind: str, release: str | None = None) -> dict:
+    selected = release or tag()
+    wheel = selected.removeprefix("cli-v") in fdl_versions.load().get("python_wheels", {})
+    root = "src" if wheel else "crates"
+
     def get(path: str) -> dict:
-        with urlopen(SCHEMAS.format(tag=release or tag(), path=path), timeout=60) as answer:
+        with urlopen(SCHEMAS.format(tag=selected, root=root, path=path), timeout=60) as answer:
             return json.load(answer)
 
+    if wheel:
+        return get(f"v2/{kind}.json")
     try:
         # The alpha versions of fdl check these, and also hold those of v2/ before they use them.
         return get(f"{kind}/v1.json")
