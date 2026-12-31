@@ -18,7 +18,7 @@ def data_files(resource, commit, base, read):
         return resource["fdl:files"]
 
     table = qualified(resource["name"])
-    metadata, snapshot = published_snapshot(commit, table, read)
+    metadata, snapshot = published_snapshot(commit, table, base, read)
     prefix = f"catalog/{UUID(commit)}/{table}/metadata/"
 
     def relative(url, required):

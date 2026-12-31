@@ -293,14 +293,14 @@ def same_rows(host, since):
         return False
 
 
-def check(folder, parent, meta_only, python=frozenset(), read=None):
+def check(folder, parent, meta_only, python=frozenset(), read=None, base=None):
     """Stop before the push if the version would lack something. ``python`` names the tables
     of Python models, which may lose the code that the v1 catalog kept as their SQL."""
     manifest = json.loads((folder / "datapackage.json").read_bytes())
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
     restored = parent and parent.get("fdl:commit") == folder.name
-    if not meta_only and (unread := manifests.unread(manifest, folder, read if restored else None)):
+    if not meta_only and (unread := manifests.unread(manifest, folder, read if restored else None, base)):
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     if not parent:
         return
@@ -364,7 +364,7 @@ def publish(message, since, meta_only):
 
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
-    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read)
+    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read, host.url)
     host.fdl("push", "--to", HOST, commit)
     host.fdl("publish", "--to", HOST, commit)
     if host.dataset:

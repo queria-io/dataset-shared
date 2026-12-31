@@ -12,14 +12,16 @@ catalog. For each visible table it compares the columns with their types, the ro
 files. Exit codes: 0 all the same, 1 something differs, 2 a dataset could not be read.
 """
 
+import hashlib
 import json
 import re
 import sys
 from urllib.request import Request, urlopen
+from uuid import UUID
 
 import duckdb
 
-from manifests import is_table, paths
+from manifests import dataset_id, is_table, paths
 from published_files import data_files, qualified
 
 ROOT = "https://data.queria.io/datasets/queria"
@@ -128,15 +130,37 @@ def v1(root):
     return version, found
 
 
-def v2(root):
-    listing = json.loads(get(f"{root}/datapackage.json"))["resources"]
-    latest = max(listing, key=lambda r: tuple(map(int, r["fdl:version"].split("."))))
-    commit = latest["fdl:commit"]
+def latest_manifest(root, read):
+    listing = json.loads(read(f"{root}/datapackage.json"))
+    active = [r for r in listing["resources"] if "fdl:expired" not in r and "fdl:withdrawn" not in r]
+    if not active:
+        raise ValueError("No active version")
+
+    def number(entry):
+        version = entry["fdl:version"]
+        if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
+            raise ValueError("Unsupported version")
+        return tuple(map(int, version.split(".")))
+
+    latest = max(active, key=number)
+    commit = str(UUID(latest["fdl:commit"]))
     if latest["path"] not in paths(commit):
         raise ValueError("Unexpected commit path")
-    manifest = json.loads(get(f"{root}/{latest['path']}"))
-    if manifest["fdl:commit"] != commit:
-        raise ValueError("Unexpected commit")
+    raw = read(f"{root}/{latest['path']}")
+    if latest.get("hash") != "sha256:" + hashlib.sha256(raw).hexdigest():
+        raise ValueError("Manifest hash mismatch")
+    manifest = json.loads(raw)
+    if (manifest["fdl:commit"] != commit or manifest["name"] != listing["name"]
+            or "fdl:withdrawn" in manifest or "fdl:expired" in manifest):
+        raise ValueError("Unexpected manifest")
+    if listing.get("id") and listing["id"] != dataset_id(manifest):
+        raise ValueError("Dataset ID mismatch")
+    return latest, manifest
+
+
+def v2(root):
+    latest, manifest = latest_manifest(root, get)
+    commit = latest["fdl:commit"]
     served = json.loads(get(f"{root}/rest/v1/config"))["overrides"]["prefix"]
     if served != latest["fdl:commit"]:
         raise ValueError(f"/rest serves {served}, not the latest version {latest['fdl:commit']}")
@@ -144,9 +168,9 @@ def v2(root):
         con.execute(f"ATTACH '' AS i (TYPE iceberg, ENDPOINT '{root}/rest/{commit}', AUTHORIZATION_TYPE 'none', READ_ONLY)")
         found = tables(con, "i")
     resources = {qualified(r["name"]): r for r in manifest["resources"] if is_table(r)}
+    if resources.keys() != found.keys():
+        raise ValueError(f"Catalog and manifest tables differ: {sorted(resources.keys() ^ found.keys())}")
     for name, table in found.items():
-        if name not in resources:
-            raise ValueError(f"No table description for {name}")
         files = data_files(resources[name], commit, root + "/", lambda path: get(f"{root}/{path}"))
         table["files"] = sorted((f["path"].rsplit("/", 1)[-1], f["bytes"]) for f in files)
     return f"{latest['fdl:version']} {latest['fdl:commit']}", found
@@ -175,7 +199,7 @@ def main(names):
     for name in names:
         try:
             (old, before), (new, after) = v1(f"{ROOT}/{name}"), v2(f"{ROOT}/{name}")
-        except (OSError, KeyError, EOFError, ValueError, duckdb.Error) as error:
+        except (OSError, KeyError, EOFError, ValueError, TypeError, AttributeError, duckdb.Error) as error:
             print(f"{name}: could not be read: {error}")
             status = 2
             continue

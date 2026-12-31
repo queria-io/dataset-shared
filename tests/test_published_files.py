@@ -46,6 +46,7 @@ class FilesTest(unittest.TestCase):
             "summary": {"total-data-files": "1", "total-records": "3", "total-position-deletes": "1"},
         }
         self.metadata = {
+            "location": BASE + META.removesuffix("/metadata/"),
             "current-snapshot-id": 2,
             "snapshots": [{"snapshot-id": 1}, self.snapshot],
             "properties": {"fdl.sha256." + hashlib.sha256(PATH.encode()).hexdigest(): DIGEST},
@@ -63,7 +64,9 @@ class FilesTest(unittest.TestCase):
         }
 
     def files(self):
-        self.objects[REST] = json.dumps({"metadata": self.metadata}).encode()
+        self.objects[REST] = json.dumps({
+            "metadata": self.metadata, "metadata-location": BASE + META + "v1.metadata.json",
+        }).encode()
         return data_files(TABLE, COMMIT, BASE, self.objects.get)
 
     def test_delete_vectors_and_removed_files_are_not_data_files(self):
@@ -81,6 +84,17 @@ class FilesTest(unittest.TestCase):
             self.files()
         self.snapshot["summary"] = {"total-data-files": "0", "total-records": "0"}
         self.assertEqual(self.files(), [])
+
+    def test_rest_response_must_match_the_requested_table(self):
+        self.metadata["location"] += "2"
+        with self.assertRaisesRegex(ValueError, "Iceberg location"):
+            self.files()
+        self.metadata["location"] = self.metadata["location"][:-1]
+        self.objects[REST] = json.dumps({
+            "metadata": self.metadata, "metadata-location": BASE + META.replace(COMMIT, "other") + "v1.metadata.json",
+        }).encode()
+        with self.assertRaisesRegex(ValueError, "Iceberg location"):
+            data_files(TABLE, COMMIT, BASE, self.objects.get)
 
     def test_manifest_must_belong_to_this_commit(self):
         for url in ("https://invalid.example/" + META + "x", BASE + "catalog/other/x", BASE + META + "../x"):

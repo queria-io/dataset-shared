@@ -414,7 +414,7 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
 
     # The next run finds nothing to commit, so such a version would stay.
     restored = parent and parent["fdl:commit"] == commit
-    if unread := manifests.unread(manifest, folder, read_parent if restored else None):
+    if unread := manifests.unread(manifest, folder, read_parent if restored else None, remote):
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     # `fdl commit` leaves out a file that nothing describes or links to.
     hashes = {r["name"]: r.get("hash") for r in manifest["resources"]}
