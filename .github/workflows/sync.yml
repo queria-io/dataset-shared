@@ -293,7 +293,7 @@ jobs:
           SHARED_REF: ${{ vars.SHARED_REF }}
         run: |
           case "$GITHUB_REPOSITORY" in
-            queria-io/dataset-gleif|queria-io/dataset-gtfs-data|queria-io/dataset-jgrants|queria-io/dataset-wikipedia) ref=main ;;
+            queria-io/dataset-gtfs-data|queria-io/dataset-jgrants|queria-io/dataset-wikipedia) ref=main ;;
             *) ref=stable ;;
           esac
           ref="${SHARED_REF:-$ref}"
