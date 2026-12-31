@@ -1,9 +1,10 @@
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_entities import check
+from check_entities import check, check_resolved, with_definitions
 
 
 class EntityTest(unittest.TestCase):
@@ -38,3 +39,37 @@ class EntityTest(unittest.TestCase):
             check({"entities": [{"name": "x"}]}, {"entities": [entry]})
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             check({"entities": [entry, entry]})
+
+    def test_null_in_legacy_parent_only(self):
+        check({}, {"fdl:commit": "old", "entities": None})
+        with self.assertRaises(ValueError):
+            check({"entities": None})
+        with self.assertRaises(ValueError):
+            check({}, {"entities": None})
+
+    def test_column_loses_identifier_even_when_dictionary_survives(self):
+        def table(**extra):
+            field = {"name": "code", **extra}
+            return {"resources": [{"name": "main.city", "schema": {"fields": [field]}}]}
+
+        old = table(entity="jp.city")
+        check(table(**{"fdl:entity": "jp.city"}), old)
+        with self.assertRaisesRegex(RuntimeError, "main.city.code"):
+            check(table(), old)
+        with self.assertRaisesRegex(RuntimeError, "main.city.code"):
+            check({}, old)
+
+    def test_add_only_missing_provider_and_require_resolution(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "city.fdl.yml").write_text("table: main.city\ncolumns: [{name: code, entity: jp.city}]\n")
+        source = with_definitions(root, {})
+        self.assertEqual(source["fdl:definitions"]["vocabulary"]["version"], "=1.2.0")
+        for own in ({"name": "vocabulary"}, {"fdl:definitions": {"own": "url"}}, self.source):
+            self.assertEqual(with_definitions(root, own), own)
+        field = {"name": "code", "fdl:entity": "jp.city"}
+        table = {"name": "main.city", "schema": {"fields": [field]}}
+        manifest = {"resources": [table]}
+        with self.assertRaisesRegex(RuntimeError, "jp.city"):
+            check_resolved(manifest)
+        check_resolved(manifest | {"fdl:definitions": [{"entities": ["jp.city"]}]})
+        check_resolved(manifest | {"fdl:entities": [{"name": "jp.city"}]})

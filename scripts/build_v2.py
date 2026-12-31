@@ -299,6 +299,8 @@ def check(folder, parent, meta_only, python=frozenset(), *, declared=None):
     of Python models, which may lose the code that the v1 catalog kept as their SQL."""
     manifest = json.loads((folder / "datapackage.json").read_bytes())
     check_entities.check(manifest, declared, parent)
+    if "id" in manifest:
+        check_entities.check_resolved(manifest)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
     unread = manifests.unread(manifest, folder)
@@ -352,10 +354,12 @@ def publish(message, since, meta_only):
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
     lock = upstreams.locks(binary())
+    if lock:
+        given = check_entities.with_definitions(SOURCE, given)
     (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock), ensure_ascii=False))
     if lock:
         manifests.name_schemas(SOURCE)
-        if (SOURCE / upstreams.LOCK).is_file():
+        if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS):
             # Without the datasets that the build turned out not to read.
             host.fdl("lock")
     hide_internal(SOURCE, names)

@@ -42,6 +42,9 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `s
 
 [共通設定](scripts/fdl_versions.json) の `default` が公開用のバージョンです。`linux_x86_64` に公式配布物のバージョンと SHA-256 を一緒に登録します。特定のリポジトリで先に試す場合は `repositories` の `owner/repo` に `version` を指定します。PR のスキーマ検査も同じバージョンを参照します。認証の検証専用の `staging_check` は実データのビルドと別に指定します。
 
+- `candidate` は移行先の候補です。FDL 形式の宣言を持つ PR では、公開中のバージョンと移行候補の両方のスキーマを検査します。候補の指定だけでは公開に使うバージョンは変わりません。
+- 0.51.0 で列の識別子に外部定義が必要な場合、指定がなければ `queria/vocabulary` の 1.2.0 を `fdl:definitions` に追加し、`fdl lock` で解決します。独自の定義元がある場合は宣言に明記してください。公開前に前のバージョンの列の識別子が消えていないか、識別子が実際に解決されたかを確認します。
+- 旧形式で `entities: null` のバージョンは、0.51.0 の `repackage` で移せません。既存の公開ファイルを保持し、元の表と列の宣言を含む通常のビルドで新しいコミットを作ります。初回と次回の更新を隔離先で確認してから公開に使うバージョンを切り替えます。
 - `build_cli` はビルド中に uv が使う Python の fdl-cli です。各リポジトリの uv.lock と異なる場合があります。
 - `publish_helper_cli` はカタログ変換用の Python 依存です。変更したら `python3 scripts/fdl_versions.py --sync-helpers` で両スクリプトの依存宣言を更新します。CI で一致を検査します。
 - 旧 Actions 変数 `FDL_V2_VERSION` と `FDL_V2_SHA256` が残っている場合は設定と一致する組だけを受け付けます。次にバージョンを変える前に両方の変数を外します。取得や照合に失敗すると、v1 の公開も始めません。

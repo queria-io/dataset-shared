@@ -4,7 +4,7 @@ check.yml runs it on a pull request of a dataset that has no tabledoc.yml. `fdl 
 the tables, which a pull request does not have. So whether the described tables and columns
 exist is seen in the Apply, before anything is published.
 
-The schemas are those of the fdl that sync.yml downloads for this repository.
+Check both the active release and the migration candidate, once per distinct tag.
 
 Usage: python check_fdl.py [directory]
 """
@@ -32,9 +32,9 @@ def tag() -> str:
     return "cli-v" + fdl_versions.version_for(os.getenv("GITHUB_REPOSITORY", ""))
 
 
-def download(kind: str) -> dict:
+def download(kind: str, release: str | None = None) -> dict:
     def get(path: str) -> dict:
-        with urlopen(SCHEMAS.format(tag=tag(), path=path), timeout=60) as answer:
+        with urlopen(SCHEMAS.format(tag=release or tag(), path=path), timeout=60) as answer:
             return json.load(answer)
 
     try:
@@ -68,7 +68,11 @@ def problems(root: Path, schema_of) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    found = problems(Path(argv[0] if argv else "."), download)
+    root = Path(argv[0] if argv else ".")
+    found = []
+    for release in dict.fromkeys([tag(), "cli-v" + fdl_versions.load()["candidate"]]):
+        errors = problems(root, lambda kind: download(kind, release))
+        found.extend(f"{release}: {error}" for error in errors)
     for line in found:
         print(f"::error::{line}")
     print(f"fdl files: {len(found)} problem(s)")

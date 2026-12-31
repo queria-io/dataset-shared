@@ -388,6 +388,9 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     manifest = json.loads(dbt.read_bytes()) if dbt.is_file() else {"nodes": {}}
     used = upstreams.declare(manifest, built_from)
     lock = upstreams.locks(binary)
+    if lock:
+        config = check_entities.with_definitions(root, config)
+        package.write_text(json.dumps(config))
     if used or config.get(upstreams.DEFINITIONS):
         note = [binary, "lock" if lock else "pin"]
         upstreams.pin(lambda: subprocess.run(note, cwd=root, env=plain, check=True), package, used, lock)
@@ -401,6 +404,8 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     folder = root / ".fdl/commits" / commit
     manifest = json.loads((folder / "datapackage.json").read_bytes())
     check_entities.check(manifest, config, previous)
+    if lock:
+        check_entities.check_resolved(manifest)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
     # The next run finds nothing to commit, so such a version would stay.

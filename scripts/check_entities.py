@@ -47,15 +47,69 @@ def fields(package):
     return found
 
 
+def identifiers(package):
+    """Compare the actual assignments on columns, even if the dictionary survives."""
+    return {
+        (table["name"], column["name"]): column.get("fdl:entity", column.get("entity"))
+        for table in package.get("resources", [])
+        for column in (table.get("schema") or {}).get("fields", [])
+        if column.get("fdl:entity") or column.get("entity")
+    }
+
+
+def with_definitions(root, package):
+    """Run on staged sources only. Leave explicit providers and local definitions alone."""
+    import fdl_files
+
+    if package.get("name") == "vocabulary" or package.get("fdl:definitions"):
+        return package
+    local = {e["name"] for e in package.get("entities") or []}
+    for _, table in fdl_files.files(root):
+        for field in table.get("columns") or []:
+            if field.get("entity") and field["entity"] not in local:
+                return package | {"fdl:definitions": {"vocabulary": {
+                    "url": "https://data.queria.io/datasets/queria/vocabulary/",
+                    "version": "=1.2.0",
+                }}}
+    return package
+
+
+def check_resolved(manifest):
+    """The CLI accepts unknown entities. Verify the definitions actually recorded."""
+    local = {name for name, key in fields(manifest) if key == "name"}
+    imported = {name for source in manifest.get("fdl:definitions", []) for name in source["entities"]}
+    unknown = set(identifiers(manifest).values()) - local - imported
+    if unknown:
+        raise RuntimeError("Unresolved column identifiers: " + ", ".join(sorted(unknown)))
+
+
+def previous_fields(package):
+    # Some old published manifests explicitly serialize the absent array as null.
+    # This exception does not apply to a new commit or a source declaration.
+    if package.get("fdl:commit") and "entities" in package and package["entities"] is None:
+        package = {**package, "entities": []}
+    return fields(package)
+
+
 def check(candidate, *required):
     actual = fields(candidate)
-    missing = set().union(*(fields(source) for source in required if source)) - actual
+    missing = set().union(*(previous_fields(source) for source in required if source)) - actual
     if missing:
         grouped = defaultdict(list)
         for name, key in sorted(missing):
             grouped[name].append(key)
         details = [name + ": " + ", ".join(keys) for name, keys in grouped.items()]
         raise RuntimeError(f"Missing definitions for {len(grouped)} entities:\n" + "\n".join(details))
+
+    assigned = identifiers(candidate)
+    lost = sorted({
+        f"{table}.{column} ({name})"
+        for source in required if source
+        for (table, column), name in identifiers(source).items()
+        if (table, column) not in assigned
+    })
+    if lost:
+        raise RuntimeError("Missing column identifiers: " + ", ".join(lost))
 
 
 def at(ref, path):

@@ -19,7 +19,7 @@ def load(path=POLICY):
     for name in ("build_cli", "publish_helper_cli"):
         if not re.fullmatch(r"\d+\.\d+\.\d+", policy[name]):
             raise ValueError(f"Invalid {name}")
-    for key in ("default", "staging_check"):
+    for key in ("default", "candidate", "staging_check"):
         if policy[key] not in releases:
             raise ValueError(f"No binary for {key}")
     for repo, entry in policy["repositories"].items():
