@@ -12,6 +12,7 @@
   "staging_check": "0.51.0",
   "repositories": {
     "queria-io/dataset-calendar": {"version": "0.52.0"},
+    "queria-io/dataset-gleif": {"version": "0.52.0"},
     "queria-io/dataset-positive-ryouritsu": {"version": "0.51.0", "parallel": true},
     "queria-io/ontology": {"version": "0.51.0"}
   }

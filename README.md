@@ -312,6 +312,7 @@ ingest_white_papers("cao", PAPERS, user_agent=USER_AGENT, max_minutes=60)
 共通の Apply と Check のワークフローは main のものが動き、その中で使うスクリプト・マクロ・取得の部品は、
 データセットによって次のブランチを `shared/` に checkout する。各リポで固定を上げる作業は無い。
 
+- `dataset-gleif` は FDL 0.52.0 に対応する `main` のスクリプトで公開する
 - `dataset-gtfs-data`・`dataset-jgrants`・`dataset-wikipedia`（毎日ビルドし、ふだん失敗しないもの）は `main`。マージした変更を先に試す
 - ほかのデータセットは `stable`。`promote.yml` が 6 時間ごとに、上の 3 つの最新のビルド（スケジュールか手動）がすべて成功していれば、
   そのすべてが使った main のコミットまで `stable` を進める。1 つでも失敗していれば進めない（`scripts/promote.py`）
