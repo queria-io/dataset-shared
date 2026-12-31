@@ -61,7 +61,9 @@ class TestPlanner(unittest.TestCase):
         base = ROOT + f"rest/{COMMIT}/v1/namespaces/main/tables/"
         totals = {"total-delete-files": "1", "total-position-deletes": "2"}
         for table, active in [("empty", False), ("live", True)]:
+            location = ROOT + f"catalog/{COMMIT}/main.{table}"
             metadata = {
+                "location": location,
                 "current-snapshot-id": 2,
                 "snapshots": [
                     {"snapshot-id": 1, "summary": totals},
@@ -69,15 +71,30 @@ class TestPlanner(unittest.TestCase):
                 ],
                 "properties": {"fdl.delete-source.a": "{}"} if active else {},
             }
-            data[base + table] = json.dumps({"metadata": metadata}).encode()
+            response = {"metadata": metadata, "metadata-location": location + "/metadata/v1.metadata.json"}
+            data[base + table] = json.dumps(response).encode()
         self.assertEqual(planner.inspect("towns", data.get)["tables_with_delete_sources"], 2)
         metadata["properties"] = {}
-        data[base + "live"] = json.dumps({"metadata": metadata}).encode()
+        data[base + "live"] = json.dumps(response).encode()
         with self.assertRaisesRegex(ValueError, "Inconsistent"):
             planner.inspect("towns", data.get)
         del data[base + "live"]
         with self.assertRaisesRegex(ValueError, "Missing"):
             planner.inspect("towns", data.get)
+
+    def test_unrelated_snapshot_cannot_count_as_no_deletes(self):
+        data = fixture(resources=[{"type": "table", "name": "main.live"}])
+        key = ROOT + f"rest/{COMMIT}/v1/namespaces/main/tables/live"
+        location = ROOT + f"catalog/{COMMIT}/main.live"
+        metadata = {"current-snapshot-id": 1, "snapshots": [{"snapshot-id": 1, "summary": {}}]}
+        for other in (location.replace(COMMIT, "other"), location + "2", location.replace("towns", "other")):
+            for table, path in [(other, location), (location, other), (other, other)]:
+                data[key] = json.dumps({
+                    "metadata": metadata | {"location": table},
+                    "metadata-location": path + "/metadata/v1.metadata.json",
+                }).encode()
+                with self.assertRaisesRegex(ValueError, "Iceberg location"):
+                    planner.inspect("towns", data.get)
 
     def test_invalid_table_name_never_fetched(self):
         data = fixture(resources=[{"type": "table", "name": "main../other"}])

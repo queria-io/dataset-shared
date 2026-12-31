@@ -5,7 +5,7 @@ import re
 from uuid import UUID
 
 
-def published_snapshot(commit, name, read):
+def published_snapshot(commit, name, base, read):
     """Return the metadata and current snapshot of this commit's static REST table."""
     if "." not in name:
         name = "main." + name
@@ -16,7 +16,12 @@ def published_snapshot(commit, name, read):
     raw = read(key)
     if raw is None:
         raise ValueError(f"Missing parent table: {key}")
-    metadata = json.loads(raw)["metadata"]
+    response = json.loads(raw)
+    metadata = response["metadata"]
+    location = f"{base}catalog/{UUID(commit)}/{name}"
+    if (metadata.get("location") != location
+            or response.get("metadata-location") != location + "/metadata/v1.metadata.json"):
+        raise ValueError(f"Unexpected Iceberg location for {name}")
     current = metadata["current-snapshot-id"]
     snapshots = [s for s in metadata["snapshots"] if s["snapshot-id"] == current]
     if len(snapshots) != 1:
