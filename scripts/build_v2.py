@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.49.0", "pyyaml>=6,<7"]
+# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.50.2", "pyyaml>=6,<7"]
 # ///
 """Start a build from the latest FDL v2 version, and publish what the build made.
 

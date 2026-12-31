@@ -16,12 +16,12 @@ def load(path=POLICY):
             raise ValueError(f"Invalid FDL version: {version}")
         if not re.fullmatch("[a-f0-9]{64}", digest):
             raise ValueError(f"Invalid SHA-256 for FDL {version}")
-    for name in ("build_cli", "publish_helper_cli"):
-        if not re.fullmatch(r"\d+\.\d+\.\d+", policy[name]):
-            raise ValueError(f"Invalid {name}")
-        # PyPI still distributes fdl-cli, but 0.51.0 ships only the Rust executable.
-        if tuple(map(int, policy[name].split("."))) > (0, 50, 2):
-            raise ValueError(f"{name} needs Python fdl-cli (through 0.50.2)")
+    version = policy["python_cli"]
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("Invalid python_cli")
+    # PyPI still distributes fdl-cli, but 0.51.0 ships only the Rust executable.
+    if tuple(map(int, version.split("."))) > (0, 50, 2):
+        raise ValueError("python_cli needs Python fdl-cli (through 0.50.2)")
     for key in ("default", "candidate", "staging_check"):
         if policy[key] not in releases:
             raise ValueError(f"No binary for {key}")
@@ -69,13 +69,13 @@ def main():
         # PEP 723 is read by uv before the script itself can read the policy.
         for name in ("build_v2.py", "publish_v2.py"):
             path = POLICY.with_name(name)
-            text, count = re.subn(r'fdl-cli==[0-9.]+', 'fdl-cli==' + policy["publish_helper_cli"], path.read_text())
+            text, count = re.subn(r'fdl-cli==[0-9.]+', 'fdl-cli==' + policy["python_cli"], path.read_text())
             if count != 1:
                 raise ValueError(f"Expected one fdl-cli pin in {name}")
             path.write_text(text)
         return
     if args.build_cli:
-        print(policy["build_cli"])
+        print(policy["python_cli"])
         return
     dirs = [Path(d) for d in os.getenv("DIRECTORIES", "").split()] or [Path.cwd()]
     result = resolve(policy, os.environ, dirs, args.staging)
