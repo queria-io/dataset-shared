@@ -60,17 +60,15 @@ class VersionTest(unittest.TestCase):
 
     def test_rust_only_wheels_cannot_replace_python_tools(self):
         path = self.root / "policy.json"
-        for key in ("build_cli", "publish_helper_cli"):
-            with self.subTest(key):
-                path.write_text(json.dumps(self.policy | {key: "0.50.2"}))
-                versions.load(path)
-                path.write_text(json.dumps(self.policy | {key: "0.51.0"}))
-                with self.assertRaisesRegex(ValueError, key):
+        for version in ("0.51.0", "0.50", "latest"):
+            with self.subTest(version=version):
+                path.write_text(json.dumps(self.policy | {"python_cli": version}))
+                with self.assertRaisesRegex(ValueError, "python_cli"):
                     versions.load(path)
 
     def test_python_helpers_match_the_policy(self):
         for script in ("build_v2.py", "publish_v2.py"):
-            self.assertIn('fdl-cli==' + self.policy["publish_helper_cli"] + '"', (SCRIPTS / script).read_text())
+            self.assertIn('fdl-cli==' + self.policy["python_cli"] + '"', (SCRIPTS / script).read_text())
 
     def test_central_readers_and_parallel_override(self):
         self.policy["repositories"]["queria-io/example"] = {"parallel": True, "readers": "true"}

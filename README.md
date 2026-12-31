@@ -48,8 +48,7 @@ Python 版の CLI はハッシュ照合後に実行ごとの仮想環境へ入�
 - 0.51.0 で列の識別子に外部定義が必要な場合、指定がなければ `queria/vocabulary` の 1.2.0 を `fdl:definitions` に追加し、`fdl lock` で解決します。独自の定義元がある場合は宣言に明記してください。公開前に前のバージョンの列の識別子が消えていないか、識別子が実際に解決されたかを確認します。
 - 旧形式で `entities: null` のバージョンは、0.51.0 の `repackage` で移せません。既存の公開ファイルを保持し、元の表と列の宣言を含む通常のビルドで新しいコミットを作ります。初回と次回の更新を隔離先で確認してから公開に使うバージョンを切り替えます。
 - Python の `fdl` モジュールを使う処理には [fdl-cli 0.50.2 まで](https://github.com/queria-io/fdl/tree/cli-v0.51.0#readme)を指定します。0.51.0 は PyPI からインストールしても Rust の実行ファイルだけが入ります。
-- `build_cli` はビルド中に uv が使う Python の fdl-cli です。各リポジトリの uv.lock と異なる場合があります。
-- `publish_helper_cli` はカタログ変換用の Python 依存です。変更したら `python3 scripts/fdl_versions.py --sync-helpers` で両スクリプトの依存宣言を更新します。CI で一致を検査します。
+- `python_cli` でビルド、カタログ変換、単体テストに使う Python パッケージ fdl-cli を一括指定します。各リポジトリの uv.lock と異なる場合があります。変更したら `python3 scripts/fdl_versions.py --sync-helpers` で変換スクリプト2本の依存宣言を更新してください。CI で一致を検査します。
 - 旧 Actions 変数 `FDL_V2_VERSION` と `FDL_V2_SHA256` が残っている場合は設定と一致する組だけを受け付けます。次にバージョンを変える前に両方の変数を外します。取得や照合に失敗すると、v1 の公開も始めません。
 - `repositories` の `parallel`（真偽値）は v1 との並行公開を、`readers`（文字列 `"true"`、`"v1"`、`""`）は読取先を指定します。省略すると従来の Actions 変数を使います。`city_steps` の対象は従来どおり v1 です。
 - `GITHUB_REPOSITORY=queria-io/ontology python3 scripts/fdl_versions.py` で選択結果を確認できます。対象ディレクトリで実行してください。通常の Apply はスクリプトの参照先（stable、main、SHARED_REF）の設定を使います。旧 stable に設定がない移行期間だけ、取得処理が main の設定を読みます。公開前検査の適用にはスクリプト側も更新が必要です。
