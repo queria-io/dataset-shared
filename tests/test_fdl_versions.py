@@ -67,7 +67,7 @@ class VersionTest(unittest.TestCase):
                     versions.load(path)
 
     def test_python_helpers_match_the_policy(self):
-        for script in ("build_v2.py", "publish_v2.py"):
+        for script in ("legacy_build.py", "publish_v2.py"):
             self.assertIn('fdl-cli==' + self.policy["python_cli"] + '"', (SCRIPTS / script).read_text())
 
     def test_central_readers_and_parallel_override(self):

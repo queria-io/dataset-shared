@@ -34,6 +34,15 @@ class SetupTest(unittest.TestCase):
         self.assertEqual(fdl_read.setup(REMOTE, lambda remote: None), [])
         self.assertEqual(fdl_read.setup("/tmp/repo", lambda remote: "token"), [])
 
+    def test_wheel_build_scopes_the_job_token_to_the_dataset(self):
+        with unittest.mock.patch.dict("os.environ", {**BUILD, "FDL_NATIVE_BUILD": "1"}, clear=True), \
+             unittest.mock.patch("queria_token.token", return_value="example") as token:
+            self.assertEqual(fdl_read.statements(), fdl_read.setup(REMOTE, lambda _: "example"))
+            for wrong in ("https://example.com/", "https://data.queria.io.evil/datasets/a/b/",
+                          "https://data.queria.io/datasets/a/../"):
+                self.assertIsNone(fdl_read._token(wrong))
+            token.assert_called_once_with()
+
     def test_statements_read_the_build(self):
         with unittest.mock.patch.object(fdl_read, "_token", lambda remote: "token"):
             with unittest.mock.patch.dict("os.environ", {}, clear=True):

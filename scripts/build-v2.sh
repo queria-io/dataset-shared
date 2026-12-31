@@ -30,15 +30,28 @@ if [ -f v2/datapackage.json ]; then
 fi
 name="$(python3 -c 'import json; print(json.load(open("datapackage.json"))["name"])')"
 export FDL_REMOTE="${FDL_REMOTE:-https://data.queria.io/datasets/queria/$name/}"
-v2() { uv run --no-project --python 3.13 --script "$here/build_v2.py" "$@"; }
+# The wheel and its Python API must come from the same isolated environment.
+unset FDL_NATIVE_BUILD
+build_python="$(dirname "${FDL_V2:-fdl}")/python"
+if [[ -n "${FDL_V2:-}" && -f "$(dirname "$FDL_V2")/../pyvenv.cfg" ]] &&
+    "$build_python" -I -c 'from fdl import build' 2>/dev/null; then
+    export FDL_NATIVE_BUILD=1
+    FDL_CLI_VERSION="$("$FDL_V2" --version)"
+    FDL_CLI_VERSION="${FDL_CLI_VERSION#fdl }"
+    v2() { "$build_python" -Es "$here/build_v2.py" "$@"; }
+else
+    v2() { uv run --no-project --python 3.13 --script "$here/legacy_build.py" "$@"; }
+fi
 shared() { uv run python "$here/$1" "${@:2}"; }
 
 python3 "$here/check_models.py" models
-# fdl_read.py and the datasets' own code read the published files with fdl-cli.
-uv lock --quiet --upgrade-package "fdl-cli==$FDL_CLI_VERSION"
+# Only the legacy reader needs fdl-cli in the dataset project.
+if [[ -z "${FDL_NATIVE_BUILD:-}" ]]; then
+    uv lock --quiet --upgrade-package "fdl-cli==$FDL_CLI_VERSION"
+fi
 
 # In GitHub Actions, reads of a private dataset use the token that Queria gives the job.
-if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && -z "${FDL_NATIVE_BUILD:-}" ]]; then
     export FDL_CONFIG="${RUNNER_TEMP:-$(mktemp -d)}/fdl-config.toml"
     printf '[credential."%s"]\nhelper = "%s"\n' "$FDL_REMOTE" "$(command -v python3) $here/queria_token.py" >"$FDL_CONFIG"
     unset FDL_TOKEN
