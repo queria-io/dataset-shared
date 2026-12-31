@@ -53,7 +53,7 @@ class VersionTest(unittest.TestCase):
 
     def test_invalid_pins_fail_before_download(self):
         path = self.root / "policy.json"
-        self.policy["linux_x86_64"][self.policy["default"]] = "abc"
+        self.policy["python_wheels"][self.policy["default"]] = "abc"
         path.write_text(json.dumps(self.policy))
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             versions.load(path)
@@ -75,6 +75,14 @@ class VersionTest(unittest.TestCase):
         resolved = self.resolve(GITHUB_REPOSITORY="queria-io/example", FDL_V2_READERS="v1")
         self.assertEqual((resolved["enabled"], resolved["readers"]), ("true", "true"))
 
+    def test_default_python_release(self):
+        for repo in ("dataset-calendar", "dataset-gleif", "dataset-example"):
+            name = "queria-io/" + repo
+            self.assertNotIn(name, self.policy["repositories"])
+            result = self.resolve(GITHUB_REPOSITORY=name, FDL_V2="true")
+            self.assertEqual((result["version"], result["artifact"]), ("0.52.0", "wheel"))
+            self.assertEqual(result["sha256"], self.policy["python_wheels"]["0.52.0"])
+
     def test_gleif_uses_python_release(self):
         result = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-gleif", FDL_V2="true", FDL_V2_READERS="true")
         self.assertEqual((result["version"], result["artifact"], result["enabled"], result["readers"]),
@@ -85,7 +93,7 @@ class VersionTest(unittest.TestCase):
         self.assertEqual((public["version"], public["enabled"]), ("0.51.0", "true"))
 
     def test_check_active_and_candidate_once(self):
-        for active, count in (("0.51.0", 1), ("2.0.0-alpha.8", 2)):
+        for active, count in (("0.52.0", 1), ("0.51.0", 2), ("2.0.0-alpha.8", 2)):
             with patch.object(check_fdl, "tag", return_value="cli-v" + active), patch.object(
                 check_fdl, "problems", return_value=[]
             ) as check:
@@ -97,6 +105,7 @@ class VersionTest(unittest.TestCase):
         path = self.root / "policy.json"
         version = "0.52.0"
         self.policy["python_wheels"] = {version: "b" * 64}
+        self.policy["default"] = "2.0.0-alpha.8"
         self.policy["staging_check"] = version
         path.write_text(json.dumps(self.policy))
         policy = versions.load(path)

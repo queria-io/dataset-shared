@@ -326,7 +326,9 @@ jobs:
         if: steps.policy.outputs.fallback == 'true'
         with:
           repository: queria-io/dataset-shared
-          ref: main
+          # Pre-policy scripts call the old fetch/pin commands. Use the last
+          # compatible release policy until stable ships its own resolver.
+          ref: 2b2650838e326f41cc3c786cf290e6a8858665ce
           path: .fdl-policy
           persist-credentials: false
           sparse-checkout-cone-mode: false

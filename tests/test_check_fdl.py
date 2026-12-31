@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -74,10 +75,17 @@ class CheckFdlTest(Files):
                 return io.BytesIO(json.dumps({"$id": served}).encode())
 
             with self.subTest(served), patch.object(check_fdl, "urlopen", answer):
-                self.assertEqual(check_fdl.download("table"), {"$id": served})
+                self.assertEqual(check_fdl.download("table", "cli-v2.0.0-alpha.8"), {"$id": served})
 
     def test_the_version_is_the_one_that_the_apply_downloads(self):
-        self.assertRegex(check_fdl.tag(), r"^cli-v2\.")
+        with patch.dict(os.environ, GITHUB_REPOSITORY="queria-io/dataset-example"):
+            self.assertEqual(check_fdl.tag(), "cli-v0.52.0")
+            with patch.object(check_fdl, "urlopen", return_value=io.BytesIO(b"{}")) as get:
+                check_fdl.download("table")
+            get.assert_called_once_with(
+                "https://raw.githubusercontent.com/queria-io/fdl/cli-v0.52.0/src/fdl/schemas/v2/table.json",
+                timeout=60,
+            )
 
     def test_the_build_and_shared_hold_no_descriptions(self):
         for folder in ("shared/tests", "target", ".venv/lib"):
