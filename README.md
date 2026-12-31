@@ -900,3 +900,38 @@ dataset-municipalities、dataset-e-stat、dataset-houjin-bangou の main で共�
 ## ライセンス
 
 このリポジトリのコードのライセンスは [MIT](LICENSE) です。
+
+## ステージングで GitHub Actions の公開を確認する
+
+Ontology と INSEE の各リポジトリで、Actions の「Verify staging publish」から
+`main` を選んで手動実行する。通常の公開ジョブは実行しない。
+`sync.yml@main` に `staging_check: true` を渡した場合だけ、共通の検証ジョブが動く。
+
+### 初回の準備
+
+1. ステージングの組織で、対象リポジトリごとに GitHub Actions を登録する。
+   ブランチは `main`、共通ワークフローは `queria-io/dataset-shared/.github/workflows/sync.yml`。
+   組織のサービスアカウントによるトークン交換と、新規作成時の公開元の登録が必要。
+2. 呼び出し側の各リポジトリに GitHub Environment `staging` を作り、
+   デプロイ元を `main` に限定する。ステージングの API にだけアクセスできる
+   Cloudflare Access のサービス用認証情報を、環境のシークレット
+   `STG_ACCESS_CLIENT_ID` と `STG_ACCESS_CLIENT_SECRET` に設定する。
+   通常の公開に使うキーは不要。
+3. 検証用に `queria/vocabulary` と `queria/insee` をステージングで空けておく。
+   本番と同じ名前で公開元を確認する。通常のデータセットは上書きしない。
+
+### 確認できること
+
+- 組織のサービスアカウントで交換し、初回は非公開のデータセットを新規作成する。
+  再実行では同名の作成エラーだけを許し、既存の非公開データセットを確認する。
+- 呼び出し元の `datapackage.json` の名前、言語、FDL ID を使い、実行番号と試行番号を
+  含む 1 行の表を 2 回書く。大規模な元データの取得や変換は行わない。
+- 毎回 OIDC から R2 の一時認証情報を取得し、FDL の commit、push、publish を実行する。
+  バケットとデータセットの保存先が検証用の値と一致しない場合は書き込まない。
+- R2 から最新コミットと Parquet を読み戻し、行数とハッシュを確認する。
+  公開 API にコミットを登録した後、同じデータセット ID の `catalog_etag` と照合する。
+  ログに `Verified service account` と異なる 2 つのコミット ID が残る。履歴は次の実行用に残す。
+
+302 は Access の設定、403 はログにある API の登録条件とリポジトリ ID を確認する。
+途中まで作成されたデータセットを削除する必要はない。公開済みの最新コミットがこの検証の
+メッセージと FDL ID を持たないときは、管理者が内容を確認するまで更新しない。

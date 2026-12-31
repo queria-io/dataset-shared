@@ -1,0 +1,109 @@
+"""The staging workflow must never fall back to production."""
+
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import staging_check as stage
+
+ID = "01a2a051-c728-7ec3-b730-c3caa1105a74"
+AUTH = dict(store=f"s3://queria-stg/{ID}/", access_key_id="fake", secret_access_key="fake",
+            session_token="fake", endpoint="https://" + "1"*32 + ".r2.cloudflarestorage.com")
+
+
+class StagingTest(unittest.TestCase):
+    def test_jobs_are_mutually_exclusive(self):
+        spec = yaml.safe_load((ROOT / ".github/workflows/sync.yml").read_text())
+        trigger = spec.get("on", spec.get(True))["workflow_call"]
+        self.assertIs(trigger["inputs"]["staging_check"]["default"], False)
+        self.assertEqual(spec["jobs"]["sync"]["if"], "${{ !inputs.staging_check }}")
+        job = spec["jobs"]["staging"]
+        self.assertEqual(job["if"], "inputs.staging_check")
+        self.assertEqual(job["environment"], "staging")
+        self.assertNotIn("build-v2.sh", str(job))
+        for repo, (number, _, _) in stage.SOURCES.items():
+            self.assertIn(repo + ":" + number, job["steps"][0]["run"])
+
+    def test_refuses_wrong_ref_event_or_identity(self):
+        env = dict(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                   GITHUB_REPOSITORY="queria-io/ontology", GITHUB_REPOSITORY_ID="1430566541")
+        for bad in ({"GITHUB_EVENT_NAME": "push"}, {"GITHUB_REF": "refs/heads/dev"},
+                    {"GITHUB_REPOSITORY_ID": "0"}, {"GITHUB_REPOSITORY": "other/ontology"}):
+            with patch.dict(os.environ, env | bad, clear=True), self.assertRaises(RuntimeError):
+                stage.main()
+
+    def test_access_and_403_fail_closed(self):
+        with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(RuntimeError, "Access"):
+            stage.api("/datasets")
+        self.assertIsNone(stage.NoRedirect().redirect_request(None, None, 302, "", {}, "https://queria.io"))
+        for code in (302, 403):
+            with patch.dict(os.environ, STG_ACCESS_CLIENT_ID="id", STG_ACCESS_CLIENT_SECRET="secret"), \
+                    patch.object(stage, "build_opener") as opener:
+                opener.return_value.open.side_effect = HTTPError("", code, "test", {}, None)
+                with self.assertRaisesRegex(RuntimeError, str(code)):
+                    stage.api("/datasets", {"name": "insee"}, "key")
+                req = opener.return_value.open.call_args.args[0]
+                self.assertEqual(req.full_url, "https://stg.queria.io/api/datasets")
+                self.assertEqual(req.get_header("Cf-access-client-secret"), "secret")
+
+    def test_requires_service_account_and_github_oidc(self):
+        with patch.object(stage.queria_token, "_github_oidc_token") as oidc, patch.object(stage, "api") as api:
+            oidc.return_value = None
+            with self.assertRaisesRegex(RuntimeError, "OIDC"):
+                stage.exchange("token")
+            api.assert_not_called()
+            oidc.return_value = "signed"
+            for result in ({"token": "key"}, {"principal_type": "user"}):
+                api.return_value = 201, result
+                with self.assertRaisesRegex(RuntimeError, "Service account"):
+                    stage.exchange("token")
+
+    def test_rejects_unexpected_storage(self):
+        for changed in ({"store": f"s3://queria/{ID}/"}, {"store": "s3://queria-stg/other/"},
+                        {"endpoint": "https://example.org"}):
+            with self.assertRaises(RuntimeError):
+                stage.store_for(AUTH | changed, ID)
+
+    def test_does_not_replace_unrelated_data(self):
+        with patch.object(stage.publish_v2, "restore_latest", return_value=({"path": "old"}, {})), \
+                self.assertRaisesRegex(RuntimeError, "Not a staging check"):
+            stage.release(None, {"name": "insee"}, "1", None, {}, None, None)
+
+    def test_create_and_repeat(self):
+        for _, name, _ in stage.SOURCES.values():
+            for existing in (True, False):
+                row = dict(id=ID, full_name="queria/" + name, visibility="private", status="active",
+                           archived_at=None, public_url=stage.DATA + name, catalog_etag=None)
+                def request(path, body=None, token=None, expected=None):
+                    if path.endswith("/token"):
+                        return 201, {"principal_type": "service_account", "token": "token"}
+                    if path.endswith("/r2-credentials"):
+                        self.assertEqual(body["dataset"], "queria/" + name)
+                        return 201, AUTH
+                    self.assertEqual(token, "token")
+                    if path == "/datasets":
+                        self.assertEqual(body, {"name": name, "owner": "queria", "visibility": "private"})
+                        if existing:
+                            return 409, {"error": {"code": "dataset_exists"}}
+                        return 201, {"dataset": row.copy()}
+                    if path.endswith("/publish"):
+                        row["catalog_etag"] = body["version_id"]
+                        return 200, {}
+                    self.assertEqual(path, "/datasets/queria/" + name)
+                    return 200, {"dataset": row.copy()}
+                with patch.object(stage, "api", side_effect=request), \
+                        patch.object(stage.queria_token, "_github_oidc_token", return_value="signed") as oidc, \
+                        patch.object(stage.publish_v2, "storage", return_value=(None,)), \
+                        patch.object(stage, "release", side_effect=["initial", "updated"]) as release:
+                    stage.check(None, {"name": name}, "123-1")
+                    self.assertEqual(row["catalog_etag"], "updated")
+                    self.assertEqual(release.call_args.args[-1], "initial")
+                    self.assertEqual([c.args[0] for c in oidc.call_args_list],
+                                     [stage.queria_token.AUDIENCE, stage.publish_v2.EXCHANGE] * 2)

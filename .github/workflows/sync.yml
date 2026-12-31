@@ -3,6 +3,10 @@ name: Apply (reusable)
 on:
   workflow_call:
     inputs:
+      staging_check:
+        description: Run only the staging publish check, without the production build
+        type: boolean
+        default: false
       dataset_name:
         # places の v2 併用時にリポジトリと照合する
         required: false
@@ -140,6 +144,10 @@ on:
         type: string
         default: ""
     secrets:
+      STG_ACCESS_CLIENT_ID:
+        required: false
+      STG_ACCESS_CLIENT_SECRET:
+        required: false
       # **`secrets: inherit` は所有者をまたがない。** GitHub の仕様で、inherit が効くのは
       # 呼び出し側と同じ organization / enterprise の reusable workflow を呼ぶときだけ。
       # 個人アカウントのリポジトリからこの workflow を呼ぶと、inherit を書いても
@@ -175,7 +183,58 @@ on:
         required: false
 
 jobs:
+  staging:
+    if: inputs.staging_check
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 10
+    concurrency:
+      group: staging-publish-${{ github.repository_id }}
+      cancel-in-progress: false
+    steps:
+      - name: Check caller before loading the staging credentials
+        env:
+          REPOSITORY_ID: ${{ github.repository_id }}
+        run: |
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          case "$GITHUB_REPOSITORY:$REPOSITORY_ID" in
+            queria-io/ontology:1430566541|queria-io/dataset-insee:1515965534) ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          path: source
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /datapackage.json
+            /dataset/datapackage.json
+      - uses: actions/checkout@v5
+        with:
+          repository: queria-io/dataset-shared
+          ref: main
+          persist-credentials: false
+          path: shared
+      - uses: astral-sh/setup-uv@v7
+      - name: Install the verified FDL binary
+        run: |
+          mkdir "$RUNNER_TEMP/staging-fdl"
+          cd "$RUNNER_TEMP/staging-fdl"
+          curl -fsSL --retry 3 -o fdl.tar.gz https://github.com/queria-io/fdl/releases/download/cli-v2.0.0-alpha.8/fdl-x86_64-unknown-linux-gnu.tar.gz
+          echo "fd72e601743a460e693727ecf2524d2cfb6168d55d2a17cf36826fe3ee22d070  fdl.tar.gz" | sha256sum -c -
+          tar -xzf fdl.tar.gz fdl
+      - name: Create, publish twice and verify the staging dataset
+        env:
+          STG_ACCESS_CLIENT_ID: ${{ secrets.STG_ACCESS_CLIENT_ID }}
+          STG_ACCESS_CLIENT_SECRET: ${{ secrets.STG_ACCESS_CLIENT_SECRET }}
+        run: uv run --no-project --script shared/scripts/staging_check.py "$RUNNER_TEMP/staging-fdl/fdl"
+
   sync:
+    if: ${{ !inputs.staging_check }}
     runs-on: ${{ inputs.runs-on }}
     outputs:
       # checkout が取ったコミット。checkout より前で落ちたら空
