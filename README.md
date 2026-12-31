@@ -931,11 +931,11 @@ dataset-municipalities、dataset-e-stat、dataset-houjin-bangou の main で共�
 
 ## ステージングで GitHub Actions の公開を確認する
 
-Ontology と INSEE の各リポジトリで、Actions の「Verify staging publish」から
+Calendar、Ontology、INSEE の各リポジトリで、Actions の「Verify staging publish」から
 `main` を選んで手動実行する。通常の公開ジョブは実行しない。
 `sync.yml@main` に `staging_check: true` を渡した場合だけ、共通の検証ジョブが動く。
 
-検証用の CLI は 0.53.0 です。通常の公開ジョブの既定は変わりません。
+検証用の CLI は scripts/fdl_versions.json の staging_versions で指定します。Calendar と Ontology は 0.53.0、それ以外は staging_check のバージョンを使います。通常の公開ジョブの既定は変わりません。
 表のファイル一覧が目録にないバージョンでは、そのコミットの Iceberg カタログから
 現在のスナップショットを開きます。削除用のファイルはデータファイル数に含めません。
 
@@ -949,15 +949,16 @@ Ontology と INSEE の各リポジトリで、Actions の「Verify staging publi
    Cloudflare Access のサービス用認証情報を、環境のシークレット
    `STG_ACCESS_CLIENT_ID` と `STG_ACCESS_CLIENT_SECRET` に設定する。
    通常の公開に使うキーは不要。
-3. 検証用に `queria/vocabulary` と `queria/insee` をステージングで空けておく。
-   本番と同じ名前で公開元を確認する。通常のデータセットは上書きしない。
+3. 検証用に `queria/calendar-staging`、`queria/vocabulary-staging`、`queria/insee` をステージングで空けておく。
+   Calendar と Ontology は検証用の名前と FDL ID を使う。通常のデータセットは上書きしない。
 
 ### 確認できること
 
 - 組織のサービスアカウントで交換し、初回は非公開のデータセットを新規作成する。
   再実行では同名の作成エラーだけを許し、既存の非公開データセットを確認する。
-- 呼び出し元の `datapackage.json` の名前、言語、FDL ID を使い、実行番号と試行番号を
-  含む 1 行の表を 2 回書く。大規模な元データの取得や変換は行わない。
+- Calendar は内閣府の祝日 CSV の日付と名称、Ontology は data_elements.csv の名前とタイトルを使う。
+  初回に全行、次に末尾の 1 行を除いた表を公開し、Parquet の値を全件照合する。
+  INSEE は実行番号と試行番号を含む 1 行の表を 2 回書く。
 - 毎回 OIDC から R2 の一時認証情報を取得し、FDL の commit、push、publish を実行する。
   バケットとデータセットの保存先が検証用の値と一致しない場合は書き込まない。
 - R2 から最新コミットと Parquet を読み戻し、行数とハッシュを確認する。

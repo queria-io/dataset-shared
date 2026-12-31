@@ -8,6 +8,10 @@
   "default": "0.53.0",
   "candidate": "0.53.0",
   "staging_check": "0.53.0",
+  "staging_versions": {
+    "queria-io/dataset-calendar": "0.53.0",
+    "queria-io/ontology": "0.53.0"
+  },
   "repositories": {
     "queria-io/dataset-positive-ryouritsu": {
       "parallel": true

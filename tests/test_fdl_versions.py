@@ -49,7 +49,21 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(versions.resolve(self.policy, {}, [self.root, child])["enabled"], "true")
         env = {"GITHUB_REPOSITORY": "queria-io/ontology", "FDL_V2_VERSION": "ignored"}
         result = versions.resolve(self.policy, env, [], staging=True)
-        self.assertEqual(result["version"], self.policy["staging_check"])
+        self.assertEqual(result["version"], "0.53.0")
+        # Exercise the override separately even when all live versions match.
+        self.policy["staging_check"] = "0.52.0"
+        for name in ("dataset-calendar", "ontology", "dataset-insee"):
+            repo = "queria-io/" + name
+            result = versions.resolve(self.policy, {"GITHUB_REPOSITORY": repo}, [], staging=True)
+            expected = self.policy["staging_check"] if name == "dataset-insee" else "0.53.0"
+            self.assertEqual(result["sha256"], self.policy["python_wheels"][expected])
+
+    def test_unknown_staging_wheel(self):
+        path = self.root / "policy.json"
+        self.policy["staging_versions"]["queria-io/ontology"] = "unknown"
+        path.write_text(json.dumps(self.policy))
+        with self.assertRaisesRegex(ValueError, "staging wheel"):
+            versions.load(path)
 
     def test_invalid_pins_fail_before_download(self):
         path = self.root / "policy.json"
@@ -112,7 +126,7 @@ class VersionTest(unittest.TestCase):
         from io import BytesIO
         path = self.root / "policy.json"
         version = "0.53.0"
-        self.policy["python_wheels"] = {version: "b" * 64}
+        self.policy["python_wheels"][version] = "b" * 64
         self.policy["linux_x86_64"]["2.0.0-alpha.8"] = "a" * 64
         self.policy["default"] = "2.0.0-alpha.8"
         self.policy["staging_check"] = version
