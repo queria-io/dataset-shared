@@ -1,12 +1,8 @@
-# /// script
-# requires-python = ">=3.13"
-# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.50.2", "pyyaml>=6,<7"]
-# ///
 """Start a build from the latest FDL v2 version, and publish what the build made.
 
 build-v2.sh runs this for a dataset that is described by datapackage.json and *.fdl.yml.
 
-Usage:
+Usage with the wheel interpreter (build-v2.sh sets FDL_NATIVE_BUILD=1):
   build_v2.py start                              make .fdl/work.sqlite, which the build writes to
   build_v2.py publish --since N -m MESSAGE       publish the data and the description
   build_v2.py publish --meta-only -m MESSAGE     publish the description alone
@@ -141,8 +137,15 @@ def write_package(host):
     return given
 
 
+def build_api():
+    if os.environ.get("FDL_NATIVE_BUILD") == "1":
+        from fdl import build
+        return build
+    import legacy_build
+    return legacy_build
+
+
 def start():
-    from fdl import catalog
 
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     host = Host(name)
@@ -155,14 +158,14 @@ def start():
     lock = upstreams.locks(binary())
     upstreams.pin(lambda: host.fdl("lock" if lock else "pin"), SOURCE / "datapackage.json", candidates, lock)
     entry, parent = publish_v2.restore_latest(SOURCE, name, host.read)
-    if entry is None:
-        catalog.create(WORKING, alias="lake", data_path=f"{tables}/")
+    fetched = None
+    if entry is not None:
+        host.fdl(*(["ducklake"] if lock else []), "fetch", "--to", HOST, entry["fdl:commit"])
+        fetched = SOURCE / "metadata.db"
+    build_api().start(WORKING, data=tables, published=host.data + "tables/", source=fetched)
+    if fetched is None:
         print("nothing is published as FDL v2 yet: starting from an empty catalog")
         return
-    host.fdl(*(["ducklake"] if lock else []), "fetch", "--to", HOST, entry["fdl:commit"])
-    fetched = SOURCE / "metadata.db"
-    catalog.pin_files(fetched, host.data + "tables/")
-    catalog.convert(fetched, WORKING, data_path=f"{tables}/")
     fetched.unlink()
     PARENT.write_text(json.dumps(parent))
     print(f"starting from {entry['fdl:version']}")
@@ -238,41 +241,12 @@ def hide_internal(root, names):
             path.write_text(json.dumps({"table": name, "hidden": True}, ensure_ascii=False))
 
 
-def freeze(host):
-    """Convert the build's catalog to the one that fdl commits. Returns its tables."""
-    from fdl import catalog
-
-    frozen = SOURCE / "metadata.db"
-    catalog.convert(WORKING, frozen, data_path="tables/")
-    catalog.set_data_path(frozen, "tables/")
-    catalog.unpin_files(frozen, host.data + "tables/")
-    if absolute := catalog.absolute_paths(frozen):
-        raise RuntimeError(f"{len(absolute)} data files are outside the dataset, such as {absolute[0].path}")
-    end_deletes(frozen)
-    catalog.fill_column_stats(frozen)
-    return catalog.table_files(frozen, catalog.last_snapshot(WORKING))
-
-
-def end_deletes(frozen):
-    """End the delete files of data files that have ended. DuckLake leaves them open when the
-    last rows of a data file are deleted, and fdl does not commit a table with such a file."""
-    import duckdb
-
-    with duckdb.connect(str(frozen)) as con:
-        con.execute(
-            "UPDATE ducklake_delete_file AS x SET end_snapshot = greatest(d.end_snapshot, x.begin_snapshot) "
-            "FROM ducklake_data_file AS d "
-            "WHERE d.data_file_id = x.data_file_id AND x.end_snapshot IS NULL AND d.end_snapshot IS NOT NULL"
-        )
-
-
 def move_mixed(host, tables):
     """fdl reads the files of a table all here or all in the store, so new files of a table
     that also keeps published ones go to the store before the commit."""
     moved = {}
-    for table in tables.values():
-        files = [*table["files"], *(f["deletes"] for f in table["files"] if f.get("deletes"))]
-        here = {f"tables/{f['path']}": SOURCE / "tables" / f["path"] for f in files}
+    for files in tables.values():
+        here = {f"tables/{path}": SOURCE / "tables" / path for path in files}
         here = {key: path for key, path in here.items() if path.is_file()}
         if len(here) < len(files):
             moved |= here
@@ -280,17 +254,13 @@ def move_mixed(host, tables):
 
 
 def same_rows(host, since):
-    from fdl import catalog
-
     if os.environ.get("FDL_ALLOW_EMPTY") == "1" or not PARENT.exists():
         return False
+    import duckdb
     try:
-        return catalog.same_contents(
-            WORKING, since, data_path=f"{(SOURCE / 'tables').resolve()}/", setup=host.secrets()
-        )
-    except catalog.CatalogError as error:
-        # As fdl commit does: a table too large to compare in memory is published.
-        print(f"warning: could not tell whether anything changed ({error}); publishing", file=sys.stderr)
+        return build_api().same_contents(WORKING, since, data=SOURCE / "tables", setup=host.secrets())
+    except (RuntimeError, duckdb.OutOfMemoryException) as error:
+        print(f"warning: could not compare the tables ({error}); publishing", file=sys.stderr)
         return False
 
 
@@ -337,7 +307,7 @@ def publish(message, since, meta_only):
     if meta_only:
         names = [r["name"] for r in tables_of(parent)]
     else:
-        tables = freeze(host)
+        tables = build_api().freeze(WORKING, SOURCE / "metadata.db", published=host.data + "tables/")
         move_mixed(host, tables)
         names = list(tables)
 

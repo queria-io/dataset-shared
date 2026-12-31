@@ -22,6 +22,31 @@ def manifest(*resources, **more):
     return {"fdl:ducklakeCatalog": {}, "resources": list(resources), **more}
 
 
+class NativeBuildTest(unittest.TestCase):
+    def test_build_and_reader_share_the_wheel_environment(self):
+        api = Mock()
+        with patch.dict(os.environ, {"FDL_NATIVE_BUILD": "1"}, clear=True), \
+             patch.dict(sys.modules, {"fdl": Mock(build=api), "fdl.catalog": None, "fdl.stores": None}):
+            self.assertIs(build_v2.build_api(), api)
+            with patch.object(build_v2, "PARENT") as parent:
+                parent.exists.return_value = True
+                host = Mock(**{"secrets.return_value": ["setup"]})
+                api.same_contents.return_value = True
+                self.assertTrue(build_v2.same_rows(host, 3))
+                api.same_contents.assert_called_once_with(
+                    build_v2.WORKING, 3, data=build_v2.SOURCE / "tables", setup=["setup"]
+                )
+
+    def test_local_wheel_credentials_do_not_import_v1(self):
+        with patch.dict(os.environ, {"FDL_NATIVE_BUILD": "1", "QUERIA_TOKEN": "token"}, clear=True), \
+             patch.dict(sys.modules, {"fdl.stores": None}):
+            self.assertIn("FDL_NATIVE_BUILD", build_v2.publish_v2.LOGIN)
+            self.assertEqual(build_v2.publish_v2.local_token("a/b"), "token")
+            del os.environ["QUERIA_TOKEN"]
+            with self.assertRaisesRegex(RuntimeError, "QUERIA_TOKEN"):
+                build_v2.publish_v2.local_token("a/b")
+
+
 class Folder(unittest.TestCase):
     """A repository whose dataset is in cities/a, with the models of the repository linked."""
 
@@ -94,7 +119,7 @@ class CatalogTest(unittest.TestCase):
                     con.execute(f"CREATE TABLE lake.{name} AS SELECT range AS i FROM range(5)")
                     con.execute(f"DELETE FROM lake.{name} WHERE i < 2")
                 con.execute("DELETE FROM lake.ended")
-            build_v2.end_deletes(path)
+            build_v2.build_api().end_deletes(path)
             with duckdb.connect(str(path)) as con:
                 self.assertEqual(
                     con.execute(
@@ -127,9 +152,9 @@ class StoreTest(Folder):
         build_v2.move_mixed(
             self.host(),
             {
-                "main.new": {"files": [{"path": "new"}]},
-                "main.mixed": {"files": [{"path": "published", "deletes": {"path": "deletes"}}, {"path": "added"}]},
-                "main.published": {"files": [{"path": "published"}]},
+                "main.new": ["new"],
+                "main.mixed": ["published", "deletes", "added"],
+                "main.published": ["published"],
             },
         )
         self.assertEqual([p.name for p in (self.source / "tables").iterdir()], ["new"])

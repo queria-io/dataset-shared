@@ -33,6 +33,7 @@ QUERIA = "https://queria.io"
 EXCHANGE = QUERIA + "/api/oidc/github/r2-credentials"
 # What `credential_process` needs from the environment of fdl, which passes it on.
 LOGIN = (
+    "FDL_NATIVE_BUILD",
     "GITHUB_ACTIONS",
     "ACTIONS_ID_TOKEN_REQUEST_URL",
     "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
@@ -63,6 +64,11 @@ def bearer(token):
 def local_token(dataset):
     """The token that fdl publishes v1 with outside GitHub Actions: FDL_TOKEN, or the one
     that `queria login` stored."""
+    if os.environ.get("FDL_NATIVE_BUILD") == "1":
+        token = queria_token.token()
+        if not token:
+            raise RuntimeError("Set QUERIA_TOKEN or FDL_TOKEN for a local Python build")
+        return checked(token)
     from fdl.stores import credentials_for
 
     token = credentials_for(f"https://data.queria.io/datasets/{dataset}/")
