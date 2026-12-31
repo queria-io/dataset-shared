@@ -19,6 +19,9 @@ def load(path=POLICY):
     for name in ("build_cli", "publish_helper_cli"):
         if not re.fullmatch(r"\d+\.\d+\.\d+", policy[name]):
             raise ValueError(f"Invalid {name}")
+        # PyPI still distributes fdl-cli, but 0.51.0 ships only the Rust executable.
+        if tuple(map(int, policy[name].split("."))) > (0, 50, 2):
+            raise ValueError(f"{name} needs Python fdl-cli (through 0.50.2)")
     for key in ("default", "candidate", "staging_check"):
         if policy[key] not in releases:
             raise ValueError(f"No binary for {key}")

@@ -140,6 +140,16 @@ class DescribeTest(unittest.TestCase):
         _, files = describe_v2.convert(*self.catalog(extra))
         self.assertIs(files["descriptions/main/raw.fdl.yml"]["hidden"], True)
 
+    def test_identical_rows_are_safe_but_conflicting_columns_are_not(self):
+        found, views = self.catalog("")
+        expected = describe_v2.convert(found, views)
+        for key in ("descriptions", "columns"):
+            found[key].append(dict(found[key][-1]))
+        self.assertEqual(describe_v2.convert(found, views), expected)
+        found["columns"][-1]["entity"] = "other"
+        with self.assertRaisesRegex(ValueError, "two column definitions"):
+            describe_v2.convert(found, views)
+
     def test_refuses_what_would_be_lost(self):
         for extra, message in (
             ("CREATE VIEW l.main.shown AS SELECT 1 AS id;", "main.shown"),
