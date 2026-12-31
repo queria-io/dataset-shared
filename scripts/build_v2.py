@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.49.0", "pyyaml>=6,<7"]
+# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.50.2", "pyyaml>=6,<7"]
 # ///
 """Start a build from the latest FDL v2 version, and publish what the build made.
 
@@ -39,6 +39,7 @@ from functools import cache
 from pathlib import Path
 
 import check_description
+import check_entities
 import manifests
 import publish_v2
 import queria_token
@@ -121,7 +122,7 @@ class Host:
 def binary():
     path = os.environ.get("FDL_V2")
     if not path or not Path(path).is_file():
-        sys.exit("FDL_V2 must be the path of the fdl v2 binary: in GitHub Actions, set the variable FDL_V2 to true")
+        sys.exit("FDL_V2 must point to the fdl v2 binary: check the download step and scripts/fdl_versions.json")
     return str(Path(path).resolve())
 
 
@@ -293,14 +294,17 @@ def same_rows(host, since):
         return False
 
 
-def check(folder, parent, meta_only, python=frozenset()):
+def check(folder, parent, meta_only, python=frozenset(), read=None, base=None, *, declared=None):
     """Stop before the push if the version would lack something. ``python`` names the tables
     of Python models, which may lose the code that the v1 catalog kept as their SQL."""
     manifest = json.loads((folder / "datapackage.json").read_bytes())
+    check_entities.check(manifest, declared, parent)
+    if "id" in manifest:
+        check_entities.check_resolved(manifest)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
-    unread = manifests.unread(manifest, folder)
-    if unread and not meta_only:
+    restored = parent and parent.get("fdl:commit") == folder.name
+    if not meta_only and (unread := manifests.unread(manifest, folder, read if restored else None, base)):
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     if not parent:
         return
@@ -350,10 +354,12 @@ def publish(message, since, meta_only):
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
     lock = upstreams.locks(binary())
+    if lock:
+        given = check_entities.with_definitions(SOURCE, given)
     (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock), ensure_ascii=False))
     if lock:
         manifests.name_schemas(SOURCE)
-        if (SOURCE / upstreams.LOCK).is_file():
+        if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS):
             # Without the datasets that the build turned out not to read.
             host.fdl("lock")
     hide_internal(SOURCE, names)
@@ -364,9 +370,9 @@ def publish(message, since, meta_only):
 
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
-    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python)
-    host.fdl("push", commit)
-    host.fdl("publish", commit)
+    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read, host.url, declared=given)
+    host.fdl("push", "--to", HOST, commit)
+    host.fdl("publish", "--to", HOST, commit)
     if host.dataset:
         publish_v2.show(host.dataset, commit)
 

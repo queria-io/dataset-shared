@@ -208,7 +208,11 @@ class CommandsTest(Folder):
             build_v2.publish("m", None, True)
         return (self.source / "models/main/x.fdl.yml").read_text()
 
-    END = [("commit", "--to", "remote", "-m", "m", "--meta-only"), ("push", COMMIT), ("publish", COMMIT)]
+    END = [
+        ("commit", "--to", "remote", "-m", "m", "--meta-only"),
+        ("push", "--to", "remote", COMMIT),
+        ("publish", "--to", "remote", COMMIT),
+    ]
 
     def test_an_alpha_publishes_the_files_as_they_are(self):
         self.assertIn("schemas/table/v1.json", self.publish(False))
@@ -256,6 +260,11 @@ class CheckTest(Folder):
         self.check(made, parent, python=build_v2.python_models({"nodes": nodes}))
         with self.assertRaisesRegex(SystemExit, "main.x: lost its SQL"):
             self.check(made, parent)
+
+    def test_metadata_only_cannot_strip_the_last_published_definitions(self):
+        before = manifest(**{"fdl:entities": [{"name": "jp.city", "title": "City"}]})
+        with self.assertRaisesRegex(RuntimeError, "jp.city"):
+            self.check(manifest(**{"fdl:entities": [{"name": "jp.city"}]}), before, meta_only=True)
 
     def test_the_next_build_needs_the_catalog(self):
         with self.assertRaisesRegex(RuntimeError, "DuckLake catalog"):

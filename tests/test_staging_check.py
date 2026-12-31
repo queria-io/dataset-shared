@@ -12,6 +12,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import staging_check as stage
+import fdl_versions
 
 ID = "01a2a051-c728-7ec3-b730-c3caa1105a74"
 AUTH = dict(store=f"s3://queria-stg/{ID}/", access_key_id="fake", secret_access_key="fake",
@@ -28,6 +29,17 @@ class StagingTest(unittest.TestCase):
         self.assertEqual(job["if"], "inputs.staging_check")
         self.assertEqual(job["environment"], "staging")
         self.assertNotIn("build-v2.sh", str(job))
+        steps = {step.get("id"): step for step in job["steps"]}
+        self.assertIn("fdl_versions.py --staging", steps["staging-version"]["run"])
+        install = steps["staging-binary"]
+        self.assertEqual(install["run"], "bash shared/scripts/install-fdl.sh")
+        for key in ("version", "sha256", "artifact"):
+            self.assertEqual(install["env"]["FDL_" + key.upper()],
+                             "${{ steps.staging-version.outputs." + key + " }}")
+        resolved = fdl_versions.resolve(fdl_versions.load(), {}, [], staging=True)
+        self.assertEqual(resolved["version"], "0.51.0")
+        self.assertIn("sha256sum -c -", (ROOT / "scripts/install-fdl.sh").read_text())
+        self.assertEqual(job["steps"][-1]["env"]["FDL_BINARY"], "${{ steps.staging-binary.outputs.path }}")
         for repo, (number, _, _) in stage.SOURCES.items():
             self.assertIn(repo + ":" + number, job["steps"][0]["run"])
 

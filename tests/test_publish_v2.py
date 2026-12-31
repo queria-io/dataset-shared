@@ -75,12 +75,15 @@ class PublishTest(unittest.TestCase):
         steps = yaml.safe_load((ROOT / ".github/workflows/sync.yml").read_text())["jobs"]["sync"]["steps"]
         by_id = {step.get("id"): step for step in steps}
         download = by_id["fdl-v2"]
-        self.assertIn("github.ref == 'refs/heads/main'", download["if"])
-        self.assertIn("vars.FDL_V2 == 'true'", download["if"])
-        self.assertIn("sha256sum -c", download["run"])
-        for name, given in (("FDL_VERSION", "FDL_V2_VERSION"), ("FDL_SHA256", "FDL_V2_SHA256")):
-            self.assertRegex(download["env"][name], rf"^\$\{{\{{ vars\.{given} \|\| '[0-9a-z.-]+' \}}\}}$")
-        self.assertIs(download["continue-on-error"], True)
+        resolve = by_id["version"]
+        self.assertIn("github.ref == 'refs/heads/main'", resolve["if"])
+        self.assertIn("inputs.city_steps == false", resolve["if"])
+        self.assertIn("fdl_versions.py", resolve["run"])
+        self.assertEqual(download["if"], "steps.version.outputs.enabled == 'true'")
+        self.assertIn("install-fdl.sh", download["run"])
+        self.assertNotIn("continue-on-error", download)
+        self.assertEqual(download["env"]["FDL_VERSION"], "${{ steps.version.outputs.version }}")
+        self.assertEqual(download["env"]["FDL_SHA256"], "${{ steps.version.outputs.sha256 }}")
         self.assertNotIn("secrets.", str(download))
         self.assertEqual(by_id["build"]["env"]["FDL_V2"], "${{ steps.fdl-v2.outputs.path }}")
         self.assertLess(steps.index(download), steps.index(by_id["build"]))
@@ -224,7 +227,15 @@ class PublishTest(unittest.TestCase):
     def test_the_latest_version_is_read_from_either_place(self):
         for path in (f"commits/{PARENT}.json", f"datapackage-{PARENT}.json"):
             with self.subTest(path), tempfile.TemporaryDirectory() as root, patch.dict(self.entry, {"path": path}):
+                table = {"name": "main.a", "type": "table"}
+                if path.startswith("commits/"):
+                    table.update(FILES, path="tables/a.parquet")
+                self.raw = json.dumps({"name": "shop", "fdl:commit": PARENT, "resources": [table]}, indent=4).encode() + b"\n"
+                self.entry["hash"] = "sha256:" + hashlib.sha256(self.raw).hexdigest()
                 entry, _ = publish_v2.restore_latest(Path(root), "shop", self.read)
+                folder = Path(root) / ".fdl/commits" / PARENT
+                self.assertEqual((folder / "datapackage.json").read_bytes(), self.raw)
+                self.assertFalse((folder / "catalog").exists())
                 self.assertEqual(entry["path"], path)
                 self.assertEqual((Path(root) / ".fdl/HEAD").read_text().strip(), PARENT)
 
@@ -232,6 +243,7 @@ class PublishTest(unittest.TestCase):
         for change in (
             {"hash": "sha256:bad"},
             {"fdl:withdrawn": True},
+            {"fdl:expired": "2026-12-29T00:00:00Z"},
             {"path": "../other"},
             {"path": "datapackage-01a2a051-0000-7000-8000-000000000000.json"},
         ):
@@ -243,6 +255,17 @@ class PublishTest(unittest.TestCase):
             publish_v2.restore_latest(self.root, "shop", self.read)
         self.assertFalse((self.root / ".fdl").exists())
 
+    @patch.object(publish_v2, "current_v1", return_value=(None, HEAD))
+    @patch.object(publish_v2.subprocess, "run")
+    def test_entity_loss_stops_before_push(self, run, _check):
+        source = self.root / "datapackage.json"
+        package = json.loads(source.read_text())
+        package["entities"] = [{"name": "jp.city", "pattern": "[0-9]{5}"}]
+        source.write_text(json.dumps(package))
+        with self.assertRaisesRegex(RuntimeError, "jp.city"):
+            self.publish(run, COMMITTED, DOCUMENTS)
+        self.assertNotIn("push", [c.args[0][1] for c in run.call_args_list])
+
     def test_commits_on_the_latest_version_with_the_settings_for_credentials(self):
         with (
             patch.object(publish_v2.subprocess, "run") as run,
@@ -253,7 +276,10 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(check.call_args_list, [call(REMOTE, "version")] * 2)
         calls = run.call_args_list
         commit = ["fdl", "commit", "--to", "remote", "-m", "build"]
-        self.assertEqual([c.args[0] for c in calls], [commit, ["fdl", "push", PARENT], ["fdl", "publish", PARENT]])
+        self.assertEqual(
+            [c.args[0] for c in calls],
+            [commit, ["fdl", "push", "--to", "remote", PARENT], ["fdl", "publish", "--to", "remote", PARENT]],
+        )
         self.assertEqual(calls[0].kwargs["env"]["FDL_AUTHOR_NAME"], "bot")
         for c in calls:
             self.assertEqual(c.kwargs["env"]["AWS_CONFIG_FILE"], "config")
@@ -289,7 +315,7 @@ class PublishTest(unittest.TestCase):
             "    return keys | {'session_token': until.isoformat(), 'expires_at': until.isoformat()}\n"
         )
         scripts = Path(publish_v2.__file__).parent
-        for name in ("publish_v2.py", "describe_v2.py", "manifests.py", "upstreams.py"):
+        for name in ("publish_v2.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py"):
             (self.root / name).write_bytes((scripts / name).read_bytes())
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a b")))
         with patch.object(publish_v2, "__file__", str(self.root / "publish_v2.py")):

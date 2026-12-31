@@ -75,7 +75,7 @@ fi
 # The fdl-cli and tabledoc every dataset builds with. A new release reaches the
 # datasets only when these are raised here, so a build on this machine and the Sync
 # workflow make and profile a version with the same ones, whatever uv.lock holds.
-FDL_CLI_VERSION=0.44.1
+FDL_CLI_VERSION="$(python3 "$(dirname "$0")/fdl_versions.py" --build-cli)"
 TABLEDOC_VERSION=0.26.0
 
 # A dataset described by datapackage.json and *.fdl.yml is published as FDL v2 only.
@@ -104,7 +104,7 @@ remote="${FDL_REMOTE:-https://data.queria.io/datasets/queria/$name/}"
 work=".fdl/work.sqlite"
 
 # Without FDL_V2, only v1 would become newer, and readers of v2 would keep the old data.
-# In GitHub Actions the workflow decides it (the variable FDL_V2).
+# In GitHub Actions the workflow decides it (scripts/fdl_versions.py).
 if [ -z "${FDL_V2:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ] &&
     curl -fsS -o /dev/null --retry 3 "${remote%/}/datapackage.json" 2>/dev/null; then
     echo "$remote is also published as FDL v2: set FDL_V2 to the path of the fdl v2 binary (README.md)" >&2

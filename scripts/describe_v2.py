@@ -100,7 +100,14 @@ def convert(found, views):
         raise ValueError(f"FDL v2 does not distribute views, make them tables: {names}")
     values = {r["key"]: r["value"] for r in found["dataset"]}
     texts = {}
+    seen = set()
     for row in found["descriptions"]:
+        # Older catalogs can contain the same description twice. Never pick
+        # a winner when the texts disagree.
+        identity = tuple(sorted(row.items()))
+        if identity in seen:
+            continue
+        seen.add(identity)
         for key in ("title", "description"):
             if row[key]:
                 words = texts.setdefault(place(row), {}).setdefault(key, {})
@@ -170,7 +177,10 @@ def convert(found, views):
 
     columns = {}
     for row in found["columns"]:
-        columns.setdefault((row["schema_name"], row["table_name"]), {})[row["column_name"]] = row
+        at = row["schema_name"], row["table_name"]
+        name = row["column_name"]
+        if columns.setdefault(at, {}).setdefault(name, row) != row:
+            raise ValueError(f"{'.'.join(at)}.{name} has two column definitions")
     for at in texts:
         if at[2]:
             columns.setdefault(at[:2], {}).setdefault(at[2], {})

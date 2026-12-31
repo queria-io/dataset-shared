@@ -4,7 +4,7 @@ check.yml runs it on a pull request of a dataset that has no tabledoc.yml. `fdl 
 the tables, which a pull request does not have. So whether the described tables and columns
 exist is seen in the Apply, before anything is published.
 
-The schemas are those of the fdl that sync.yml downloads by default.
+Check both the active release and the migration candidate, once per distinct tag.
 
 Usage: python check_fdl.py [directory]
 """
@@ -12,33 +12,37 @@ Usage: python check_fdl.py [directory]
 from __future__ import annotations
 
 import json
-import re
+import os
 import sys
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import fdl_files
+import fdl_versions
+import manifests
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-SYNC = Path(__file__).resolve().parents[1] / ".github/workflows/sync.yml"
 KINDS = ("dataset", "schema", "table")
-SCHEMAS = "https://raw.githubusercontent.com/queria-io/fdl/{tag}/crates/fdl/schemas/{path}"
+SCHEMAS = "https://raw.githubusercontent.com/queria-io/fdl/{tag}/{root}/fdl/schemas/{path}"
 
 
 def tag() -> str:
-    found = re.search(r"FDL_VERSION: \$\{\{ vars\.FDL_V2_VERSION \|\| '([^']+)' \}\}", SYNC.read_text(encoding="utf-8"))
-    if not found:
-        raise ValueError(f"{SYNC} downloads no fdl")
-    return "cli-v" + found[1]
+    return "cli-v" + fdl_versions.version_for(os.getenv("GITHUB_REPOSITORY", ""))
 
 
-def download(kind: str) -> dict:
+def download(kind: str, release: str | None = None) -> dict:
+    selected = release or tag()
+    wheel = selected.removeprefix("cli-v") in fdl_versions.load().get("python_wheels", {})
+    root = "src" if wheel else "crates"
+
     def get(path: str) -> dict:
-        with urlopen(SCHEMAS.format(tag=tag(), path=path), timeout=60) as answer:
+        with urlopen(SCHEMAS.format(tag=selected, root=root, path=path), timeout=60) as answer:
             return json.load(answer)
 
+    if wheel:
+        return get(f"v2/{kind}.json")
     try:
         # The alpha versions of fdl check these, and also hold those of v2/ before they use them.
         return get(f"{kind}/v1.json")
@@ -54,6 +58,11 @@ def problems(root: Path, schema_of) -> list[str]:
         *((path, "schema" if "schema" in found else "table", found) for path, found in fdl_files.files(root)),
     ]
     schemas = {kind: schema_of(kind) for kind in KINDS}
+    # Match the conversion on the copy committed by build_v2.py.
+    for _, kind, document in documents:
+        if isinstance(document, dict) and "/schemas/v2/" in schemas[kind]["$id"]:
+            if isinstance(document.get("$schema"), str):
+                document["$schema"] = manifests.SCHEMA.sub(r"\1v2/\2\3", document["$schema"])
     # The schemas refer to one another by $id, which is not served.
     registry = Registry().with_resources((s["$id"], Resource.from_contents(s)) for s in schemas.values())
     validators = {kind: Draft202012Validator(schema, registry=registry) for kind, schema in schemas.items()}
@@ -65,7 +74,11 @@ def problems(root: Path, schema_of) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    found = problems(Path(argv[0] if argv else "."), download)
+    root = Path(argv[0] if argv else ".")
+    found = []
+    for release in dict.fromkeys([tag(), "cli-v" + fdl_versions.load()["candidate"]]):
+        errors = problems(root, lambda kind: download(kind, release))
+        found.extend(f"{release}: {error}" for error in errors)
     for line in found:
         print(f"::error::{line}")
     print(f"fdl files: {len(found)} problem(s)")

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.13"
-# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.49.0", "pyyaml>=6,<7"]
+# dependencies = ["boto3==1.45.7", "duckdb==2.0.1", "fdl-cli==0.50.2", "pyyaml>=6,<7"]
 # ///
 """Publish the version that a build put on v1's main as FDL v2 too, on the same data files."""
 
@@ -24,6 +24,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 import describe_v2
+import check_entities
 import manifests
 import queria_token
 import upstreams
@@ -170,6 +171,8 @@ def latest_entry(name, read):
     entry = max(listing["resources"], key=lambda r: tuple(map(int, r["fdl:version"].split("."))))
     if entry.get("fdl:withdrawn"):
         raise ValueError("The latest version is withdrawn")
+    if entry.get("fdl:expired"):
+        raise ValueError("The latest version is expired")
     return entry
 
 
@@ -185,6 +188,8 @@ def restore_latest(root, name, read):
     if entry["path"] not in manifests.paths(commit):
         raise ValueError("Unexpected commit path")
     raw = read(entry["path"])
+    if raw is None:
+        raise ValueError("Missing parent manifest")
     if entry["hash"] != "sha256:" + hashlib.sha256(raw).hexdigest():
         raise ValueError("Parent checksum mismatch")
     manifest = json.loads(raw)
@@ -192,6 +197,8 @@ def restore_latest(root, name, read):
         raise ValueError("Unexpected dataset or commit")
     folder = root / ".fdl/commits" / commit
     folder.mkdir(parents=True)
+    # FDL checks byte identity before loading the published Iceberg catalog.
+    # Do not reserialize the manifest or create a partial local catalog.
     (folder / "datapackage.json").write_bytes(raw)
     (root / ".fdl/HEAD").write_text(commit + "\n")
     return entry, manifest
@@ -369,7 +376,7 @@ def aws(folder, dataset, auth):
     }
 
 
-def publish(root, binary, remote, dataset, name, version, store, parent, documents, settings):
+def publish(root, binary, remote, dataset, name, version, store, parent, documents, settings, *, previous=None):
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
     package = root / "datapackage.json"
@@ -387,6 +394,9 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     manifest = json.loads(dbt.read_bytes()) if dbt.is_file() else {"nodes": {}}
     used = upstreams.declare(manifest, built_from)
     lock = upstreams.locks(binary)
+    if lock:
+        config = check_entities.with_definitions(root, config)
+        package.write_text(json.dumps(config))
     if used or config.get(upstreams.DEFINITIONS):
         note = [binary, "lock" if lock else "pin"]
         upstreams.pin(lambda: subprocess.run(note, cwd=root, env=plain, check=True), package, used, lock)
@@ -399,24 +409,33 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     commit = (root / ".fdl/HEAD").read_text().strip()
     folder = root / ".fdl/commits" / commit
     manifest = json.loads((folder / "datapackage.json").read_bytes())
+    check_entities.check(manifest, config, previous)
+    if lock:
+        check_entities.check_resolved(manifest)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so metadata.db would not work")
+
+    def read_parent(key):
+        read, *_ = storage(credentials(dataset))
+        return read(key)
+
     # The next run finds nothing to commit, so such a version would stay.
-    if unread := manifests.unread(manifest, folder):
+    restored = parent and parent["fdl:commit"] == commit
+    if unread := manifests.unread(manifest, folder, read_parent if restored else None, remote):
         raise RuntimeError(f"fdl could not read all tables: {', '.join(unread)}")
     # `fdl commit` leaves out a file that nothing describes or links to.
     hashes = {r["name"]: r.get("hash") for r in manifest["resources"]}
     lost = [d["path"] for d in documents if hashes.get(d["path"]) != "sha256:" + d["sha256"]]
     if lost:
         raise RuntimeError(f"The version lacks documents: {', '.join(lost)}")
-    fdl("push", commit)
+    fdl("push", "--to", "remote", commit)
     # The first ones can have expired by now.
     read, *_ = storage(credentials(dataset))
     current_v1(remote, version)
     if latest_entry(name, read) != parent:
         raise RuntimeError("The v2 versions changed during push")
     # Also run on an unchanged HEAD to repair an interrupted REST config update.
-    fdl("publish", commit)
+    fdl("publish", "--to", "remote", commit)
     return commit
 
 
@@ -437,7 +456,7 @@ def main(remote, version, binary):
         documents = prepare(root, remote, name, version, auth, parent, fetch, media)
         settings = aws(Path(folder), dataset[1], auth)
         commit = publish(
-            root, binary, remote, dataset[1], name, version, auth["store"], entry, documents, settings
+            root, binary, remote, dataset[1], name, version, auth["store"], entry, documents, settings, previous=parent
         )
         if readers == "true":
             show(dataset[1], commit)
