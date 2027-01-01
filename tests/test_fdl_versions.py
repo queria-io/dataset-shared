@@ -39,7 +39,7 @@ class VersionTest(unittest.TestCase):
             for bad in ({"FDL_V2_VERSION": result["version"]}, old | {"FDL_V2_SHA256": "0"*64}):
                 with self.assertRaises(ValueError):
                     self.resolve(**env, **bad)
-        self.assertEqual(versions.version_for("queria-io/ontology"), "0.51.0")
+        self.assertEqual(versions.version_for("queria-io/ontology"), "0.53.0")
         self.assertEqual(versions.version_for("queria-io/dataset-insee"), self.policy["default"])
 
     def test_nested_packages_and_staging(self):
@@ -50,6 +50,8 @@ class VersionTest(unittest.TestCase):
         env = {"GITHUB_REPOSITORY": "queria-io/ontology", "FDL_V2_VERSION": "ignored"}
         result = versions.resolve(self.policy, env, [], staging=True)
         self.assertEqual(result["version"], "0.53.0")
+        # Exercise the override separately even when all live versions match.
+        self.policy["staging_check"] = "0.52.0"
         for name in ("dataset-calendar", "ontology", "dataset-insee"):
             repo = "queria-io/" + name
             result = versions.resolve(self.policy, {"GITHUB_REPOSITORY": repo}, [], staging=True)
@@ -92,20 +94,28 @@ class VersionTest(unittest.TestCase):
             name = "queria-io/" + repo
             self.assertNotIn(name, self.policy["repositories"])
             result = self.resolve(GITHUB_REPOSITORY=name, FDL_V2="true")
-            self.assertEqual((result["version"], result["artifact"]), ("0.52.0", "wheel"))
-            self.assertEqual(result["sha256"], self.policy["python_wheels"]["0.52.0"])
+            self.assertEqual((result["version"], result["artifact"]), ("0.53.0", "wheel"))
+            self.assertEqual(result["sha256"], self.policy["python_wheels"]["0.53.0"])
 
     def test_gleif_uses_python_release(self):
         result = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-gleif", FDL_V2="true", FDL_V2_READERS="true")
         self.assertEqual((result["version"], result["artifact"], result["enabled"], result["readers"]),
-                         ("0.52.0", "wheel", "true", "true"))
+                         ("0.53.0", "wheel", "true", "true"))
+
+    def test_all_configured_publishers_use_python(self):
+        self.assertFalse(self.policy["linux_x86_64"])
+        for name in (*self.policy["repositories"], "queria-io/ontology"):
+            result = self.resolve(GITHUB_REPOSITORY=name)
+            self.assertEqual((result["version"], result["artifact"]), ("0.53.0", "wheel"))
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            self.resolve(GITHUB_REPOSITORY="queria-io/ontology", FDL_V2_VERSION="0.51.0", FDL_V2_SHA256="a"*64)
 
     def test_former_workflow_pin(self):
         public = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-positive-ryouritsu")
-        self.assertEqual((public["version"], public["enabled"]), ("0.51.0", "true"))
+        self.assertEqual((public["version"], public["enabled"]), ("0.53.0", "true"))
 
     def test_check_active_and_candidate_once(self):
-        for active, count in (("0.52.0", 1), ("0.51.0", 2), ("2.0.0-alpha.8", 2)):
+        for active, count in (("0.53.0", 1), ("0.51.0", 2), ("2.0.0-alpha.8", 2)):
             with patch.object(check_fdl, "tag", return_value="cli-v" + active), patch.object(
                 check_fdl, "problems", return_value=[]
             ) as check:
@@ -115,8 +125,9 @@ class VersionTest(unittest.TestCase):
     def test_isolated_wheel_and_schema(self):
         from io import BytesIO
         path = self.root / "policy.json"
-        version = "0.52.0"
+        version = "0.53.0"
         self.policy["python_wheels"][version] = "b" * 64
+        self.policy["linux_x86_64"]["2.0.0-alpha.8"] = "a" * 64
         self.policy["default"] = "2.0.0-alpha.8"
         self.policy["staging_check"] = version
         path.write_text(json.dumps(self.policy))
@@ -137,7 +148,7 @@ class VersionTest(unittest.TestCase):
     def test_reject_damaged_artifacts_before_install(self):
         import subprocess
         script = (SCRIPTS / "install-fdl.sh").read_text()
-        for artifact, name in (("wheel", "fdl_cli-0.52.0-py3-none-any.whl"),
+        for artifact, name in (("wheel", "fdl_cli-0.53.0-py3-none-any.whl"),
                                ("tar", "fdl-x86_64-unknown-linux-gnu.tar.gz")):
             work = self.root / artifact
             work.mkdir()
@@ -145,7 +156,7 @@ class VersionTest(unittest.TestCase):
             local = script.replace("https://github.com/queria-io/fdl/releases/download/cli-v$FDL_VERSION",
                                    work.as_uri())
             result = subprocess.run(["bash", "-c", local], capture_output=True, env=dict(
-                os.environ, RUNNER_TEMP=str(work), FDL_VERSION="0.52.0", FDL_ARTIFACT=artifact,
+                os.environ, RUNNER_TEMP=str(work), FDL_VERSION="0.53.0", FDL_ARTIFACT=artifact,
                 FDL_SHA256="a" * 64, GITHUB_OUTPUT=str(work / "output")))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"FAILED", result.stdout)

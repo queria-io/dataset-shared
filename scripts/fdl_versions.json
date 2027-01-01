@@ -4,19 +4,17 @@
     "0.52.0": "2c8d827d9eda911a6e3a3088ab4ae33333e3f6f3f9c5cb1d5e1a35f844afa74e",
     "0.53.0": "ff380ab67c24c841745cf2010649de9aa70624ce70c6b96f142a541cf391c7af"
   },
-  "linux_x86_64": {
-    "2.0.0-alpha.8": "fd72e601743a460e693727ecf2524d2cfb6168d55d2a17cf36826fe3ee22d070",
-    "0.51.0": "fda9cb14bcba9e4626c010ba23ee7c7e176e60b2edc9373ef5ad7f16180826c6"
-  },
-  "default": "0.52.0",
-  "candidate": "0.52.0",
-  "staging_check": "0.52.0",
+  "linux_x86_64": {},
+  "default": "0.53.0",
+  "candidate": "0.53.0",
+  "staging_check": "0.53.0",
   "staging_versions": {
     "queria-io/dataset-calendar": "0.53.0",
     "queria-io/ontology": "0.53.0"
   },
   "repositories": {
-    "queria-io/dataset-positive-ryouritsu": {"version": "0.51.0", "parallel": true},
-    "queria-io/ontology": {"version": "0.51.0"}
+    "queria-io/dataset-positive-ryouritsu": {
+      "parallel": true
+    }
   }
 }
