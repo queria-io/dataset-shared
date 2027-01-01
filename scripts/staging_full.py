@@ -260,6 +260,8 @@ def run(binary, root, source, run_id):
                 store.rename(base / f"built-{step}")
                 shutil.copytree(restored, store)
             if selective:
+                # A fresh runner only receives the cached hashes and published files.
+                shutil.rmtree(root / ".fdl")
                 build(binary, root, store, name, set())
                 require(snapshot(store, package, name, identity, parent)[0] == commit,
                         "Unchanged build modified the commit")

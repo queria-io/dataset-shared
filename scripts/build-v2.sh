@@ -53,14 +53,14 @@ stop_if_superseded() {
         exit "$SUPERSEDED"
     fi
 }
-stop_if_superseded building
 
-rm -rf .fdl
-unset FDL_DBT_PREPARED
+unset FDL_DBT_PREPARED FDL_DBT_PENDING
 if [[ -n "${FDL_DBT_STATE_DIR:-}" && "${FDL_DBT_PREPARE:-}" == 1 && "$#" == 2 &&
       "$1" == python && "$2" == main.py ]]; then
-    mkdir -p .fdl
-    uv run python -c 'from main import prepare_inputs, inputs; from shared.scripts.dbt_select import prepare; prepare_inputs(); prepare(inputs())'
+    pending_dir="$(mktemp -d)"
+    trap 'rm -rf "$pending_dir"' EXIT
+    export FDL_DBT_PENDING="$pending_dir/inputs.json"
+    uv run --frozen python -c 'from main import prepare_inputs, inputs; from shared.scripts.dbt_select import prepare; prepare_inputs(); prepare(inputs())'
     export FDL_DBT_PREPARED=1
     if "$build_python" -Es "$here/dbt_select.py" check; then
         echo "dbt and FDL skipped: inputs and published commit match"
@@ -72,6 +72,17 @@ if ! "$build_python" -I -c 'from fdl.build import start, same_contents, freeze';
     exit 2
 fi
 version="$("$FDL_V2" --version)"
+stop_if_superseded building
+rm -rf .fdl
+if [[ -n "${FDL_DBT_PENDING:-}" ]]; then
+    mkdir .fdl
+    if [[ -f "$FDL_DBT_PENDING" ]]; then
+        mv "$FDL_DBT_PENDING" .fdl/dbt-inputs.json
+    fi
+    unset FDL_DBT_PENDING
+    rmdir "$pending_dir"
+    trap - EXIT
+fi
 # New data files and the files that fdl commits. Kept if the build fails.
 FDL_SOURCE="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fdl-source.XXXXXX")"
 export FDL_SOURCE

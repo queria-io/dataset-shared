@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-PENDING = Path(".fdl/dbt-inputs.json")
+PENDING = Path(os.environ.get("FDL_DBT_PENDING", ".fdl/dbt-inputs.json"))
 PARENT = Path(".fdl/parent.json")
 
 
