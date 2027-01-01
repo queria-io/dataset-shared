@@ -234,6 +234,10 @@ def main():
     require(env["GITHUB_REPOSITORY_ID"] == repo_id, "Wrong repository ID")
     source = json.loads((Path("source") / path).read_bytes())
     require(source["name"] == name and str(UUID(manifests.dataset_id(source))) == manifests.dataset_id(source), "Wrong package")
+    if env.get("STG_FULL_BUILD") == "true" and name in ("calendar", "vocabulary"):
+        from staging_full import run
+        return run(Path(sys.argv[1]).resolve(), (Path("source") / path).resolve().parent,
+                   source, env["GITHUB_RUN_ID"])
     check(Path(sys.argv[1]).resolve(), staging_source(source), env["GITHUB_RUN_ID"] + "-" + env["GITHUB_RUN_ATTEMPT"])
 
 

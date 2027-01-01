@@ -190,7 +190,7 @@ jobs:
       id-token: write
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 10
+    timeout-minutes: 30
     concurrency:
       group: staging-publish-${{ github.repository_id }}
       cancel-in-progress: false
@@ -211,7 +211,7 @@ jobs:
           path: source
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /datapackage.json
+            ${{ vars.STG_FULL_BUILD == 'true' && github.repository != 'queria-io/dataset-insee' && '/*' || '/datapackage.json' }}
             /dataset/datapackage.json
             /data_elements.csv
       - uses: actions/checkout@v5
@@ -233,6 +233,7 @@ jobs:
         run: bash shared/scripts/install-fdl.sh
       - name: Create, publish twice and verify the staging dataset
         env:
+          STG_FULL_BUILD: ${{ vars.STG_FULL_BUILD }}
           STG_ACCESS_CLIENT_ID: ${{ secrets.STG_ACCESS_CLIENT_ID }}
           STG_ACCESS_CLIENT_SECRET: ${{ secrets.STG_ACCESS_CLIENT_SECRET }}
           FDL_BINARY: ${{ steps.staging-binary.outputs.path }}

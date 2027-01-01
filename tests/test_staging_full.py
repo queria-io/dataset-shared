@@ -1,0 +1,67 @@
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import duckdb
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import staging_full as full
+
+
+class FullBuildTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+
+    def test_build_receives_no_credentials(self):
+        with patch.dict(os.environ, {"PATH": "/bin", "HOME": "/tmp", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "test",
+                                     "STG_ACCESS_CLIENT_SECRET": "test", "FDL_REMOTE": "https://data.queria.io/",
+                                     "AWS_SECRET_ACCESS_KEY": "test"}, clear=True), \
+                patch.object(full.subprocess, "run") as run:
+            full.build(Path("/bin/fdl"), self.root, self.root / "store", "calendar_full_1")
+        self.assertEqual(run.call_args.args[0], ["bash", "scripts/build.sh"])
+        for call in run.call_args_list:
+            env = call.kwargs["env"]
+            self.assertNotIn("test", env.values())
+            self.assertEqual(env["FDL_REMOTE"], full.DATA + "calendar_full_1/")
+            self.assertEqual(env["FDL_V2_STORE"], str(self.root / "store"))
+
+    def test_delta_includes_all_values_and_duplicates(self):
+        def files(name, values):
+            path = str(self.root / (name + ".parquet"))
+            with duckdb.connect() as db:
+                db.execute(f"COPY (SELECT * FROM (VALUES {values}) t(name, v)) TO ? (FORMAT PARQUET)", [path])
+            return [path]
+
+        old = files("old", "('ward', 1), ('x', 2), ('x', 2)")
+        new = files("new", "('x', 2), ('x', 2)")
+        bad = files("bad", "('x', 2), ('x', 3)")
+        before = {"terms.data_elements": old, "terms.identifiers": new}
+        after = before | {"terms.data_elements": new}
+        full.verify(before, after)
+        for table in before:
+            with self.assertRaisesRegex(RuntimeError, "Wrong delta"):
+                full.verify(before, after | {table: bad})
+        with self.assertRaisesRegex(RuntimeError, "Wrong tables"):
+            full.verify(before, {"terms.data_elements": new})
+
+    def test_readback_before_index_and_skip_unchanged(self):
+        store = self.root / "store"
+        (store / "commits").mkdir(parents=True)
+        for key in ("data", "commits/HEAD", "datapackage.json"):
+            (store / key).write_bytes(b"one")
+        remote = {}
+        with patch.object(full.publish_v2, "client") as client, patch.object(full.publish_v2, "storage") as storage:
+            s3 = Mock()
+            client.return_value = (s3, "bucket", "")
+            s3.put_object.side_effect = lambda **kw: remote.update({kw["Key"]: kw["Body"]})
+            storage.return_value = (remote.get,)
+            full.transfer({}, store, self.root / "first")
+            self.assertEqual(list(remote), ["data", "commits/HEAD", "datapackage.json"])
+            remote["data"] = b"corrupt"
+            (store / "datapackage.json").write_bytes(b"two")
+            with self.assertRaisesRegex(RuntimeError, "R2 object mismatch"):
+                full.transfer({}, store, self.root / "second", self.root / "first")
+            self.assertEqual(remote["datapackage.json"], b"one")

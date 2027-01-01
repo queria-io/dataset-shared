@@ -952,7 +952,22 @@ Calendar、Ontology、INSEE の各リポジトリで、Actions の「Verify stag
 3. 検証用に `queria/calendar_staging`、`queria/vocabulary_staging`、`queria/insee` をステージングで空けておく。
    Calendar と Ontology は検証用の名前と FDL ID を使う。通常のデータセットは上書きしない。
 
-### 確認できること
+### Calendar と Ontology の全表を検証する
+
+呼び出し側の Actions 変数 `STG_FULL_BUILD` を `true` にして、同じ手動ジョブを開始する。
+確認後に変数を削除すると、次回は下記の少量データの検証に戻る。INSEE は対象外。
+新しい実行ごとに非公開の `calendar_full_<run_id>` または `vocabulary_full_<run_id>` を作る。
+同じ名前が既にあれば停止する。再度作成するときは新しい手動実行を開始する。
+
+- 検証用コピーのパッケージ名、ID と dbt のカタログ名を合わせ、Python 版 FDL 0.53.0 と
+  通常の `scripts/build.sh` で全表を作る。ビルドに認証情報は渡さない。
+- `FDL_V2_STORE` に生成したファイルをステージング専用の一時認証情報で R2 に転送する。
+  ファイルをすべて読み戻し、コミットを公開 API に登録して照合する。
+- 読み戻した初版から再ビルドする。作業コピーのモデルで Calendar は 2027-12-31、
+  Ontology は `ward` だけを除く。公開済みの初版を親としていることと、Iceberg のファイル一覧、
+  Parquet のハッシュ、列名、型、重複を含む全行を確認する。検証結果は非公開のまま残る。
+
+### 少量データで確認できること
 
 - 組織のサービスアカウントで交換し、初回は非公開のデータセットを新規作成する。
   再実行では同名の作成エラーだけを許し、既存の非公開データセットを確認する。
