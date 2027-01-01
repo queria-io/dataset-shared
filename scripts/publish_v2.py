@@ -11,6 +11,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -389,6 +390,44 @@ def aws(folder, dataset, auth):
     }
 
 
+def scan_settings(root, *, initial):
+    """Budget DuckDB buffers and stage a complete remote scan only when it fits."""
+    import duckdb
+
+    env = {"FDL_SCAN_MEMORY_MIB": "3072"}
+    catalog = root / "metadata.db"
+    if not initial or not catalog.is_file():
+        return env
+
+    # Count active data and delete objects. Include hidden and local tables for
+    # a conservative estimate. FDL checks complete remote coverage itself.
+    try:
+        with duckdb.connect(str(catalog), read_only=True) as db:
+            size, invalid = db.execute("""
+                SELECT sum(file_size_bytes),
+                       count(*) FILTER (WHERE file_size_bytes IS NULL OR file_size_bytes < 0)
+                FROM (
+                    SELECT file_size_bytes FROM ducklake_data_file WHERE end_snapshot IS NULL
+                    UNION ALL
+                    SELECT file_size_bytes FROM ducklake_delete_file WHERE end_snapshot IS NULL
+                )
+            """).fetchone()
+        if invalid or not size:
+            return env
+        free = shutil.disk_usage(root).free
+    except (duckdb.Error, OSError):
+        print("FDL: cannot estimate staging space, scanning from the store")
+        return env
+
+    # DuckDB spills beside the working directory. Reserve at least 4 GiB
+    # and half the input size on the same filesystem before making a copy.
+    required = size + max(4 * 1024**3, (size + 1) // 2)
+    if free >= required:
+        env["FDL_SCAN_TEMP_DIR"] = str(root.resolve())
+    print(f"FDL: scan staging eligible={free >= required}, free={free}, required={required} bytes")
+    return env
+
+
 def publish(root, binary, remote, dataset, name, version, store, parent, documents, settings, *, previous=None):
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
@@ -418,7 +457,8 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
         package.write_text(json.dumps(upstreams.named(config, used, lock)))
     if lock:
         manifests.name_schemas(root)
-    fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"])
+    fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"],
+        **scan_settings(root, initial=not parent))
     commit = (root / ".fdl/HEAD").read_text().strip()
     folder = root / ".fdl/commits" / commit
     manifest = json.loads((folder / "datapackage.json").read_bytes())

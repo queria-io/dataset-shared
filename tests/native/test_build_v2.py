@@ -174,6 +174,9 @@ class StoreTest(Folder):
             config = Path(host.settings["AWS_CONFIG_FILE"]).read_text()
         self.assertIn('"credentials" "queria/a"', config)
         lock, pin, *others = [c.kwargs["env"] for c in run.call_args_list]
+        self.assertEqual(others[0]["FDL_SCAN_MEMORY_MIB"], "3072")
+        for env in (lock, pin, others[1]):
+            self.assertNotIn("FDL_SCAN_MEMORY_MIB", env)
         for env in (lock, pin):
             self.assertFalse({"FDL_TOKEN", "AWS_CONFIG_FILE"} & env.keys())
         for env in others:
