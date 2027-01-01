@@ -237,15 +237,24 @@ jobs:
           pid=$!
           fetch_tree "$SOURCE" "$GITHUB_REPOSITORY" "$SOURCE_REF"
           wait "$pid"
-          if [[ "$DEST" == dataset/shared && ( ! -d dataset || -L dataset ) ]]; then
-            echo "Expected a dataset directory"
-            exit 1
+          root=$(dirname "$DEST")
+          [[ "$(realpath -e -- "$root")" == "$(realpath -ms -- "$root")" ]] || exit 1
+          if [[ "$SOURCE" == . ]]; then
+            # A manual run may have advanced since dispatch. Never install a
+            # speculative main checkout over an undeclared or legacy dataset.
+            if [[ ! -f "$root/datapackage.json" || -f "$root/tabledoc.yml" ||
+                  ! -f "$root/scripts/inputs.json" || -L "$root/scripts/inputs.json" ]] ||
+               ! git ls-files --error-unmatch -- "$root/scripts/inputs.json" >/dev/null; then
+              echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           if [[ -e "$DEST" || -L "$DEST" ]]; then
             echo "Expected an unused shared directory"
             exit 1
           fi
           mv "$tmp" "$DEST"
+          echo "installed=true" >> "$GITHUB_OUTPUT"
           echo "commit=$(git -C "$SOURCE" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "checkout_ms $(( $(date +%s%3N) - start ))"
       - uses: actions/checkout@v5
@@ -381,16 +390,32 @@ jobs:
       # 交換できなければビルドは止まる。permissions をここに書くと、渡していない
       # 呼び出し側の run が起動時に落ちるので書かない
     steps:
-      # Only public main pilots on fresh hosted runners. Preserve the stable rollout.
+      # The public URL is only a hint. Recheck the exact tree selected by Git.
+      - name: Look for a public input declaration
+        id: hint
+        if: >-
+          github.repository_owner == 'queria-io' && github.event.repository.private == false &&
+          github.ref == 'refs/heads/main' && (!vars.SHARED_REF || vars.SHARED_REF == 'main') &&
+          vars.FDL_DBT_SELECTIVE != 'false' && inputs.runs-on == 'ubuntu-latest' &&
+          !inputs.directory && !inputs.city_steps && !inputs.allow_empty && !inputs.push_version &&
+          !inputs.prepare && !inputs.mode && !inputs.node_version && !inputs.edinet_recovery &&
+          !inputs.changed_only && !inputs.changed_directories && !inputs.allow_shrink && !vars.FDL_ALLOW_SHRINK
+        env:
+          ROOT: ${{ inputs.working_directory }}
+          HAS_OVERRIDES: ${{ secrets.DATASET_ENV != '' }}
+        run: |
+          [[ "$HAS_OVERRIDES" == false ]] || exit 0
+          [[ -z "$ROOT" || "$ROOT" =~ ^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$ ]] || exit 0
+          path="${ROOT:+$ROOT/}scripts/inputs.json"
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
+          status=$(curl -q -sI --max-time 3 -o /dev/null -w '%{http_code}' \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/$path") || exit 0
+          if [[ "$status" == 200 ]]; then echo "found=true" >> "$GITHUB_OUTPUT"; fi
       - name: Fetch both public repositories for production
         id: parallel
-        if: >-
-          github.ref == 'refs/heads/main' && vars.SHARED_REF == 'main' &&
-          inputs.runs-on == 'ubuntu-latest' && !inputs.directory &&
-          (!inputs.working_directory || (github.repository_id == '1430566541' && inputs.working_directory == 'dataset')) &&
-          contains(fromJSON('["1188632800","1430566541","1187700370","1430381235"]'), github.repository_id)
+        if: steps.hint.outputs.found == 'true'
         env:
-          DEST: ${{ inputs.working_directory == 'dataset' && 'dataset/shared' || 'shared' }}
+          DEST: ${{ inputs.working_directory && format('{0}/shared', inputs.working_directory) || 'shared' }}
           SOURCE: .
           SOURCE_REF: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref || github.sha }}
         run: *parallel_checkout
@@ -412,14 +437,22 @@ jobs:
       # dataset-shared で動くか」)。リポジトリの変数 SHARED_REF があれば、そのブランチを使う
       - name: Choose the commit of dataset-shared
         id: shared
-        if: steps.parallel.outcome != 'success'
+        if: steps.parallel.outputs.installed != 'true'
         env:
           SHARED_REF: ${{ vars.SHARED_REF }}
+          ROOT: ${{ inputs.working_directory || '.' }}
+          ELIGIBLE: ${{ steps.hint.outputs.eligible }}
         run: |
           case "$GITHUB_REPOSITORY" in
             queria-io/dataset-gtfs-data|queria-io/dataset-jgrants|queria-io/dataset-wikipedia) ref=main ;;
             *) ref=stable ;;
           esac
+          # A failed HEAD or a new declaration must still work on the serial path.
+          if [[ "$ELIGIBLE" == true && -f "$ROOT/datapackage.json" && ! -f "$ROOT/tabledoc.yml" &&
+                -f "$ROOT/scripts/inputs.json" && ! -L "$ROOT/scripts/inputs.json" ]] &&
+             git ls-files --error-unmatch -- "$ROOT/scripts/inputs.json" >/dev/null; then
+            ref=main
+          fi
           ref="${SHARED_REF:-$ref}"
           # stable がまだ無い間は main を使う。読めないときは止める
           found="$(git ls-remote https://github.com/queria-io/dataset-shared.git "refs/heads/$ref")"
@@ -428,7 +461,7 @@ jobs:
 
       # ビルドが使うスクリプト・Python・dbt のマクロ
       - uses: actions/checkout@v5
-        if: steps.parallel.outcome != 'success'
+        if: steps.parallel.outputs.installed != 'true'
         with:
           repository: queria-io/dataset-shared
           ref: ${{ steps.shared.outputs.ref }}

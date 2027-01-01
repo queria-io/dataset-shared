@@ -212,6 +212,13 @@ dbt のテスト・docs と FDL の起動を省きます。
 
 リポジトリ内のファイルだけで作る場合は `"https": []` とします。
 `git` は必ず true にします。専用の Python 関数、共通側のデータセット登録、Actions 変数の追加は不要です。
+通常の公開時は、組織の公開リポジトリの main で `ubuntu-latest` を使う場合、入力の宣言があると
+データセットと dataset-shared の main を同時に取得します。これにより、宣言の追加後は
+共通スクリプトも main に追従します。明示した `SHARED_REF` は優先され、main 以外なら従来の順に取得します。
+宣言の有無は公開 URL の HEAD で先に確認し、実際に取得した Git ツリーで再確認します。
+HEAD が失敗した場合も順に取得して宣言を確認します。配布元の確認に失敗した場合は省略しません。
+`FDL_DBT_SELECTIVE=false` で無効化できます。特殊な実行オプションや環境変数の上書きを使う場合は対象外です。
+
 既存の Calendar と Ontology では宣言ファイルがない間だけ従来の判定を使います。
 
 この宣言は入力をすべて列挙したという約束です。Python、SQL、マクロ、上流データ、実行日時や
@@ -441,6 +448,7 @@ ingest_white_papers("cao", PAPERS, user_agent=USER_AGENT, max_minutes=60)
 データセットによって次のブランチを `shared/` に checkout する。各リポで固定を上げる作業は無い。
 
 - `dataset-gtfs-data`・`dataset-jgrants`・`dataset-wikipedia`（毎日ビルドし、ふだん失敗しないもの）は `main`。マージした変更を先に試す
+- [入力の宣言](#入力の宣言)を使う公開データセットの通常の Apply は、並列取得の対象なら `main`。
 - ほかのデータセットは `stable`。`promote.yml` が 6 時間ごとに、上の 3 つの最新のビルド（スケジュールか手動）がすべて成功していれば、
   そのすべてが使った main のコミットまで `stable` を進める。1 つでも失敗していれば進めない（`scripts/promote.py`）
 - 急いで全体に出す直しは、Promote を手動で実行し、`sha` に main のコミットを渡す
@@ -1090,12 +1098,10 @@ FDL のインストールはジョブ開始時の1回です。別ランナーへ
 | `prefetch-123` | 並列 | curl で3ファイルを並列取得（新形式を予測） |
 | `fast-123` | 並列 | `prefetch-123` と同じ照合で、2つのリポジトリも同時取得 |
 
-Calendar・Ontology・郵便番号・IMI の公開リポジトリで比較できます。本番では
-`SHARED_REF=main` の通常の Ubuntu ホステッドランナーで、main の処理だけが対象です。
-Ontology は `dataset/shared`、ほかはルート直下の `shared` に配置します。
-手動と定期実行は取得時の main、push は実行を起こしたコミットを使います。
-`stable` とその他の参照は既存の checkout を使います。
-Compare public checkouts では認証情報や公開処理を使わず、取得前後の時間と Git のツリーを比較できます。
+認証を伴うステージングの比較は Calendar・Ontology・郵便番号・IMI に限定しています。
+入力の宣言によってステージングの書き込み権限が増えることはありません。
+Compare public checkouts の declared ジョブでは、固定した実データの例をランナー内の
+一時ストアにビルドし、同一入力時の省略と SQL 変更時の判定を検証します。リモートには公開しません。
 
 ログの `replay_ms` は処理名と経過ミリ秒です。並列区間は重なるので全体は `total` で比較します。
 `storage` は一覧、目録、HEAD の順で検証します。curl 経路の認証情報は標準入力だけで渡します。
