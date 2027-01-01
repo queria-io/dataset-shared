@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - repository: deflator
-            sha: 18b9fcb0e085ddc96250e8af296fea1e764cbe83
+            sha: 453531aef2a5adc67128f30758985bc6829e1ecf
           - repository: dataset-area-classification
             sha: 8d00d939552e93fbb42f0f37fc491e18144b42c9
           - repository: dataset-world-area-profile
