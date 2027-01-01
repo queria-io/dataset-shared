@@ -218,6 +218,7 @@ jobs:
         id: parallel
         if: inputs.staging_inputs && startsWith(vars.STG_INPUT_CACHE_RUN, 'fast-')
         env:
+          DEST: shared
           SOURCE: source
           SOURCE_REF: ${{ github.sha }}
         run: &parallel_checkout |
@@ -236,11 +237,15 @@ jobs:
           pid=$!
           fetch_tree "$SOURCE" "$GITHUB_REPOSITORY" "$SOURCE_REF"
           wait "$pid"
-          if [[ -e shared || -L shared ]]; then
+          if [[ "$DEST" == dataset/shared && ( ! -d dataset || -L dataset ) ]]; then
+            echo "Expected a dataset directory"
+            exit 1
+          fi
+          if [[ -e "$DEST" || -L "$DEST" ]]; then
             echo "Expected an unused shared directory"
             exit 1
           fi
-          mv "$tmp" shared
+          mv "$tmp" "$DEST"
           echo "commit=$(git -C "$SOURCE" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "checkout_ms $(( $(date +%s%3N) - start ))"
       - uses: actions/checkout@v5
@@ -381,9 +386,11 @@ jobs:
         id: parallel
         if: >-
           github.ref == 'refs/heads/main' && vars.SHARED_REF == 'main' &&
-          inputs.runs-on == 'ubuntu-latest' && !inputs.working_directory && !inputs.directory &&
+          inputs.runs-on == 'ubuntu-latest' && !inputs.directory &&
+          (!inputs.working_directory || (github.repository_id == '1430566541' && inputs.working_directory == 'dataset')) &&
           contains(fromJSON('["1188632800","1430566541","1187700370","1430381235"]'), github.repository_id)
         env:
+          DEST: ${{ inputs.working_directory == 'dataset' && 'dataset/shared' || 'shared' }}
           SOURCE: .
           SOURCE_REF: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref || github.sha }}
         run: *parallel_checkout

@@ -1091,7 +1091,8 @@ FDL のインストールはジョブ開始時の1回です。別ランナーへ
 | `fast-123` | 並列 | `prefetch-123` と同じ照合で、2つのリポジトリも同時取得 |
 
 Calendar・Ontology・郵便番号・IMI の公開リポジトリで比較できます。本番では
-`SHARED_REF=main` の通常の Ubuntu ホステッドランナーで、ルート直下の main の処理だけが対象です。
+`SHARED_REF=main` の通常の Ubuntu ホステッドランナーで、main の処理だけが対象です。
+Ontology は `dataset/shared`、ほかはルート直下の `shared` に配置します。
 手動と定期実行は取得時の main、push は実行を起こしたコミットを使います。
 `stable` とその他の参照は既存の checkout を使います。
 Compare public checkouts では認証情報や公開処理を使わず、取得前後の時間と Git のツリーを比較できます。

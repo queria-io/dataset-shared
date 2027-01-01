@@ -44,18 +44,25 @@ jobs:
         if: matrix.method == 'serial'
         with:
           ref: main
-          path: shared
+          path: ${{ matrix.repository == 'ontology' && 'source/dataset/shared' || 'source/shared' }}
           persist-credentials: false
       - name: Fetch in parallel
         if: matrix.method == 'parallel'
-        run: SOURCE=source GITHUB_REPOSITORY="$REPO" bash "$RUNNER_TEMP/fetch.sh"
+        run: |
+          mkdir source
+          cd source
+          dest=shared
+          if [[ "$REPO" == queria-io/ontology ]]; then dest=dataset/shared; fi
+          DEST="$dest" SOURCE=. GITHUB_REPOSITORY="$REPO" bash "$RUNNER_TEMP/fetch.sh"
       - name: Verify checkouts
         run: |
           test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
-          for repo in source shared; do
+          root=source
+          if [[ "$REPO" == queria-io/ontology ]]; then root=source/dataset; fi
+          for repo in source "$root/shared"; do
             git -C "$repo" rev-parse HEAD 'HEAD^{tree}'
             git -C "$repo" diff --exit-code HEAD --quiet
             test -z "$(git -C "$repo" config --local --name-only --get-regexp 'extraheader' || true)"
           done
-          test -f source/scripts/inputs.json
-          test -f shared/scripts/r2_preflight.py
+          test -f "$root/scripts/inputs.json"
+          test -f "$root/shared/scripts/r2_preflight.py"
