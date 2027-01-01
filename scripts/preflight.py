@@ -8,6 +8,7 @@ import subprocess
 from urllib.request import urlopen
 
 import dbt_select as dbt
+import declared_inputs
 import publish_v2
 
 # Only reviewed input generators. A new main.py must run normally until its
@@ -78,6 +79,17 @@ def matches(name, key, latest):
 
 def main():
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
+    if declared_inputs.CONFIG.is_file():
+        inputs = declared_inputs.external_digest()
+        key = declared_inputs.fingerprint(os.environ["GITHUB_REPOSITORY"], name,
+                                          os.environ["FDL_SHA256"], inputs)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+            print("input_key=" + key, file=outputs)
+            print("external=" + inputs, file=outputs)
+            if declared_inputs.matches(key, name, remote_commit):
+                print("Declared inputs and published commit match. Skipping setup and build.")
+                print("skip=true", file=outputs)
+        return
     key = fingerprint(os.environ["GITHUB_REPOSITORY"], name, os.environ["FDL_SHA256"])
     if not key:
         return
