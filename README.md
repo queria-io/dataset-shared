@@ -394,7 +394,9 @@ jobs:
       DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
 ```
 
-`secrets: inherit` は使わない。inherit はリポジトリのシークレットを全部渡すので、使うものだけを明示的に渡す。取得元の API キー（`ESTAT_API_KEY`・`REINFOLIB_API_KEY`・`EDINET_API_KEY`・`GBIZINFO_API_TOKEN`・`HOUJIN_BANGOU_APP_ID`・`FOURSQUARE_TOKEN`・`QUERIA_API_KEY`）は、使うデータセットだけが追加する。この一覧に無い環境変数は、呼び出し側が secret `DATASET_ENV` に `KEY=VALUE` を 1 行に 1 つ書いて渡す（Build and push の手順だけで使える。値はログで伏せる）。
+ジオコーディングは `shared.scripts.queria_token.geocoder_token()` をバッチの送信直前に呼ぶ。登録済みの main の Sync で GitHub OIDC を 15 分有効なトークンに交換する。残り 90 秒から再取得し、交換に失敗したら停止する。ローカル実行時だけ環境変数 `QUERIA_API_KEY` を使う。
+
+`secrets: inherit` は使わない。inherit はリポジトリのシークレットを全部渡すので、使うものだけを明示的に渡す。取得元の API キー（`ESTAT_API_KEY`・`REINFOLIB_API_KEY`・`EDINET_API_KEY`・`GBIZINFO_API_TOKEN`・`HOUJIN_BANGOU_APP_ID`・`FOURSQUARE_TOKEN`）は、使うデータセットだけが追加する。この一覧に無い環境変数は、呼び出し側が secret `DATASET_ENV` に `KEY=VALUE` を 1 行に 1 つ書いて渡す（Build and push の手順だけで使える。値はログで伏せる）。
 
 手元で流すときは `FDL_TOKEN` か `queria login` を使います。
 
@@ -482,8 +484,7 @@ jobs:
 
 自治体の main の `sync.yml` で `city_steps: true` を渡すと、1〜10 件の `cities/`・`prefectures/` の
 ディレクトリを入力順に `Apply target 1` から `Apply target 10` までのステップで処理する。
-指定する入力は `directory` と `timeout_minutes: 180`、`city_steps` に限る。ビルドには
-`QUERIA_API_KEY` のみを渡せる。通常の失敗では残りを続け、取消や後続への引き継ぎでは残りを実行しない。
+指定する入力は `directory` と `timeout_minutes: 180`、`city_steps` に限る。通常の失敗では残りを続け、取消や後続への引き継ぎでは残りを実行しない。
 番号だけでは対象は決まらないため、元の組の順序と対応させる。既定は一括実行のまま。
 
 API のコードなど、データセット以外のものと同じリポジトリにデータセットを 1 つずつ置くリポは、データセットのディレクトリを

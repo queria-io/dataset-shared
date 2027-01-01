@@ -74,5 +74,46 @@ class TokenTest(unittest.TestCase):
             self.assertEqual(queria_token.main([]), 1)
 
 
+class GeocoderTest(unittest.TestCase):
+    def setUp(self):
+        for patcher in (
+            mock.patch.dict("os.environ", {"GITHUB_ACTIONS": "true", "QUERIA_API_KEY": "personal"}, clear=True),
+            mock.patch.object(queria_token, "_geocoder_cache", None),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_parallel_and_refresh(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        url = "https://queria.io/api/oidc/github/geocoder"
+        answers = [{"access_token": "qb_" + v, "expires_in": 900, "token_type": "Bearer"} for v in "ab"]
+        with mock.patch.object(queria_token, "_github_oidc_token", return_value="jwt") as oidc, \
+                mock.patch.object(queria_token, "_post", side_effect=answers) as post, \
+                mock.patch.object(queria_token.time, "monotonic", return_value=100) as clock:
+            with ThreadPoolExecutor(8) as pool:
+                self.assertEqual(list(pool.map(lambda _: queria_token.geocoder_token(), range(20))), ["qb_a"] * 20)
+            oidc.assert_called_once_with(url)
+            post.assert_called_once_with(url, {"token": "jwt"})
+            clock.return_value = 910
+            self.assertEqual(queria_token.geocoder_token(), "qb_b")
+            self.assertEqual(post.call_count, 2)
+
+    def test_no_fallback(self):
+        with self.assertRaisesRegex(RuntimeError, "id-token"):
+            queria_token.geocoder_token()
+        with mock.patch.object(queria_token, "_github_oidc_token", return_value="jwt"), \
+                mock.patch.object(queria_token, "_post", side_effect=[OSError("jwt"), {}, {
+                    "access_token": "personal", "expires_in": 900, "token_type": "Bearer",
+                }]):
+            for _ in range(3):
+                with self.assertRaisesRegex(RuntimeError, "^Geocoder token exchange failed$"):
+                    queria_token.geocoder_token()
+
+    def test_local(self):
+        with mock.patch.dict("os.environ", {"QUERIA_API_KEY": "local"}, clear=True):
+            self.assertEqual(queria_token.geocoder_token(), "local")
+
+
 if __name__ == "__main__":
     unittest.main()
