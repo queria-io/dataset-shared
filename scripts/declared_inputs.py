@@ -169,18 +169,24 @@ def upstream_commit(dataset, deadline):
     seconds = deadline - time.monotonic()
     if seconds <= 0:
         raise ValueError("input budget exceeded")
+    url = f"https://data.queria.io/datasets/{dataset}/metadata.db"
+    pin = os.getenv("FDL_STAGE_E_STAT") if os.getenv("FDL_V2_STORE") and dataset == "queria/e_stat" else None
+    if pin:
+        url += "?v=" + str(UUID(pin))
     response = subprocess.check_output([
         "curl", "-q", "--silent", "--fail", "--globoff", "--proto", "=https",
         "--head", "--header", "Cache-Control: no-cache", "--max-time", str(seconds),
         "--write-out", "%{http_code}", "--",
-        f"https://data.queria.io/datasets/{dataset}/metadata.db",
+        url,
     ], env={"PATH": os.environ["PATH"]}, timeout=seconds + 1)
     block = response[:-3].strip().split(b"\r\n\r\n")[-1]
     versions = BytesParser().parsebytes(block.partition(b"\n")[2]).get_all("FDL-Version", [])
     if (response[-3:] != b"200" or len(versions) != 1
             or str(UUID(versions[0])) != versions[0] or not UUID(versions[0]).int):
         raise ValueError("unverified upstream commit")
-    print(f"Upstream {dataset} verified (HEAD).")
+    if pin and versions[0] != pin:
+        raise ValueError("unexpected staging catalog")
+    print(f"Upstream {dataset} verified (HEAD): {versions[0]}")
     return versions[0]
 
 
