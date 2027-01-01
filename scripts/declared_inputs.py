@@ -1,0 +1,134 @@
+"""Opt-in input contract for a single native build, before uv is available."""
+
+import hashlib
+import ipaddress
+import json
+import os
+import re
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import dbt_select as dbt
+
+CONFIG = Path("scripts/inputs.json")
+LIMIT = 32 * 1024 * 1024
+
+
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate field")
+    return dict(pairs)
+
+
+def sources():
+    spec = json.loads(CONFIG.read_bytes(), object_pairs_hook=unique)
+    if (set(spec) != {"version", "git", "https"} or type(spec["version"]) is not int
+            or spec["version"] != 1 or spec["git"] is not True):
+        raise ValueError("expected version 1, git=true and https")
+    urls = spec["https"]
+    if (not isinstance(urls, list) or len(urls) > 12 or not all(isinstance(u, str) for u in urls)
+            or len(set(urls)) != len(urls)):
+        raise ValueError("expected up to 12 distinct URLs")
+    for url in urls:
+        host(url)
+    return urls
+
+
+def host(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.netloc != parsed.hostname
+            or parsed.fragment or not url.isascii() or not re.fullmatch(r"[a-z0-9.-]+", parsed.netloc)
+            or any(ord(c) <= 32 for c in url)):
+        raise ValueError("expected public HTTPS without credentials or fragment")
+    return parsed.hostname
+
+
+def download(url, budget, timeout):
+    # Pin a public address and reject redirects. No runner credentials or proxy.
+    domain = host(url)
+    address = socket.getaddrinfo(domain, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+    if not ipaddress.ip_address(address).is_global or ipaddress.ip_address(address).is_multicast:
+        raise ValueError("non-public address")
+    with tempfile.TemporaryDirectory() as folder:
+        file = Path(folder) / "body"
+        status = subprocess.check_output([
+            "curl", "-q", "--silent", "--fail", "--globoff", "--proto", "=https",
+            "--resolve", f"{domain}:443:{address}", "--max-time", str(timeout),
+            "--max-filesize", str(budget), "--output", str(file), "--write-out", "%{http_code}",
+            "--", url], env={"PATH": os.environ["PATH"]}, timeout=timeout + 1)
+        if status != b"200" or not 0 < file.stat().st_size <= budget:
+            raise ValueError("incomplete response")
+        return dbt.digest(file), file.stat().st_size
+
+
+def external():
+    budget, deadline = LIMIT, time.monotonic() + 30
+    hashes = {}
+    for url in sources():
+        seconds = int(deadline - time.monotonic())
+        if seconds <= 0 or budget <= 0:
+            raise ValueError("input budget exceeded")
+        hashes[url], size = download(url, budget, seconds)
+        budget -= size
+    return hashes
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def fingerprint(repo, name, wheel, inputs):
+    if not wheel or git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("expected a clean checkout and a wheel checksum")
+    git("ls-files", "--error-unmatch", str(CONFIG))
+    paths = dbt.build_files() | {Path("shared/scripts/declared_inputs.py"),
+                                 Path("shared/scripts/install-fdl.sh")}
+    paths.update(Path("shared").glob("*.py"))
+    paths.update(p for p in Path("shared/macros").rglob("*") if p.is_file())
+    files = {str(p): dbt.digest(p) for p in sorted(paths)}
+    data = [repo, name, git("rev-parse", "HEAD^{tree}"), wheel, files, inputs]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def state_path():
+    return Path(os.environ["FDL_INPUT_STATE"]) / "declared-v1.json"
+
+
+def matches(key, name, latest):
+    path = state_path()
+    if not path.is_file():
+        return False
+    cached = json.loads(path.read_bytes())
+    return (cached.get("fingerprint") == key and cached.get("name") == name
+            and str(UUID(cached["commit"])) == latest(name))
+
+
+def save():
+    # Only called after a full, successful native publish. Never bless a source
+    # that changed while the build was running.
+    if external_digest() != os.environ["FDL_INPUT_EXTERNAL"]:
+        raise ValueError("sources changed during build")
+    commit = (Path(os.environ["FDL_SOURCE"]) / ".fdl/HEAD").read_text().strip()
+    name = json.loads(Path("datapackage.json").read_bytes())["name"]
+    state = dict(name=name, commit=str(UUID(commit)), fingerprint=os.environ["FDL_INPUT_KEY"])
+    path = state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state))
+    tmp.replace(path)
+
+
+def external_digest():
+    return hashlib.sha256(json.dumps(external(), sort_keys=True).encode()).hexdigest()
+
+
+if __name__ == "__main__":
+    try:
+        save()
+    except Exception as error:
+        print(f"Input state not saved ({type(error).__name__}).")

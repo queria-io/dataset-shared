@@ -374,8 +374,18 @@ jobs:
           FDL_V2_VERSION: ${{ vars.FDL_V2_VERSION }}
           FDL_V2_SHA256: ${{ vars.FDL_V2_SHA256 }}
         run: python3 "$SCRIPTS/fdl_versions.py"
+      - name: Locate dataset input declaration
+        id: declaration
+        if: vars.FDL_DBT_SELECTIVE != 'false' && steps.version.outputs.artifact == 'wheel' && !inputs.directory && !inputs.city_steps
+        working-directory: ${{ inputs.working_directory || '.' }}
+        run: |
+          if [[ -f scripts/inputs.json && -f datapackage.json && ! -f tabledoc.yml &&
+                -f shared/scripts/declared_inputs.py ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Restore dbt input hashes
-        if: vars.FDL_DBT_SELECTIVE == 'true' && !inputs.city_steps && !inputs.directory
+        if: (steps.declaration.outputs.enabled == 'true' || vars.FDL_DBT_SELECTIVE == 'true') && !inputs.city_steps && !inputs.directory
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/fdl-dbt-state
@@ -386,13 +396,15 @@ jobs:
       - name: Check inputs before setup
         id: preflight
         if: >-
-          vars.FDL_DBT_SELECTIVE == 'true' && steps.version.outputs.artifact == 'wheel' &&
+          (steps.declaration.outputs.enabled == 'true' || vars.FDL_DBT_SELECTIVE == 'true') &&
+          steps.version.outputs.artifact == 'wheel' &&
           steps.version.outputs.enabled == 'true' && !inputs.city_steps && !inputs.directory &&
           !inputs.allow_empty && !inputs.push_version && !inputs.prepare && !inputs.mode &&
           !inputs.node_version && !inputs.edinet_recovery && !inputs.changed_only &&
           !inputs.changed_directories && !inputs.allow_shrink && !vars.FDL_ALLOW_SHRINK
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
+          FDL_INPUT_STATE: ${{ runner.temp }}/fdl-dbt-state
           FDL_DBT_STATE_DIR: ${{ runner.temp }}/fdl-dbt-state
           FDL_SHA256: ${{ steps.version.outputs.sha256 }}
           HAS_OVERRIDES: ${{ secrets.DATASET_ENV != '' }}
@@ -562,6 +574,9 @@ jobs:
         if: inputs.city_steps == false && steps.preflight.outputs.skip != 'true'
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
+          FDL_INPUT_STATE: ${{ runner.temp }}/fdl-dbt-state
+          FDL_INPUT_KEY: ${{ steps.preflight.outputs.input_key }}
+          FDL_INPUT_EXTERNAL: ${{ steps.preflight.outputs.external }}
           FDL_DBT_FINGERPRINT: ${{ steps.preflight.outputs.fingerprint }}
           FDL_V2: ${{ steps.fdl-v2.outputs.path }}
           FDL_V2_READERS: ${{ steps.version.outputs.readers }}

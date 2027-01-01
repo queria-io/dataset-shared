@@ -62,7 +62,7 @@ if [[ -n "${FDL_DBT_STATE_DIR:-}" && "${FDL_DBT_PREPARE:-}" == 1 && "$#" == 2 &&
     export FDL_DBT_PENDING="$pending_dir/inputs.json"
     uv run --frozen python -c 'from main import prepare_inputs, inputs; from shared.scripts.dbt_select import prepare; prepare_inputs(); prepare(inputs())'
     export FDL_DBT_PREPARED=1
-    if "$build_python" -Es "$here/dbt_select.py" check; then
+    if [[ ! -f scripts/inputs.json ]] && "$build_python" -Es "$here/dbt_select.py" check; then
         echo "dbt and FDL skipped: inputs and published commit match"
         exit 0
     fi
@@ -179,4 +179,7 @@ build "$@"
 v2 publish --since "$before" -m "$(commit_message build "$(shared built_from.py trailer)")"
 if [ -n "${FDL_DBT_STATE_DIR:-}" ]; then
     python3 "$here/dbt_select.py" || echo "::warning::could not cache dbt inputs"
+fi
+if [[ -n "${FDL_INPUT_KEY:-}" && -n "${FDL_INPUT_STATE:-}" ]]; then
+    python3 -S "$here/declared_inputs.py" || echo "::warning::could not cache declared inputs"
 fi
