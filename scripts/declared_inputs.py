@@ -190,10 +190,17 @@ def upstream_commit(dataset, deadline):
     return versions[0]
 
 
-def external():
+def external(selected=None):
     budget, deadline = LIMIT, time.monotonic() + 30
     hashes = {}
     urls, datasets = sources()
+    import pinned_inputs
+    if pinned_inputs.declarations():
+        if datasets:
+            raise ValueError("declare dependencies only once")
+        hashes["dependencies"] = pinned_inputs.resolve(deadline)
+        if selected is not None:
+            selected.update(hashes["dependencies"])
     if datasets:
         with ThreadPoolExecutor(max_workers=4) as pool:
             checks = {d: pool.submit(upstream_commit, d, deadline) for d in datasets}
@@ -217,6 +224,8 @@ def fingerprint(repo, name, wheel, inputs):
     git("ls-files", "--error-unmatch", str(CONFIG))
     paths = dbt.build_files() | {Path("shared/scripts/declared_inputs.py"),
                                  Path("shared/scripts/install-fdl.sh")}
+    if "dependencies" in json.loads(Path("datapackage.json").read_bytes()):
+        paths.add(Path("shared/scripts/pinned_inputs.py"))
     paths.update(Path("shared").glob("*.py"))
     paths.update(p for p in Path("shared/macros").rglob("*") if p.is_file())
     files = {str(p): dbt.digest(p) for p in sorted(paths)}
@@ -252,8 +261,8 @@ def save():
     tmp.replace(path)
 
 
-def external_digest():
-    return hashlib.sha256(json.dumps(external(), sort_keys=True).encode()).hexdigest()
+def external_digest(selected=None):
+    return hashlib.sha256(json.dumps(external(selected), sort_keys=True).encode()).hexdigest()
 
 
 if __name__ == "__main__":

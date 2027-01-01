@@ -92,7 +92,14 @@ if [ -n "${FDL_CREATE:-}" ] && [ -z "${FDL_V2_STORE:-}" ]; then
 fi
 FDL_AUTHOR="${FDL_AUTHOR:-$(git config user.name || echo build)}"
 export FDL_AUTHOR
+if [[ -f scripts/inputs.json ]]; then
+    python3 -S "$here/pinned_inputs.py" prepare
+fi
 v2 start
+if [[ -f .fdl/input-catalogs/selection.json ]]; then
+    python3 -S "$here/pinned_inputs.py" materialize
+    export UPSTREAM_CATALOGS="$PWD/.fdl/input-catalogs"
+fi
 export FDL_WORKING="$PWD/.fdl/work.sqlite"
 export FDL_DATA_PATH="$FDL_SOURCE/tables/"
 QUERIA_USER_AGENT="${QUERIA_USER_AGENT:-queria-build/fdl-${version#fdl }}"
@@ -165,7 +172,7 @@ commit_message() {
 
 # A push that changed only the description or .github/ since the last build publishes the
 # new description on the data of the latest version (scripts/built_from.py).
-if [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
+if [ ! -f .fdl/input-catalogs/selection.json ] && [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
     echo "only the description or .github/ changed since the last build: not running the build"
     rm -f target/manifest.json
     if { [ ! -f dbt_project.yml ] || { uv run dbt deps --quiet && uv run dbt parse --quiet; }; } &&

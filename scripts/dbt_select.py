@@ -24,7 +24,8 @@ def snapshot(inputs):
     declaration = Path("scripts/inputs.json")
     if declaration.is_file():
         try:
-            if "upstreams" in json.loads(declaration.read_bytes()):
+            if ("upstreams" in json.loads(declaration.read_bytes())
+                    or json.loads(Path("datapackage.json").read_bytes()).get("dependencies")):
                 return None
         except (ValueError, TypeError, OSError):
             return None

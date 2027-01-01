@@ -50,6 +50,17 @@ class Files(unittest.TestCase):
 
 
 class CheckFdlTest(Files):
+    def test_pinned_inputs_on_older_schema(self):
+        self.write("scripts/inputs.json", '{"version":1,"git":true,"https":[]}')
+        doc = {"name": "sales", "dependencies": {"cao": "queria/cao@*"}}
+        self.write("datapackage.json", json.dumps(doc))
+        self.assertEqual(self.problems(), [])
+        self.write("datapackage.json", json.dumps(doc | {"typo": 1}))
+        self.assertTrue(self.problems())
+        doc["dependencies"]["cao"] = "queria/other@*"
+        self.write("datapackage.json", json.dumps(doc))
+        self.assertTrue(self.problems())
+
     def problems(self):
         return check_fdl.problems(self.root, SCHEMAS.__getitem__)
 

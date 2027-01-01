@@ -23,12 +23,12 @@ def verify(root):
     upstream.prepare(root, key, name)
     stage.commit(root)
     with tempfile.TemporaryDirectory() as tmp:
-        store = Path(tmp) / "store"
+        store = Path(tmp).resolve() / "store"
         store.mkdir()
         parent = None
         for phase in ("initial", "unchanged", "changed"):
             start = time.monotonic()
-            pin = upstream.AFTER if phase == "changed" else upstream.BEFORE
+            pin = upstream.catalog(root, phase)
             inputs = stage.preflight(root, store, phase, pin=pin)
             if inputs:
                 full.build(Path(os.environ["FDL_V2"]), root, store, name, inputs=inputs)

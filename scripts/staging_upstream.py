@@ -1,5 +1,6 @@
 """Replay two published e-Stat catalogs in a disposable staging checkout."""
 
+import json
 from pathlib import Path
 
 from staging_check import require
@@ -13,6 +14,14 @@ BEFORE = "01a2cedd-afc7-77d8-a39f-60c46a425089"
 AFTER = "01a2cf76-2812-778c-8f15-d4d618f6e60b"
 
 
+def catalog(root, phase):
+    if "dependencies" in json.loads((root / "datapackage.json").read_bytes()):
+        # Public FDL releases 1.10.2 and 1.11.0, not the legacy writer IDs.
+        return ("01a2cf8f-d7d3-7494-9d8b-9bb0a203de43" if phase == "changed"
+                else "01a2cadc-3a34-76e7-b44d-2f75cf00f948")
+    return AFTER if phase == "changed" else BEFORE
+
+
 def prepare(root: Path, package: str, name: str):
     # Both builds use exactly the same checkout. Only the e-Stat input varies.
     project = root / "dbt_project.yml"
@@ -20,6 +29,8 @@ def prepare(root: Path, package: str, name: str):
     for prefix in ("CREATE SCHEMA IF NOT EXISTS ", "CALL "):
         text = text.replace(prefix + package + ".", prefix + name + ".")
     project.write_text(text)
+    if "dependencies" in json.loads((root / "datapackage.json").read_bytes()):
+        return
     if package == "world_area_profile":
         path = root / "main.py"
         old = 'f"{UPSTREAM}/{name}/metadata.db"'

@@ -18,11 +18,11 @@ jobs:
       matrix:
         include:
           - repository: deflator
-            sha: 33bf7827c32fd3b6f1ec9eae734b8e326dabe939
+            sha: 453531aef2a5adc67128f30758985bc6829e1ecf
           - repository: dataset-area-classification
-            sha: 4c33d36caf99262775b5df9336440d7d322cf460
+            sha: 8d00d939552e93fbb42f0f37fc491e18144b42c9
           - repository: dataset-world-area-profile
-            sha: 7369718baa24a7db185d5a10093a2888fff72547
+            sha: 6fcdad002a243f5126ed3d89d182a78051ba8519
     steps:
       - uses: actions/checkout@v5
         with:
