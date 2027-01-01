@@ -35,7 +35,7 @@ def verify(source):
                 continue
             staging_full.build(Path(os.environ["FDL_V2"]), root, store, name, inputs=inputs)
             parent, files = staging_full.snapshot(store, key, name, identity, parent)
-            rows = duckdb.read_parquet(files[staging_inputs.TARGET[key]]).count("*").fetchone()[0]
+            rows = duckdb.read_parquet(files[staging_inputs.TARGET[key]]).count("*").fetchall()[0][0]
             if rows < 1 or (count is not None and rows != count - 1):
                 raise RuntimeError("Unexpected changed row count")
             count = rows
