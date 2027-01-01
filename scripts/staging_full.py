@@ -22,6 +22,8 @@ from published_snapshot import published_snapshot
 from staging_check import DATA, api, checked_dataset, exchange, require, store_for
 
 TABLES = {
+    "zipcode": {"addresses.postal_codes"},
+    "imi": {"vocabulary.terms", "vocabulary.source_files", "vocabulary.class_properties"},
     "calendar": {"calendar.day", "main.raw_holidays", "main.raw_kyureki"},
     "vocabulary": {"terms." + name for name in (
         "data_elements", "entities", "entity_forms", "entity_relations", "identifiers",
@@ -83,7 +85,7 @@ def change_input(path, package):
     path.write_bytes(data.replace(b"\n" + key, b"\n" + key + b"TEST-", 1))
 
 
-def build(binary, root, store, name, expected=None, *, metadata=False):
+def build(binary, root, store, name, expected=None, *, metadata=False, inputs=None):
     # Never pass GitHub OIDC, Access or storage credentials to dataset code.
     env = {key: os.environ[key] for key in ("HOME", "PATH", "RUNNER_TEMP", "SSL_CERT_FILE") if key in os.environ}
     env.update(FDL_V2=str(binary), FDL_V2_STORE=str(store), FDL_REMOTE=DATA + name + "/",
@@ -92,7 +94,10 @@ def build(binary, root, store, name, expected=None, *, metadata=False):
         subprocess.run([binary.parent / "python", "-I", "-c",
                         "from fdl.build import start, freeze, same_contents"], env=env, check=True)
     subprocess.run(["uv", "sync", "--python", "3.13", "--frozen"], cwd=root, env=env, check=True)
-    env["FDL_DBT_STATE_DIR"] = str(store.parent / "dbt-state")
+    if inputs:
+        env.update(inputs)
+    else:
+        env["FDL_DBT_STATE_DIR"] = str(store.parent / "dbt-state")
     start = time.monotonic()
     result = subprocess.run(["bash", "scripts/build.sh"], cwd=root, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)

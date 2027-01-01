@@ -3,6 +3,10 @@ name: Apply (reusable)
 on:
   workflow_call:
     inputs:
+      staging_inputs:
+        description: Check declared input downloads and publish real staging versions
+        type: boolean
+        default: false
       staging_full:
         description: Include all models and verify selective builds in staging
         type: boolean
@@ -207,6 +211,7 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           case "$GITHUB_REPOSITORY:$REPOSITORY_ID" in
             queria-io/dataset-calendar:1188632800|queria-io/ontology:1430566541|queria-io/dataset-insee:1515965534) ;;
+            queria-io/dataset-zipcode:1187700370|queria-io/dataset-imi:1430381235) test "${{ inputs.staging_inputs }}" = true ;;
             *) exit 1 ;;
           esac
       - uses: actions/checkout@v5
@@ -215,7 +220,7 @@ jobs:
           path: source
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            ${{ (inputs.staging_full || vars.STG_FULL_BUILD == 'true') && github.repository != 'queria-io/dataset-insee' && '/*' || '/datapackage.json' }}
+            ${{ (inputs.staging_inputs || inputs.staging_full || vars.STG_FULL_BUILD == 'true') && github.repository != 'queria-io/dataset-insee' && '/*' || '/datapackage.json' }}
             /dataset/datapackage.json
             /data_elements.csv
       - uses: actions/checkout@v5
@@ -247,6 +252,8 @@ jobs:
           fail-on-cache-miss: true
       - name: Create, update and verify the staging dataset
         env:
+          STG_INPUTS: ${{ inputs.staging_inputs }}
+          FDL_SHA256: ${{ steps.staging-version.outputs.sha256 }}
           STG_DBT_CACHE_RUN: ${{ inputs.staging_full && vars.STG_DBT_CACHE_RUN || '' }}
           STG_FULL_BUILD: ${{ inputs.staging_full && 'true' || vars.STG_FULL_BUILD }}
           STG_ACCESS_CLIENT_ID: ${{ secrets.STG_ACCESS_CLIENT_ID }}
@@ -262,7 +269,7 @@ jobs:
           key: stg-dbt-v1-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   sync:
-    if: ${{ !inputs.staging_check && !inputs.staging_full }}
+    if: ${{ !inputs.staging_check && !inputs.staging_full && !inputs.staging_inputs }}
     runs-on: ${{ inputs.runs-on }}
     outputs:
       # checkout が取ったコミット。checkout より前で落ちたら空

@@ -28,7 +28,7 @@ class StagingTest(unittest.TestCase):
         trigger = spec.get("on", spec.get(True))["workflow_call"]
         self.assertIs(trigger["inputs"]["staging_check"]["default"], False)
         self.assertIs(trigger["inputs"]["staging_full"]["default"], False)
-        self.assertEqual(spec["jobs"]["sync"]["if"], "${{ !inputs.staging_check && !inputs.staging_full }}")
+        self.assertEqual(spec["jobs"]["sync"]["if"], "${{ !inputs.staging_check && !inputs.staging_full && !inputs.staging_inputs }}")
         job = spec["jobs"]["staging"]
         self.assertEqual(job["if"], "inputs.staging_check")
         self.assertEqual(job["environment"], "staging")

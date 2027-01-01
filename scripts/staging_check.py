@@ -25,6 +25,10 @@ import queria_token
 
 API = "https://stg.queria.io/api"
 DATA = "https://data-stg.queria.io/datasets/queria/"
+INPUT_ONLY = {
+    "queria-io/dataset-zipcode": ("1187700370", "zipcode", "datapackage.json"),
+    "queria-io/dataset-imi": ("1430381235", "imi", "datapackage.json"),
+}
 SOURCES = {
     "queria-io/dataset-calendar": ("1188632800", "calendar", "datapackage.json"),
     "queria-io/ontology": ("1430566541", "vocabulary", "dataset/datapackage.json"),
@@ -228,12 +232,18 @@ def check(binary, source, run):
 def main():
     env = os.environ
     repo = env["GITHUB_REPOSITORY"]
+    declared = env.get("STG_INPUTS") == "true"
+    allowed = SOURCES | INPUT_ONLY if declared else SOURCES
     require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch" and env["GITHUB_REF"] == "refs/heads/main"
-            and repo in SOURCES, "Manual main run required")
-    repo_id, name, path = SOURCES[repo]
+            and repo in allowed, "Manual main run required")
+    repo_id, name, path = allowed[repo]
     require(env["GITHUB_REPOSITORY_ID"] == repo_id, "Wrong repository ID")
     source = json.loads((Path("source") / path).read_bytes())
     require(source["name"] == name and str(UUID(manifests.dataset_id(source))) == manifests.dataset_id(source), "Wrong package")
+    if declared:
+        require(name != "insee", "Unsupported input check")
+        from staging_inputs import run
+        return run(Path(sys.argv[1]).resolve(), (Path("source") / path).resolve().parent, source)
     if env.get("STG_FULL_BUILD") == "true" and name in ("calendar", "vocabulary"):
         from staging_full import run
         return run(Path(sys.argv[1]).resolve(), (Path("source") / path).resolve().parent,
