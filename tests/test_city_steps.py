@@ -55,7 +55,7 @@ class CityStepsTest(unittest.TestCase):
 
     def test_exclusive_and_sequential(self):
         bulk = next(step for step in STEPS if step.get("name") == "Build and push")
-        self.assertEqual(bulk["if"], "inputs.city_steps == false")
+        self.assertEqual(bulk["if"], "inputs.city_steps == false && steps.preflight.outputs.skip != 'true'")
         self.assertEqual(len(CITIES), 10)
         for index, step in enumerate(CITIES, 1):
             self.assertEqual(step["name"], f"Apply target {index}")

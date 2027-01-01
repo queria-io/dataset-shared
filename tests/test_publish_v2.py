@@ -79,7 +79,7 @@ class PublishTest(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", resolve["if"])
         self.assertIn("inputs.city_steps == false", resolve["if"])
         self.assertIn("fdl_versions.py", resolve["run"])
-        self.assertEqual(download["if"], "steps.version.outputs.enabled == 'true'")
+        self.assertEqual(download["if"], "steps.version.outputs.enabled == 'true' && steps.preflight.outputs.skip != 'true'")
         self.assertIn("install-fdl.sh", download["run"])
         self.assertNotIn("continue-on-error", download)
         self.assertEqual(download["env"]["FDL_VERSION"], "${{ steps.version.outputs.version }}")
