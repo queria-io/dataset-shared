@@ -69,9 +69,13 @@ def preflight(root, store, phase, *, pin=None):
         require("HTTP 200" not in result.stdout and result.stdout.count("no body).") == len(urls),
                 "Expected no input body transfer")
         return None
-    return dict(**({"FDL_STAGE_E_STAT": pin, "FDL_ALLOW_EMPTY": "1"} if pin else {}),
-                FDL_INPUT_KEY=values["input_key"], FDL_INPUT_EXTERNAL=values["external"],
-                FDL_INPUT_STATE=state)
+    inputs = dict(FDL_INPUT_KEY=values["input_key"], FDL_INPUT_EXTERNAL=values["external"],
+                  FDL_INPUT_STATE=state)
+    if pin:
+        # A new upstream release may leave every selected indicator unchanged.
+        # Exercise staging publication even in that case.
+        inputs.update(FDL_STAGE_E_STAT=pin, FDL_ALLOW_EMPTY="1")
+    return inputs
 
 
 def cache_dir():

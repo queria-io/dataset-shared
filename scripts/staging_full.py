@@ -20,7 +20,7 @@ from staging_check import DATA, api, checked_dataset, exchange, require, store_f
 
 TABLES = {
     "deflator": {"deflator.price_index", "deflator.series"},
-    "area_classification": {"general.classes", "general.features", "general.models", "general.small_areas"},
+    "area_classification": {"general.classes", "general.models", "general.small_areas"},
     "world_area_profile": {"profile.indicators_by_small_area", "profile.small_area_features"},
     "lg_code": {"main.raw_lg_code", "main.raw_lg_code_ward", "main.mart_lg_code"},
     "jla": {"ndc9.classes", "ndc9.index_terms", "ndc9.relations", "ndc9.subject_headings"},
