@@ -97,12 +97,44 @@ def download(url, budget, timeout):
         headers = Path(folder) / "headers"
         path = validator_path(url)
         header, old_digest = previous(path)
-        status = subprocess.check_output([
+        deadline = time.monotonic() + timeout
+        command = [
             "curl", "-q", "--silent", "--fail", "--globoff", "--proto", "=https",
-            "--resolve", f"{domain}:443:{address}", "--max-time", str(timeout),
+            "--resolve", f"{domain}:443:{address}",
             "--max-filesize", str(budget), "--output", str(file), "--write-out", "%{http_code}",
             "--dump-header", str(headers), *(["--header", header] if header else []),
-            "--", url], env={"PATH": os.environ["PATH"]}, timeout=timeout + 1)
+        ]
+
+        def request(*args):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError("input budget exceeded")
+            return subprocess.check_output(
+                [*command, *args, "--max-time", str(remaining), "--", url],
+                env={"PATH": os.environ["PATH"]}, timeout=remaining + 1)
+
+        def response_headers():
+            block = headers.read_bytes().strip().split(b"\r\n\r\n")[-1]
+            return BytesParser().parsebytes(block.partition(b"\n")[2])
+
+        # On replicated origins a different mirror may answer each request.
+        # HEAD can validate known bytes without transferring an unrecognised body.
+        prefix = "If-None-Match: "
+        if header and header.startswith(prefix):
+            try:
+                status = request("--head")
+            except subprocess.CalledProcessError:
+                status = None  # HEAD not supported. Keep the conditional GET.
+            if status == b"304":
+                print("Input unchanged (HTTP 304, no body).")
+                return old_digest, 0
+            if status == b"200":
+                tag = response_headers().get("ETag")
+                if tag in header[len(prefix):].split(", "):
+                    print("Input unchanged (HEAD matched strong ETag, no body).")
+                    return old_digest, 0
+            file.unlink(missing_ok=True)
+        status = request()
         if status == b"304" and header:
             print("Input unchanged (HTTP 304, no body).")
             return old_digest, 0
@@ -110,11 +142,8 @@ def download(url, budget, timeout):
             raise ValueError("incomplete response")
         digest = dbt.digest(file)
         if path:
-            block = headers.read_bytes().strip().split(b"\r\n\r\n")[-1]
-            response = BytesParser().parsebytes(block.partition(b"\n")[2])
-            current = conditional(response)
+            current = conditional(response_headers())
             # Mirrors may serve identical bytes with different strong tags.
-            prefix = "If-None-Match: "
             if (current and current.startswith(prefix) and digest == old_digest
                     and header.startswith(prefix)):
                 tags = [current[len(prefix):], *header[len(prefix):].split(", ")]

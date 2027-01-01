@@ -50,6 +50,10 @@ def remote_commit(name):
     # Use the runner's AWS CLI to read the same private objects as the build.
     # Pass ephemeral credentials via the child environment, never argv or logs.
     auth = publish_v2.credentials("queria/" + name)
+    return storage_commit(name, auth)
+
+
+def storage_commit(name, auth):
     env = dict(PATH=os.environ["PATH"], AWS_ACCESS_KEY_ID=auth["access_key_id"],
                AWS_SECRET_ACCESS_KEY=auth["secret_access_key"], AWS_SESSION_TOKEN=auth["session_token"],
                AWS_DEFAULT_REGION=auth["region"], AWS_MAX_ATTEMPTS="1",
@@ -77,7 +81,7 @@ def matches(name, key, latest):
     return latest(name) == state["commit"]
 
 
-def main():
+def main(*, latest=None):
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     if declared_inputs.CONFIG.is_file():
         inputs = declared_inputs.external_digest()
@@ -86,7 +90,7 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
             print("input_key=" + key, file=outputs)
             print("external=" + inputs, file=outputs)
-            if declared_inputs.matches(key, name, remote_commit):
+            if declared_inputs.matches(key, name, latest or remote_commit):
                 print("Declared inputs and published commit match. Skipping setup and build.")
                 print("skip=true", file=outputs)
         return

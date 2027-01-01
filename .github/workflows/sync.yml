@@ -229,11 +229,33 @@ jobs:
           ref: main
           persist-credentials: false
           path: shared
-      - uses: astral-sh/setup-uv@v7
       - name: Resolve the staging FDL version
         id: staging-version
         run: python3 shared/scripts/fdl_versions.py --staging
+      - name: Restore published staging input hashes
+        id: input-cache
+        if: inputs.staging_inputs && vars.STG_INPUT_CACHE_RUN != '' && vars.STG_INPUT_CACHE_RUN != 'seed'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/staging-inputs
+          key: stg-input-v1-${{ github.repository_id }}-${{ vars.STG_INPUT_CACHE_RUN }}
+          fail-on-cache-miss: true
+      - name: Verify restored inputs before setup
+        id: replay
+        if: inputs.staging_inputs && vars.STG_INPUT_CACHE_RUN != '' && vars.STG_INPUT_CACHE_RUN != 'seed'
+        env:
+          STG_INPUTS: 'true'
+          STG_INPUT_CACHE_RUN: ${{ vars.STG_INPUT_CACHE_RUN }}
+          STG_ACCESS_CLIENT_ID: ${{ secrets.STG_ACCESS_CLIENT_ID }}
+          STG_ACCESS_CLIENT_SECRET: ${{ secrets.STG_ACCESS_CLIENT_SECRET }}
+          FDL_SHA256: ${{ steps.staging-version.outputs.sha256 }}
+        run: |
+          test "${{ steps.input-cache.outputs.cache-hit }}" = true
+          python3 -S shared/scripts/staging_check.py
+      - uses: astral-sh/setup-uv@v7
+        if: steps.replay.outputs.skip != 'true'
       - name: Install the verified FDL binary
+        if: steps.replay.outputs.skip != 'true'
         id: staging-binary
         env:
           FDL_DBT_SELECTIVE: ${{ inputs.staging_full && vars.STG_DBT_CACHE_RUN != '' }}
@@ -251,7 +273,9 @@ jobs:
             stg-dbt-v1-${{ github.repository_id }}-${{ vars.STG_DBT_CACHE_RUN }}-
           fail-on-cache-miss: true
       - name: Create, update and verify the staging dataset
+        if: steps.replay.outputs.skip != 'true'
         env:
+          STG_INPUT_CACHE_RUN: ${{ inputs.staging_inputs && vars.STG_INPUT_CACHE_RUN || '' }}
           STG_INPUTS: ${{ inputs.staging_inputs }}
           FDL_SHA256: ${{ steps.staging-version.outputs.sha256 }}
           STG_DBT_CACHE_RUN: ${{ inputs.staging_full && vars.STG_DBT_CACHE_RUN || '' }}
@@ -261,6 +285,12 @@ jobs:
           FDL_BINARY: ${{ steps.staging-binary.outputs.path }}
         run: uv run --no-project --script shared/scripts/staging_check.py "$FDL_BINARY"
 
+      - name: Save staging declaration hashes
+        if: inputs.staging_inputs && vars.STG_INPUT_CACHE_RUN == 'seed'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/staging-inputs
+          key: stg-input-v1-${{ github.repository_id }}-${{ github.run_id }}
       - name: Save only the published staging input hashes
         if: inputs.staging_full && vars.STG_DBT_CACHE_RUN == 'seed'
         uses: actions/cache/save@v4
