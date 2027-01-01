@@ -1,8 +1,11 @@
-"""Build the whole package twice on a disposable checkout, then verify the published rows."""
+"""Check the initial build and updates on a disposable checkout, then verify the published rows."""
 
 import hashlib
 import json
 import os
+import re
+import time
+from urllib.request import urlopen
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
@@ -59,7 +62,28 @@ def change(root, package):
     path.write_text(updated + "\n")
 
 
-def build(binary, root, store, name):
+def fixture(root, package):
+    if package == "vocabulary":
+        return root.parent / "data_elements.csv"
+    # Freeze the holiday feed across repeated builds in this disposable checkout.
+    url = "https://www8.cao.go.jp/chosei/shukujitsu/syukujitsu.csv"
+    path = root / "holidays-input.csv"
+    with urlopen(url, timeout=60) as response:
+        path.write_bytes(response.read())
+    main = root / "main.py"
+    require(main.read_text().count(url) == 1, "Unexpected holiday input")
+    main.write_text(main.read_text().replace(url, path.as_uri()))
+    return path
+
+
+def change_input(path, package):
+    data = path.read_bytes()
+    key = b"1955/1/1," if package == "calendar" else b"ward,"
+    require(data.count(b"\n" + key) == 1, "Unexpected source row")
+    path.write_bytes(data.replace(b"\n" + key, b"\n" + key + b"TEST-", 1))
+
+
+def build(binary, root, store, name, expected=None):
     # Never pass GitHub OIDC, Access or storage credentials to dataset code.
     env = {key: os.environ[key] for key in ("HOME", "PATH", "RUNNER_TEMP", "SSL_CERT_FILE") if key in os.environ}
     env.update(FDL_V2=str(binary), FDL_V2_STORE=str(store), FDL_REMOTE=DATA + name + "/",
@@ -67,7 +91,21 @@ def build(binary, root, store, name):
     subprocess.run([binary.parent / "python", "-I", "-c",
                     "from fdl.build import start, freeze, same_contents"], env=env, check=True)
     subprocess.run(["uv", "sync", "--python", "3.13", "--frozen"], cwd=root, env=env, check=True)
-    subprocess.run(["bash", "scripts/build.sh"], cwd=root, env=env, check=True, timeout=600)
+    env["FDL_DBT_STATE_DIR"] = str(store.parent / "dbt-state")
+    start = time.monotonic()
+    result = subprocess.run(["bash", "scripts/build.sh"], cwd=root, env=env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    print(result.stdout, flush=True)
+    result.check_returncode()
+    if expected is not None:
+        actual = re.findall(r"START sql table model (\S+)", result.stdout)
+        require(sorted(actual) == sorted(expected), "Unexpected materializations")
+        skipped = "dbt and FDL skipped:" in result.stdout
+        require(skipped == (not expected), "Unexpected early exit")
+        if skipped:
+            require("Running with dbt=" not in result.stdout and not (root / ".fdl/work.sqlite").exists(),
+                    "The unchanged build ran dbt or restored the catalog")
+        print(f"Verified build: {actual}, skipped={skipped}, {time.monotonic()-start:.3f}s", flush=True)
 
 
 def snapshot(store, package, name, identity, parent):
@@ -101,7 +139,14 @@ def snapshot(store, package, name, identity, parent):
     return commit, files
 
 
-def verify(before, after):
+INPUT_COLUMNS = {
+    "calendar.day": ("date = DATE '1955-01-01'", "holiday_name"),
+    "main.raw_holidays": ("date = DATE '1955-01-01'", "holiday_name"),
+    "terms.data_elements": ("name = 'ward'", "title"),
+}
+
+
+def verify(before, after, input_change=False):
     require(before.keys() == after.keys() and len(before.keys() & REMOVE.keys()) == 1, "Wrong tables")
     with duckdb.connect() as db:
         for table, paths in before.items():
@@ -110,14 +155,23 @@ def verify(before, after):
             require(db.table("original").columns == db.table("updated").columns
                     and db.table("original").types == db.table("updated").types, "Schema changed: " + table)
             predicate = REMOVE.get(table, "false")
+            expected = f"select * from original where ({predicate}) is not true"
+            if input_change:
+                expected = "select * from original"
+                if table in INPUT_COLUMNS:
+                    cond, column = INPUT_COLUMNS[table]
+                    require(db.sql(f"select count(*) from original where {cond}").fetchall() == [(1,)],
+                            "Missing source row")
+                    expected = (f"select * replace (case when {cond} then 'TEST-' || {column} "
+                                f"else {column} end as {column}) from original")
             old = db.table("original").count("*").fetchall()[0][0]
             new = db.table("updated").count("*").fetchall()[0][0]
             diff = db.execute(f"""
-                with expected as (select * from original where ({predicate}) is not true)
+                with expected as ({expected})
                 select count(*) from ((select * from expected except all select * from updated)
                     union all (select * from updated except all select * from expected))
             """).fetchall()[0][0]
-            require(old > 0 and old - new == int(table in REMOVE) and diff == 0, "Wrong delta: " + table)
+            require(old > 0 and old - new == int(not input_change and table in REMOVE) and diff == 0, "Wrong delta: " + table)
             print(f"Verified {table}: {old} -> {new}", flush=True)
 
 
@@ -161,13 +215,22 @@ def run(binary, root, source, run_id):
         store = base / "store"
         store.mkdir()
         parent = None
-        for step in (1, 2):
+        selective = "FDL_DBT_PREPARE=1" in (root / "scripts/build.sh").read_text()
+        if selective:
+            source_file = fixture(root, package)
+        steps = (1, 2, 3) if selective else (1, 2)
+        for step in steps:
+            expected = TABLES[package]
             if step == 2:
                 change(root, package)
-            build(binary, root, store, name)
+                expected = expected.intersection(REMOVE)
+            if step == 3:
+                change_input(source_file, package)
+                expected = expected.intersection(INPUT_COLUMNS)
+            build(binary, root, store, name, expected if selective else None)
             commit, files = snapshot(store, package, name, identity, parent)
-            if step == 2:
-                verify(first, files)
+            if parent:
+                verify(previous, files, step == 3)
             token = exchange("token")["token"]
             if step == 1:
                 row = api("/datasets", {"name": name, "owner": "queria", "visibility": "private"},
@@ -180,21 +243,24 @@ def run(binary, root, source, run_id):
             auth = exchange("r2-credentials", dataset="queria/" + name)
             store_for(auth, dataset_id)
             restored = base / f"read-{step}"
-            transfer(auth, store, restored, base / "read-1" if step == 2 else None)
+            transfer(auth, store, restored, base / f"read-{step-1}" if parent else None)
             received, rows = snapshot(restored, package, name, identity, parent)
             require(received == commit, "Unexpected R2 commit")
-            if step == 1:
-                first = rows
-            else:
-                verify(first, rows)
+            if parent:
+                verify(previous, rows, step == 3)
+            previous = rows
             api(path + "/publish", {"version_id": commit}, token, (200, 201))
             row = api(path, token=token)[1]["dataset"]
             require(checked_dataset(row, name) == dataset_id and row["catalog_etag"] == commit,
                     "Published commit mismatch")
             print(f"Verified {name} step {step}: {commit} ({len(rows)} tables)", flush=True)
-            if step == 1:
+            if step != steps[-1] or selective:
                 # Preserve the verified initial version for comparison. Use the same
                 # folder path for the build because DuckLake stores file locations.
-                store.rename(base / "built")
+                store.rename(base / f"built-{step}")
                 shutil.copytree(restored, store)
+            if selective:
+                build(binary, root, store, name, set())
+                require(snapshot(store, package, name, identity, parent)[0] == commit,
+                        "Unchanged build modified the commit")
             parent = commit

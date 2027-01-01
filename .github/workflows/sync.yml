@@ -3,6 +3,10 @@ name: Apply (reusable)
 on:
   workflow_call:
     inputs:
+      staging_full:
+        description: Include all models and verify selective builds in staging
+        type: boolean
+        default: false
       staging_check:
         description: Run only the staging publish check, without the production build
         type: boolean
@@ -211,7 +215,7 @@ jobs:
           path: source
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            ${{ vars.STG_FULL_BUILD == 'true' && github.repository != 'queria-io/dataset-insee' && '/*' || '/datapackage.json' }}
+            ${{ (inputs.staging_full || vars.STG_FULL_BUILD == 'true') && github.repository != 'queria-io/dataset-insee' && '/*' || '/datapackage.json' }}
             /dataset/datapackage.json
             /data_elements.csv
       - uses: actions/checkout@v5
@@ -231,16 +235,16 @@ jobs:
           FDL_ARTIFACT: ${{ steps.staging-version.outputs.artifact }}
           FDL_SHA256: ${{ steps.staging-version.outputs.sha256 }}
         run: bash shared/scripts/install-fdl.sh
-      - name: Create, publish twice and verify the staging dataset
+      - name: Create, update and verify the staging dataset
         env:
-          STG_FULL_BUILD: ${{ vars.STG_FULL_BUILD }}
+          STG_FULL_BUILD: ${{ inputs.staging_full && 'true' || vars.STG_FULL_BUILD }}
           STG_ACCESS_CLIENT_ID: ${{ secrets.STG_ACCESS_CLIENT_ID }}
           STG_ACCESS_CLIENT_SECRET: ${{ secrets.STG_ACCESS_CLIENT_SECRET }}
           FDL_BINARY: ${{ steps.staging-binary.outputs.path }}
         run: uv run --no-project --script shared/scripts/staging_check.py "$FDL_BINARY"
 
   sync:
-    if: ${{ !inputs.staging_check }}
+    if: ${{ !inputs.staging_check && !inputs.staging_full }}
     runs-on: ${{ inputs.runs-on }}
     outputs:
       # checkout が取ったコミット。checkout より前で落ちたら空

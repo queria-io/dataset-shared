@@ -3,6 +3,9 @@
 import hashlib
 import json
 import os
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 PENDING = Path(".fdl/dbt-inputs.json")
@@ -46,11 +49,63 @@ def cache_file():
     return Path(os.environ["FDL_DBT_STATE_DIR"]) / (hashlib.sha256(name.encode()).hexdigest() + ".json")
 
 
+def prepare(inputs):
+    state = snapshot(inputs)
+    if not state:
+        return
+    # Cover tracked descriptions, tests and release files, including uncommitted edits.
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "."]).split(b"\0")
+    paths = {Path(os.fsdecode(name)) for name in tracked if name}
+    paths.update(Path("shared/scripts").glob("*.py"))
+    paths.update(Path("shared/scripts").glob("*.sh"))
+    paths.update(Path("shared/scripts").glob("*.json"))
+    paths.add(Path("datapackage.json"))
+    state["release"] = {str(p): digest(p) for p in paths if p.is_file()}
+    PENDING.write_text(json.dumps(state))
+
+
+def latest_commit():
+    import publish_v2
+
+    name = json.loads(Path("datapackage.json").read_bytes())["name"]
+    if folder := os.getenv("FDL_V2_STORE"):
+        def read(key):
+            path = Path(folder) / key
+            return path.read_bytes() if path.is_file() else None
+    else:
+        found = re.fullmatch(r"https://data\.queria\.io/datasets/([a-z0-9_-]+/[a-z0-9_-]+)/",
+                             os.environ["FDL_REMOTE"])
+        if not found or found[1].split("/")[1] != name:
+            return None
+        read, *_ = publish_v2.storage(publish_v2.credentials(found[1]))
+    entry = publish_v2.latest_entry(name, read)
+    if entry and (read("commits/HEAD") or b"").decode().strip() == entry["fdl:commit"]:
+        return entry["fdl:commit"]
+    return None
+
+
+def unchanged():
+    if os.getenv("FDL_ALLOW_EMPTY") == "1" or os.getenv("FDL_MESSAGE") or os.getenv("FDL_ASSETS"):
+        return False
+    try:
+        state = json.loads(PENDING.read_bytes())
+        cached = json.loads(cache_file().read_bytes())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(cached, dict) or not state.get("release"):
+        return False
+    commit = cached.pop("commit", None)
+    return bool(commit and cached == state and latest_commit() == commit)
+
+
 def selection(inputs):
     if not os.getenv("FDL_DBT_STATE_DIR") or os.getenv("FDL_NATIVE_BUILD") != "1":
         return None
-    PENDING.unlink(missing_ok=True)
-    state = snapshot(inputs)
+    if os.getenv("FDL_DBT_PREPARED") == "1" and PENDING.exists():
+        state = json.loads(PENDING.read_bytes())
+    else:
+        PENDING.unlink(missing_ok=True)
+        state = snapshot(inputs)
     if not state:
         return None
     PENDING.write_text(json.dumps(state))
@@ -79,4 +134,6 @@ def save():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["check"]:
+        sys.exit(0 if unchanged() else 1)
     save()

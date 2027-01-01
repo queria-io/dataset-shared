@@ -160,7 +160,7 @@ selected = selection({"raw_holidays": Path(".queria/holidays.csv"),
 
 - `None` なら従来通り全件、空リストならモデルの構築だけを省きます。
   それ以外は `dbtRunner` に `["run", "--select", *selected]` を渡します。
-  `raw_holidays+` なら祝日を読むモデルとその下流が対象です。テストと docs は毎回全件実行します。
+  `raw_holidays+` なら祝日を読むモデルとその下流が対象です。dbt を起動した場合はテストと docs を全件実行します。
 - ローカルでは作業ツリー外の永続ディレクトリを `FDL_DBT_STATE_DIR` に指定して
   `scripts/build.sh` を実行します。通常の Sync ではリポジトリ変数
   `FDL_DBT_SELECTIVE=true` で Actions のキャッシュを使います。複数ディレクトリや
@@ -171,7 +171,20 @@ selected = selection({"raw_holidays": Path(".queria/holidays.csv"),
 - 1 モデルにつき 1 SQL ファイルとし、全ての `raw_*` に入力を 1 ファイルずつ指定します。
   外部テーブル、現在時刻、環境変数などで結果が変わるプロジェクトや、
   モデル以外の seed・snapshot を build するプロジェクトでは有効にしないでください。
-  入力の取得・生成自体は毎回実行します。説明だけの push では既存の説明更新経路が優先されます。
+  入力の取得・生成自体は毎回実行します。
+
+起動前にも判定する場合は、データセットの `scripts/build.sh` で
+`FDL_DBT_PREPARE=1` を export し、`main.py` に入力生成の `prepare_inputs()` と
+モデル名から入力パスを引く `inputs()` を定義します。`FDL_DBT_PREPARED=1` の場合、
+main は生成済みの入力を使います。dbt は main の中で遅延 import します。
+
+入力、SQL、設定、追跡対象の説明ファイルなどが前回と同じで、公開目録の最新版と
+`commits/HEAD` が前回の成功コミットと一致すると、dbt のテスト・docs と FDL の起動を
+省きます。説明の変更は公開対象です。強制再構築は状態ディレクトリの指定を外してください。
+
+Calendar と Ontology の Verify staging publish で `full_build` を選ぶと、
+一時データセットを初回公開し、SQL、入力の順に変更して再公開します。
+各公開後に読み戻したデータで再実行し、変更がないときに両方の実行が省かれることを確認します。
 
 ## 提供マクロ
 

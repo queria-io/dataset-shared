@@ -65,3 +65,32 @@ class SelectionTests(unittest.TestCase):
             self.assertIsNone(dbt.selection(self.inputs))
         dbt.cache_file().unlink()
         self.assertIsNone(dbt.selection(self.inputs))
+
+    def test_early_exit_requires_identical_inputs_release_and_remote_head(self):
+        store = Path("remote")
+        (store / "commits").mkdir(parents=True)
+        (store / "commits/HEAD").write_text("v1")
+        (store / "datapackage.json").write_text(json.dumps({
+            "name": "fixture", "resources": [{"fdl:version": "1.0.0", "fdl:commit": "v1"}],
+        }))
+        Path("README.md").write_text("description")
+        with patch.dict(os.environ, FDL_V2_STORE=str(store), FDL_MESSAGE="", FDL_ASSETS=""), \
+                patch.object(dbt.subprocess, "check_output", return_value=b"README.md\0"):
+            dbt.prepare(self.inputs)
+            dbt.save()
+            self.assertTrue(dbt.unchanged())
+            for flag in ({"FDL_ALLOW_EMPTY": "1"}, {"FDL_MESSAGE": "explicit"}):
+                with patch.dict(os.environ, flag):
+                    self.assertFalse(dbt.unchanged())
+            (store / "commits/HEAD").write_text("v2")
+            self.assertFalse(dbt.unchanged())
+            (store / "commits/HEAD").write_text("v1")
+            for path in (Path("README.md"), self.inputs["raw_a"], Path("models/mart.sql")):
+                before = path.read_bytes()
+                path.write_text("new")
+                dbt.prepare(self.inputs)
+                self.assertFalse(dbt.unchanged())
+                path.write_bytes(before)
+            dbt.prepare(self.inputs)
+            dbt.cache_file().write_text("{")
+            self.assertFalse(dbt.unchanged())

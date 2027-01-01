@@ -34,12 +34,7 @@ if [[ -z "${FDL_V2:-}" || ! -x "$FDL_V2" || ! -f "$(dirname "$FDL_V2")/../pyvenv
     exit 2
 fi
 build_python="$(dirname "$FDL_V2")/python"
-if ! "$build_python" -I -c 'from fdl.build import start, same_contents, freeze'; then
-    echo "FDL_V2 requires fdl.build (fdl-cli 0.53.0 or later)" >&2
-    exit 2
-fi
 export FDL_NATIVE_BUILD=1
-version="$("$FDL_V2" --version)"
 v2() { "$build_python" -Es "$here/build_v2.py" "$@"; }
 shared() { uv run python "$here/$1" "${@:2}"; }
 
@@ -61,6 +56,22 @@ stop_if_superseded() {
 stop_if_superseded building
 
 rm -rf .fdl
+unset FDL_DBT_PREPARED
+if [[ -n "${FDL_DBT_STATE_DIR:-}" && "${FDL_DBT_PREPARE:-}" == 1 && "$#" == 2 &&
+      "$1" == python && "$2" == main.py ]]; then
+    mkdir -p .fdl
+    uv run python -c 'from main import prepare_inputs, inputs; from shared.scripts.dbt_select import prepare; prepare_inputs(); prepare(inputs())'
+    export FDL_DBT_PREPARED=1
+    if "$build_python" -Es "$here/dbt_select.py" check; then
+        echo "dbt and FDL skipped: inputs and published commit match"
+        exit 0
+    fi
+fi
+if ! "$build_python" -I -c 'from fdl.build import start, same_contents, freeze'; then
+    echo "FDL_V2 requires fdl.build (fdl-cli 0.53.0 or later)" >&2
+    exit 2
+fi
+version="$("$FDL_V2" --version)"
 # New data files and the files that fdl commits. Kept if the build fails.
 FDL_SOURCE="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fdl-source.XXXXXX")"
 export FDL_SOURCE
@@ -143,7 +154,7 @@ commit_message() {
 
 # A push that changed only the description or .github/ since the last build publishes the
 # new description on the data of the latest version (scripts/built_from.py).
-if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
+if [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
     echo "only the description or .github/ changed since the last build: not running the build"
     rm -f target/manifest.json
     if { [ ! -f dbt_project.yml ] || { uv run dbt deps --quiet && uv run dbt parse --quiet; }; } &&
