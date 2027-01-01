@@ -1073,7 +1073,7 @@ Calendar、Ontology、INSEE の各リポジトリで、Actions の「Verify stag
 ### 入力宣言の検証
 
 Calendar と Ontology は Verify staging publish の `declared_inputs` を選択します。
-郵便番号と IMI は同じ手動ワークフローでこの検証だけを実行します。
+郵便番号・IMI・全国地方公共団体コード・日本図書館協会は同じ手動ワークフローでこの検証だけを実行します。
 呼び出し側では `staging_check: true` と `staging_inputs: true` を指定します。
 
 1. main のチェックアウトに一時的なデータセット名を設定し、非公開で全表を公開します。
@@ -1098,7 +1098,7 @@ FDL のインストールはジョブ開始時の1回です。別ランナーへ
 | `prefetch-123` | 並列 | curl で3ファイルを並列取得（新形式を予測） |
 | `fast-123` | 並列 | `prefetch-123` と同じ照合で、2つのリポジトリも同時取得 |
 
-認証を伴うステージングの比較は Calendar・Ontology・郵便番号・IMI に限定しています。
+認証を伴うステージングの比較は Calendar・Ontology・郵便番号・IMI・全国地方公共団体コード・日本図書館協会に限定しています。
 入力の宣言によってステージングの書き込み権限が増えることはありません。
 Compare public checkouts の declared ジョブでは、固定した実データの例をランナー内の
 一時ストアにビルドし、同一入力時の省略と SQL 変更時の判定を検証します。リモートには公開しません。

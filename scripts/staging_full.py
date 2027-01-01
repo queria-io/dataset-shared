@@ -19,6 +19,8 @@ import publish_v2
 from staging_check import DATA, api, checked_dataset, exchange, require, store_for
 
 TABLES = {
+    "lg_code": {"main.raw_lg_code", "main.raw_lg_code_ward", "main.mart_lg_code"},
+    "jla": {"ndc9.classes", "ndc9.index_terms", "ndc9.relations", "ndc9.subject_headings"},
     "zipcode": {"addresses.postal_codes"},
     "imi": {"vocabulary.terms", "vocabulary.source_files", "vocabulary.class_properties"},
     "calendar": {"calendar.day", "main.raw_holidays", "main.raw_kyureki"},

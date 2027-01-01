@@ -115,4 +115,4 @@ jobs:
           FDL_V2: ${{ steps.wheel.outputs.path }}
           REPO: queria-io/${{ matrix.repository }}
         run: |
-          GITHUB_REPOSITORY="$REPO" python3 -BS policy/tests/check_declared_build.py source
+          GITHUB_REPOSITORY="$REPO" "$(dirname "$FDL_V2")/python" -I policy/tests/check_declared_build.py source
