@@ -75,6 +75,18 @@ class Folder(unittest.TestCase):
 
 
 class SourcesTest(Folder):
+    def test_child_packages_have_their_own_descriptions(self):
+        import fdl_files
+        self.write("cities/a/child/datapackage.json", "{}")
+        self.write("cities/a/child/model.fdl.yml", "table: main.child")
+        self.write("cities/a/own.fdl.yml", "table: main.own")
+        build_v2.copy_sources(self.source)
+        self.assertFalse((self.source / "child").exists())
+        self.assertTrue((self.source / "own.fdl.yml").exists())
+        names = [name for name, _ in fdl_files.files(Path("."))]
+        self.assertIn("own.fdl.yml", names)
+        self.assertNotIn("child/model.fdl.yml", names)
+
     def test_linked_folders_are_copied_and_ignored_files_are_not(self):
         self.write(".gitignore", "target/\nshared/\n")
         self.write("cities/a/README.md", "# A\n")
