@@ -13,6 +13,12 @@
     "queria-io/ontology": "0.53.0"
   },
   "repositories": {
+    "queria-io/dataset-geospatial": {
+      "parallel": true
+    },
+    "queria-io/dataset-nlftp": {
+      "parallel": true
+    },
     "queria-io/dataset-positive-ryouritsu": {
       "parallel": true
     }

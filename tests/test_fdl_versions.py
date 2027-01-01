@@ -103,6 +103,11 @@ class VersionTest(unittest.TestCase):
             self.assertEqual((result["version"], result["artifact"]), ("0.53.0", "wheel"))
             self.assertEqual(result["sha256"], self.policy["python_wheels"]["0.53.0"])
 
+    def test_spatial_upstreams_publish_both_without_changing_readers(self):
+        for slug in ("geospatial", "nlftp"):
+            result = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-" + slug)
+            self.assertEqual((result["enabled"], result["readers"]), ("true", ""))
+
     def test_gleif_uses_python_release(self):
         result = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-gleif", FDL_V2="true", FDL_V2_READERS="true")
         self.assertEqual((result["version"], result["artifact"], result["enabled"], result["readers"]),
