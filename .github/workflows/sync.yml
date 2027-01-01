@@ -232,20 +232,30 @@ jobs:
       - name: Resolve the staging FDL version
         id: staging-version
         run: python3 shared/scripts/fdl_versions.py --staging
+      - name: Select staging comparison
+        id: comparison
+        if: inputs.staging_inputs && vars.STG_INPUT_CACHE_RUN != '' && vars.STG_INPUT_CACHE_RUN != 'seed'
+        env:
+          SELECTOR: ${{ vars.STG_INPUT_CACHE_RUN }}
+        run: |
+          [[ "$SELECTOR" =~ ^((serial|aws)-)?([0-9]+)$ ]] || exit 1
+          echo "mode=${BASH_REMATCH[2]:-parallel}" >> "$GITHUB_OUTPUT"
+          echo "run=${BASH_REMATCH[3]}" >> "$GITHUB_OUTPUT"
       - name: Restore published staging input hashes
         id: input-cache
         if: inputs.staging_inputs && vars.STG_INPUT_CACHE_RUN != '' && vars.STG_INPUT_CACHE_RUN != 'seed'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/staging-inputs
-          key: stg-input-v1-${{ github.repository_id }}-${{ vars.STG_INPUT_CACHE_RUN }}
+          key: stg-input-v1-${{ github.repository_id }}-${{ steps.comparison.outputs.run }}
           fail-on-cache-miss: true
       - name: Verify restored inputs before setup
         id: replay
         if: inputs.staging_inputs && vars.STG_INPUT_CACHE_RUN != '' && vars.STG_INPUT_CACHE_RUN != 'seed'
         env:
           STG_INPUTS: 'true'
-          STG_INPUT_CACHE_RUN: ${{ vars.STG_INPUT_CACHE_RUN }}
+          STG_INPUT_CACHE_RUN: ${{ steps.comparison.outputs.run }}
+          STG_PROFILE: ${{ steps.comparison.outputs.mode }}
           STG_ACCESS_CLIENT_ID: ${{ secrets.STG_ACCESS_CLIENT_ID }}
           STG_ACCESS_CLIENT_SECRET: ${{ secrets.STG_ACCESS_CLIENT_SECRET }}
           FDL_SHA256: ${{ steps.staging-version.outputs.sha256 }}
