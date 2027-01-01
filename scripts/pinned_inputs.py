@@ -162,6 +162,8 @@ def materialize():
                 raise ValueError("catalog mismatch")
         dest = folder() / name
         dest.mkdir()
+        if "version" in item:
+            (dest / "datapackage.json").write_bytes(manifest)
         (dest / "metadata.db").write_bytes(raw)
         print(f"Verified input {name} {commit} ({len(raw)} bytes)", flush=True)
 

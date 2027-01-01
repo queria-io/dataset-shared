@@ -99,6 +99,7 @@ v2 start
 if [[ -f .fdl/input-catalogs/selection.json ]]; then
     python3 -S "$here/pinned_inputs.py" materialize
     export UPSTREAM_CATALOGS="$PWD/.fdl/input-catalogs"
+    export FDL_INPUT_MANIFESTS="$UPSTREAM_CATALOGS"
 fi
 export FDL_WORKING="$PWD/.fdl/work.sqlite"
 export FDL_DATA_PATH="$FDL_SOURCE/tables/"
