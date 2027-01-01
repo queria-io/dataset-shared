@@ -21,6 +21,7 @@ from uuid import UUID, uuid5
 import manifests
 import publish_v2
 import queria_token
+from staging_profile import measure
 
 API = "https://stg.queria.io/api"
 DATA = "https://data-stg.queria.io/datasets/queria/"
@@ -72,9 +73,11 @@ def api(path, body=None, token=None, expected=(200,)):
 def exchange(path, **fields):
     # Audience is the verifier's identifier. Only API above is a request destination.
     audience = publish_v2.EXCHANGE if fields else queria_token.AUDIENCE
-    oidc = queria_token._github_oidc_token(audience)
+    with measure("oidc_" + path):
+        oidc = queria_token._github_oidc_token(audience)
     require(oidc, "GitHub OIDC required")
-    result = api("/oidc/github/" + path, {"token": oidc, **fields}, expected=(201,))[1]
+    with measure("exchange_" + path):
+        result = api("/oidc/github/" + path, {"token": oidc, **fields}, expected=(201,))[1]
     if path == "token":
         require(result.get("principal_type") == "service_account", "Service account required")
         print("Verified service account")
@@ -245,7 +248,8 @@ def main():
         require(name != "insee", "Unsupported input check")
         if env.get("STG_INPUT_CACHE_RUN") not in (None, "", "seed"):
             from staging_inputs import replay
-            return replay((Path("source") / path).resolve().parent, source)
+            with measure("total"):
+                return replay((Path("source") / path).resolve().parent, source)
         from staging_inputs import run
         return run(Path(sys.argv[1]).resolve(), (Path("source") / path).resolve().parent, source)
     if env.get("STG_FULL_BUILD") == "true" and name in ("calendar", "vocabulary"):

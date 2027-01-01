@@ -1,4 +1,5 @@
 """Exercise the production preflight against a private staging publication."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,8 @@ import tempfile
 from uuid import UUID
 
 import dbt_select
-from preflight import storage_commit
+from preflight import storage_commit as aws_commit
+from staging_profile import curl_commit as storage_commit, measure
 import publish_v2
 import staging_full as full
 from staging_check import api, checked_dataset, exchange, require, store_for
@@ -85,16 +87,49 @@ def replay(root, source):
     require(re.fullmatch(source["name"] + "_inputs_" + run_id + "_[0-9]+", name),
             "Cache does not belong to this dataset and run")
     version = str(UUID(info["commit"]))
-    full.prepare(root, source, name)
-    commit(root)
-    token = exchange("token")["token"]
-    path = "/datasets/queria/" + name
-    row = api(path, token=token)[1]["dataset"]
-    dataset_id = checked_dataset(row, name)
-    require(row["catalog_etag"] == version, "Published version changed")
-    auth = exchange("r2-credentials", dataset="queria/" + name)
-    store_for(auth, dataset_id)
-    require(storage_commit(name, auth) == version, "Staging R2 version changed")
+    mode = os.environ.get("STG_PROFILE", "parallel")
+    require(mode in ("serial", "aws", "parallel"), "Unknown staging profile")
+    print("Replay mode:", mode, flush=True)
+    with measure("checkout"):
+        full.prepare(root, source, name)
+        commit(root)
+
+    def dataset():
+        token = exchange("token")["token"]
+        with measure("dataset"):
+            row = api("/datasets/queria/" + name, token=token)[1]["dataset"]
+            dataset_id = checked_dataset(row, name)
+            require(row["catalog_etag"] == version, "Published version changed")
+            return dataset_id
+
+    def objects(dataset_id, auth):
+        store_for(auth, dataset_id)
+        with measure("storage"):
+            verify = storage_commit if mode == "parallel" else aws_commit
+            require(verify(name, auth) == version, "Staging R2 version changed")
+
+    def local():
+        with measure("inputs"):
+            check_inputs(root, version, cache)
+
+    if mode == "serial":
+        objects(dataset(), exchange("r2-credentials", dataset="queria/" + name))
+        local()
+    else:
+        # Both exchanges use distinct OIDC audiences. Do not read objects until
+        # the service account, private dataset identity and store agree.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            inputs = pool.submit(local)
+            identity = pool.submit(dataset)
+            credentials = pool.submit(exchange, "r2-credentials", dataset="queria/" + name)
+            objects(identity.result(), credentials.result())
+            inputs.result()
+    print(f"Verified staging replay: {name} at {version}; no setup, build or publish", flush=True)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("skip=true", file=out)
+
+
+def check_inputs(root, version, cache):
     with tempfile.TemporaryDirectory() as temp:
         out = Path(temp) / "outputs"
         env = dict(PATH=os.environ["PATH"], GITHUB_REPOSITORY=os.environ["GITHUB_REPOSITORY"],
@@ -106,9 +141,6 @@ def replay(root, source):
         print(result.stdout, flush=True)
         require(out.is_file() and "skip=true" in out.read_text().splitlines(),
                 "Restored inputs did not match")
-    print(f"Verified staging replay: {name} at {version}; no setup, build or publish", flush=True)
-    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-        print("skip=true", file=out)
 
 
 def run(binary, root, source):
