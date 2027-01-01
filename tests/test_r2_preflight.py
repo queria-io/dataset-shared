@@ -96,7 +96,7 @@ class R2Test(unittest.TestCase):
         self.assertIn("input_key=fingerprint", Path("out").read_text())
         state.write_text(json.dumps(dict(commit=VERSION, name="test", fingerprint="fingerprint")))
         barrier = threading.Barrier(2, timeout=3)
-        inputs.side_effect = lambda: (barrier.wait(), "digest")[1]
+        inputs.side_effect = lambda selected: (barrier.wait(), "digest")[1]
         remote.side_effect = lambda *args: (barrier.wait(), VERSION)[1]
         probe.main()
         self.assertIn("skip=true", Path("out").read_text())

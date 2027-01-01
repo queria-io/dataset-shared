@@ -13,12 +13,14 @@ from uuid import UUID
 BASE = "https://data.queria.io/datasets/queria/"
 
 
-def declarations():
-    if not Path("scripts/inputs.json").is_file():
+def declarations(root=Path(".")):
+    if not (root / "scripts/inputs.json").is_file():
         return {}
-    package = json.loads(Path("datapackage.json").read_bytes())
+    package = json.loads((root / "datapackage.json").read_bytes())
     deps = package.get("dependencies", {})
-    if deps and json.loads(Path("scripts/inputs.json").read_bytes()).get("upstreams"):
+    if "dependencies" in package and ("fdl:dependencies" in package or not deps):
+        raise ValueError("expected a single nonempty dependency map")
+    if deps and json.loads((root / "scripts/inputs.json").read_bytes()).get("upstreams"):
         raise ValueError("declare dependencies only once")
     if not isinstance(deps, dict) or len(deps) > 16:
         raise ValueError("expected up to 16 dependencies")
