@@ -12,7 +12,7 @@ from uuid import UUID
 
 import dbt_select
 from preflight import storage_commit as aws_commit
-from staging_profile import curl_commit as storage_commit, measure
+from r2_preflight import curl_commit as storage_commit, measure
 import publish_v2
 import staging_full as full
 from staging_check import api, checked_dataset, exchange, require, store_for
@@ -88,7 +88,7 @@ def replay(root, source):
             "Cache does not belong to this dataset and run")
     version = str(UUID(info["commit"]))
     mode = os.environ.get("STG_PROFILE", "parallel")
-    require(mode in ("serial", "aws", "parallel"), "Unknown staging profile")
+    require(mode in ("serial", "aws", "parallel", "prefetch"), "Unknown staging profile")
     print("Replay mode:", mode, flush=True)
     with measure("checkout"):
         full.prepare(root, source, name)
@@ -105,8 +105,12 @@ def replay(root, source):
     def objects(dataset_id, auth):
         store_for(auth, dataset_id)
         with measure("storage"):
-            verify = storage_commit if mode == "parallel" else aws_commit
-            require(verify(name, auth) == version, "Staging R2 version changed")
+            if mode == "prefetch":
+                actual = storage_commit(name, auth, version)
+            else:
+                verify = storage_commit if mode == "parallel" else aws_commit
+                actual = verify(name, auth)
+            require(actual == version, "Staging R2 version changed")
 
     def local():
         with measure("inputs"):
