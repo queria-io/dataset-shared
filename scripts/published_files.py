@@ -16,9 +16,17 @@ def qualified(name):
 def data_files(resource, commit, base, read):
     if "fdl:files" in resource:
         return resource["fdl:files"]
+    return iceberg_files(qualified(resource["name"]), commit, base, read, allow_deletes=True)
 
-    table = qualified(resource["name"])
+
+def iceberg_files(table, commit, base, read, *, allow_deletes):
+    """Readers of raw Parquet must reject snapshots that need delete processing."""
     metadata, snapshot = published_snapshot(commit, table, base, read)
+    summary = snapshot["summary"]
+    if not allow_deletes and any(int(summary.get(key, 0)) for key in (
+        "total-delete-files", "total-position-deletes", "total-equality-deletes",
+    )):
+        raise ValueError(f"Unexpected deletes for {table}")
     prefix = f"catalog/{UUID(commit)}/{table}/metadata/"
 
     def relative(url, required):
@@ -41,6 +49,8 @@ def data_files(resource, commit, base, read):
     files = {}
     for manifest in avro(snapshot["manifest-list"]):
         if manifest["content"] == 1:  # Delete manifests, including Puffin deletion vectors.
+            if not allow_deletes:
+                raise ValueError(f"Unexpected deletes for {table}")
             continue
         if manifest["content"] != 0:
             raise ValueError(f"Invalid manifest content for {table}")
@@ -56,7 +66,6 @@ def data_files(resource, commit, base, read):
                 "path": path, "bytes": data["file_size_in_bytes"], "rows": data["record_count"],
                 "hash": metadata.get("properties", {}).get("fdl.sha256." + key),
             }
-    summary = snapshot["summary"]
     if len(files) != int(summary["total-data-files"]) or sum(f["rows"] for f in files.values()) != int(summary["total-records"]):
         raise ValueError(f"Incomplete snapshot for {table}")
     return list(files.values())
