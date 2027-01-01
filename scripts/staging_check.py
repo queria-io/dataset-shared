@@ -21,7 +21,7 @@ from uuid import UUID, uuid5
 import manifests
 import publish_v2
 import queria_token
-from staging_profile import measure
+from r2_preflight import measure
 
 API = "https://stg.queria.io/api"
 DATA = "https://data-stg.queria.io/datasets/queria/"

@@ -238,7 +238,7 @@ jobs:
         env:
           SELECTOR: ${{ vars.STG_INPUT_CACHE_RUN }}
         run: |
-          [[ "$SELECTOR" =~ ^((serial|aws)-)?([0-9]+)$ ]] || exit 1
+          [[ "$SELECTOR" =~ ^((serial|aws|prefetch)-)?([0-9]+)$ ]] || exit 1
           echo "mode=${BASH_REMATCH[2]:-parallel}" >> "$GITHUB_OUTPUT"
           echo "run=${BASH_REMATCH[3]}" >> "$GITHUB_OUTPUT"
       - name: Restore published staging input hashes
@@ -457,7 +457,11 @@ jobs:
           HAS_OVERRIDES: ${{ secrets.DATASET_ENV != '' }}
         run: |
           if [[ "$HAS_OVERRIDES" == false && -f shared/scripts/preflight.py ]]; then
-            python3 -S shared/scripts/preflight.py
+            if [[ -f shared/scripts/r2_preflight.py && -f scripts/inputs.json ]]; then
+              python3 -S shared/scripts/r2_preflight.py
+            else
+              python3 -S shared/scripts/preflight.py
+            fi
           fi
 
       - uses: astral-sh/setup-uv@v7

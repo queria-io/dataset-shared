@@ -14,7 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import staging_inputs as stage
-import staging_profile as profile
+import r2_preflight as profile
 
 VERSION = "01a2a051-c728-7ec3-b730-c3caa1105a74"
 AUTH = dict(endpoint="https://" + "a"*32 + ".r2.cloudflarestorage.com",
@@ -47,7 +47,8 @@ class ProfileTest(unittest.TestCase):
         script = next(s["run"] for s in steps if s.get("id") == "comparison")
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "out"
-            for selector, mode in [("123", "parallel"), ("serial-123", "serial"), ("aws-123", "aws"),
+            for selector, mode in [("123", "parallel"), ("prefetch-123", "prefetch"),
+                                   ("serial-123", "serial"), ("aws-123", "aws"),
                                    ("other-123", None), ("123\nrun=4", None)]:
                 out.write_text("")
                 r = subprocess.run(["bash", "-eu", "-c", script], env=dict(SELECTOR=selector, GITHUB_OUTPUT=str(out)))
