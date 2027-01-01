@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import sys
@@ -66,13 +67,44 @@ class SelectionTests(unittest.TestCase):
         dbt.cache_file().unlink()
         self.assertIsNone(dbt.selection(self.inputs))
 
-    def test_early_exit_requires_identical_inputs_release_and_remote_head(self):
+    def published(self, commit, catalog):
         store = Path("remote")
-        (store / "commits").mkdir(parents=True)
-        (store / "commits/HEAD").write_text("v1")
-        (store / "datapackage.json").write_text(json.dumps({
-            "name": "fixture", "resources": [{"fdl:version": "1.0.0", "fdl:commit": "v1"}],
-        }))
+        (store / "commits").mkdir(parents=True, exist_ok=True)
+        (store / "commits/HEAD").write_text(catalog)
+        raw = json.dumps({"name": "fixture", "fdl:commit": commit,
+                          "fdl:ducklakeCatalog": {"path": f"commits/{catalog}.db"}}).encode()
+        path = f"datapackage-{commit}.json"
+        (store / path).write_bytes(raw)
+        entry = {"fdl:version": "1.0.0", "fdl:commit": commit, "path": path,
+                 "hash": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        (store / "datapackage.json").write_text(json.dumps({"name": "fixture", "resources": [entry]}))
+        Path("published/.fdl/HEAD").write_text(commit)
+        return store
+
+    def test_metadata_only_release_requires_its_own_cache_and_the_original_catalog(self):
+        catalog = "00000000-0000-0000-0000-000000000001"
+        release = "00000000-0000-0000-0000-000000000003"
+        store = self.published(catalog, catalog)
+        with patch.dict(os.environ, FDL_V2_STORE=str(store), FDL_MESSAGE="", FDL_ASSETS=""), \
+                patch.object(dbt.subprocess, "check_output", return_value=b"datapackage.json"):
+            dbt.prepare(self.inputs)
+            dbt.save()
+            self.published(release, catalog)
+            self.assertFalse(dbt.unchanged())
+            dbt.save()
+            self.assertTrue(dbt.unchanged())
+            head = store / "commits/HEAD"
+            for invalid in (release, "00000000-0000-0000-0000-000000000002", ""):
+                head.write_text(invalid)
+                self.assertFalse(dbt.unchanged())
+            head.write_text(catalog)
+            (store / f"datapackage-{release}.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                dbt.unchanged()
+
+    def test_early_exit_requires_identical_inputs_release_and_remote_head(self):
+        commit = "00000000-0000-0000-0000-000000000001"
+        store = self.published(commit, commit)
         Path("README.md").write_text("description")
         with patch.dict(os.environ, FDL_V2_STORE=str(store), FDL_MESSAGE="", FDL_ASSETS=""), \
                 patch.object(dbt.subprocess, "check_output", return_value=b"README.md\0"):
@@ -84,7 +116,7 @@ class SelectionTests(unittest.TestCase):
                     self.assertFalse(dbt.unchanged())
             (store / "commits/HEAD").write_text("v2")
             self.assertFalse(dbt.unchanged())
-            (store / "commits/HEAD").write_text("v1")
+            (store / "commits/HEAD").write_text(commit)
             for path in (Path("README.md"), self.inputs["raw_a"], Path("models/mart.sql")):
                 before = path.read_bytes()
                 path.write_text("new")
