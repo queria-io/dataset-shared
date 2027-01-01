@@ -24,6 +24,7 @@ Environment:
 """
 
 import argparse
+import inspect
 import json
 import os
 import re
@@ -253,6 +254,32 @@ def move_mixed(host, tables):
     host.upload(moved)
 
 
+def previous_files(parent):
+    """Only offer verified parent paths under tables/ without deletion vectors."""
+    result = {}
+    for table in tables_of(parent):
+        files = table.get("fdl:files") or []
+        if any(f.get("deletes") or f.get("vector") for f in files):
+            continue
+        usable = {}
+        for f in files:
+            path, size, digest = f.get("path", ""), f.get("bytes"), f.get("hash", "")
+            if (isinstance(path, str) and path.startswith("tables/") and isinstance(size, int)
+                    and size > 0 and isinstance(digest, str) and re.fullmatch("sha256:[0-9a-f]{64}", digest)):
+                usable[path.removeprefix("tables/")] = (size, digest)
+        if usable:
+            result[table["name"]] = usable
+    return result
+
+
+def freeze_tables(host, parent):
+    freeze = build_api().freeze
+    options = {}
+    if parent and "previous_files" in inspect.signature(freeze).parameters:
+        options = dict(data=SOURCE / "tables", previous_files=previous_files(parent))
+    return freeze(WORKING, SOURCE / "metadata.db", published=host.data + "tables/", **options)
+
+
 def same_rows(host, since):
     if os.environ.get("FDL_ALLOW_EMPTY") == "1" or not PARENT.exists():
         return False
@@ -307,7 +334,7 @@ def publish(message, since, meta_only):
     if meta_only:
         names = [r["name"] for r in tables_of(parent)]
     else:
-        tables = build_api().freeze(WORKING, SOURCE / "metadata.db", published=host.data + "tables/")
+        tables = freeze_tables(host, parent)
         move_mixed(host, tables)
         names = list(tables)
 

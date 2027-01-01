@@ -23,6 +23,26 @@ def manifest(*resources, **more):
 
 
 class NativeBuildTest(unittest.TestCase):
+    def test_reuse_requires_a_parent_checksum_and_no_deletes(self):
+        f = {"path": "tables/main/a/old.parquet", "bytes": 15, "hash": "sha256:" + "a"*64}
+        parent = manifest(table("main.a", **{"fdl:files": [f, f | {"hash": None}]}),
+                          table("main.b", **{"fdl:files": [f | {"deletes": {"path": "x"}}]}),
+                          table("main.c", **{"fdl:files": [f | {"path": "other/file"}]}))
+        self.assertEqual(build_v2.previous_files(parent), {"main.a": {"main/a/old.parquet": (15, f["hash"])}})
+
+    def test_freeze_supports_installed_and_new_wheels(self):
+        def old(work, target, *, published):
+            return published
+
+        def new(work, target, *, published, previous_files, data):
+            return previous_files, data
+
+        host = Mock(data="file:///example/")
+        with patch.object(build_v2, "build_api", return_value=Mock(freeze=old)):
+            self.assertEqual(build_v2.freeze_tables(host, manifest()), "file:///example/tables/")
+        with patch.object(build_v2, "build_api", return_value=Mock(freeze=new)):
+            self.assertEqual(build_v2.freeze_tables(host, manifest()), ({}, build_v2.SOURCE / "tables"))
+
     def test_build_and_reader_share_the_wheel_environment(self):
         api = Mock()
         with patch.dict(os.environ, {"FDL_NATIVE_BUILD": "1"}, clear=True), \
