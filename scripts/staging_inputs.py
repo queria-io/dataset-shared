@@ -71,6 +71,8 @@ def preflight(root, store, phase, *, pin=None):
         return None
     inputs = dict(FDL_INPUT_KEY=values["input_key"], FDL_INPUT_EXTERNAL=values["external"],
                   FDL_INPUT_STATE=state)
+    if values.get("selected"):
+        inputs["FDL_SELECTED_INPUTS"] = values["selected"]
     if pin:
         # A new upstream release may leave every selected indicator unchanged.
         # Exercise staging publication even in that case.
@@ -187,7 +189,7 @@ def run(binary, root, source):
             print(f"Checking {name} {phase}", flush=True)
             pin = None
             if replay_upstream:
-                pin = upstream.AFTER if phase == "changed" else upstream.BEFORE
+                pin = upstream.catalog(root, phase)
             elif phase == "changed":
                 change(root, package)
                 commit(root)

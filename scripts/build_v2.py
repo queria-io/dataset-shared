@@ -42,6 +42,7 @@ import manifests
 import publish_v2
 import queria_token
 import upstreams
+import pinned_inputs
 
 STATE = Path(".fdl")
 #: The dataset directory that fdl commits.
@@ -128,7 +129,7 @@ def binary():
 
 def package(host):
     """The repository's datapackage.json, with where the build and the host are."""
-    given = json.loads(Path("datapackage.json").read_bytes())
+    given = pinned_inputs.for_build(json.loads(Path("datapackage.json").read_bytes()))
     return given | {
         "fdl:ducklake": {"catalog": "metadata.db", "path": "tables/"},
         "fdl:publish": {HOST: {"url": host.url, "store": host.store}},
@@ -329,6 +330,8 @@ def publish(message, since, meta_only):
         (SOURCE / "data").mkdir(exist_ok=True)
         (SOURCE / "data/assets").symlink_to(assets.resolve())
 
+    if (pinned_inputs.folder() / "selection.json").is_file():
+        pinned_inputs.check_lock(SOURCE)
     host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
     check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read, host.url, declared=given)

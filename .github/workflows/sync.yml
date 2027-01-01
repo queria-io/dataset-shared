@@ -716,6 +716,7 @@ jobs:
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
           FDL_INPUT_STATE: ${{ runner.temp }}/fdl-dbt-state
+          FDL_SELECTED_INPUTS: ${{ steps.preflight.outputs.selected }}
           FDL_INPUT_KEY: ${{ steps.preflight.outputs.input_key }}
           FDL_INPUT_EXTERNAL: ${{ steps.preflight.outputs.external }}
           FDL_DBT_FINGERPRINT: ${{ steps.preflight.outputs.fingerprint }}

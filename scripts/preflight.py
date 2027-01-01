@@ -84,11 +84,14 @@ def matches(name, key, latest):
 def main(*, latest=None):
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     if declared_inputs.CONFIG.is_file():
-        inputs = declared_inputs.external_digest()
+        selected = {}
+        inputs = declared_inputs.external_digest(selected)
         key = declared_inputs.fingerprint(os.environ["GITHUB_REPOSITORY"], name,
                                           os.environ["FDL_SHA256"], inputs)
         with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
             print("input_key=" + key, file=outputs)
+            if selected:
+                print("selected=" + json.dumps(selected, sort_keys=True), file=outputs)
             print("external=" + inputs, file=outputs)
             if declared_inputs.matches(key, name, latest or remote_commit):
                 print("Declared inputs and published commit match. Skipping setup and build.")
