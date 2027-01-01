@@ -10,7 +10,7 @@
 # Besides the environment of build-fdl.sh:
 #   FDL_V2         the path of the fdl v2 binary
 #   FDL_V2_STORE   a folder to publish to instead of Queria, to try a build
-# Not used here: FDL_CHANGED_ONLY (every model runs), FDL_PUSH_VERSION and FDL_UNDESCRIBED
+# Not used here: FDL_CHANGED_ONLY, FDL_PUSH_VERSION and FDL_UNDESCRIBED
 # ("fdl:undescribed" of datapackage.json).
 #
 # Exit code 75: a newer run builds this commit's successor, so nothing was built.
@@ -155,3 +155,6 @@ if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 
 fi
 build "$@"
 v2 publish --since "$before" -m "$(commit_message build "$(shared built_from.py trailer)")"
+if [ -n "${FDL_DBT_STATE_DIR:-}" ]; then
+    python3 "$here/dbt_select.py" || echo "::warning::could not cache dbt inputs"
+fi

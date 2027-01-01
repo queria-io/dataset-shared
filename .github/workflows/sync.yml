@@ -502,6 +502,15 @@ jobs:
           python3 -m edinet.recovery
           echo "EDINET_RECOVERY_DIR=$RUNNER_TEMP/edinet-recovery" >> "$GITHUB_ENV"
 
+      - name: Restore dbt input hashes
+        if: vars.FDL_DBT_SELECTIVE == 'true' && !inputs.city_steps && !inputs.directory
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/fdl-dbt-state
+          key: fdl-dbt-v1-${{ inputs.dataset_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fdl-dbt-v1-${{ inputs.dataset_name }}-
+
       # 取得元の API キーはこの手順にだけ渡す。job の env に置くと、checkout・setup-uv・
       # 依存のインストールの手順からも読める
       - name: Build and push
@@ -519,6 +528,7 @@ jobs:
           FOURSQUARE_TOKEN: ${{ secrets.FOURSQUARE_TOKEN }}
           QUERIA_API_KEY: ${{ secrets.QUERIA_API_KEY }}
           DATASET_ENV: ${{ secrets.DATASET_ENV }}
+          FDL_DBT_STATE_DIR: ${{ vars.FDL_DBT_SELECTIVE == 'true' && !inputs.directory && format('{0}/fdl-dbt-state', runner.temp) || '' }}
           SYNC_MODE: ${{ inputs.mode }}
           # 消すのはビルドを実行するときだけ (scripts/build-fdl.sh)。説明だけの変更では
           # データを書かないので、消すのにかかる 2 分ほどを省く
