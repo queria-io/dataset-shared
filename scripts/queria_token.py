@@ -23,6 +23,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -62,6 +63,42 @@ def _github_oidc_token(audience: str = AUDIENCE) -> str | None:
     )
     with urllib.request.urlopen(req, timeout=30) as response:
         return json.load(response)["value"]
+
+
+GEOCODER_URL = "https://queria.io/api/oidc/github/geocoder"
+_geocoder_lock = threading.Lock()
+_geocoder_cache: tuple[str, float] | None = None
+
+
+def geocoder_token() -> str:
+    """Get a geocoder credential just before a batch, never persisting it."""
+    global _geocoder_cache
+    if os.environ.get("GITHUB_ACTIONS") != "true" and not os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"):
+        key = os.environ.get("QUERIA_API_KEY")
+        if not key:
+            raise RuntimeError("Local geocoding requires QUERIA_API_KEY")
+        return key
+
+    with _geocoder_lock:
+        now = time.monotonic()
+        if _geocoder_cache and now < _geocoder_cache[1]:
+            return _geocoder_cache[0]
+        try:
+            identity = _github_oidc_token(GEOCODER_URL)
+            if not identity:
+                raise RuntimeError("Geocoding requires id-token: write")
+            answer = _post(GEOCODER_URL, {"token": identity})
+            token, ttl = answer["access_token"], answer["expires_in"]
+            if (answer["token_type"] != "Bearer" or not isinstance(token, str)
+                    or not token.startswith("qb_") or not isinstance(ttl, int)
+                    or ttl > 900 or time.monotonic() >= now + ttl - 90):
+                raise ValueError()
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(f"Geocoder token exchange failed (HTTP {error.code})") from None
+        except (OSError, KeyError, ValueError, TypeError):
+            raise RuntimeError("Geocoder token exchange failed") from None
+        _geocoder_cache = token, now + ttl - 90
+        return token
 
 
 def _kept() -> Path:

@@ -180,7 +180,7 @@ on:
         description: Foursquare Places Portal のアクセストークン
         required: false
       QUERIA_API_KEY:
-        description: Queria の API キー（geocoder など Queria の API を呼ぶデータセットが使う）
+        description: 移行前の呼び出し元専用。新しい geocoder は GitHub OIDC を使うため指定しない
         required: false
       DATASET_ENV:
         description: そのデータセットのビルドだけが使う環境変数。KEY=VALUE を 1 行に 1 つ（値は空白を含めない）
