@@ -57,6 +57,7 @@ class PublishTest(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "datapackage.json").write_text('{"name":"shop"}')
         self.enterContext(patch.object(publish_v2.upstreams, "locks", return_value=False))
+        self.enterContext(patch.object(publish_v2.project_settings, "supports_config", return_value=True))
         self.raw = json.dumps({"name": "shop", "fdl:id": DATASET_ID, "fdl:commit": PARENT}).encode()
         self.entry = {
             "path": f"commits/{PARENT}.json",
@@ -266,6 +267,20 @@ class PublishTest(unittest.TestCase):
             self.publish(run, COMMITTED, DOCUMENTS)
         self.assertNotIn("push", [c.args[0][1] for c in run.call_args_list])
 
+    def test_synthetic_dbt_config_is_outside_the_package(self):
+        (self.root / "target").mkdir()
+        (self.root / "target/manifest.json").write_text('{"nodes": {}}')
+        with (
+            patch.object(publish_v2.subprocess, "run") as run,
+            patch.object(publish_v2, "current_v1", return_value=(None, HEAD)),
+        ):
+            self.publish(run, COMMITTED, DOCUMENTS)
+        self.assertEqual(json.loads((self.root / "datapackage.json").read_bytes()), {"name": "shop"})
+        config = json.loads((self.root / ".fdl/config.json").read_bytes())
+        self.assertEqual(config["dbt"], {"manifest": "target/manifest.json", "sql": True})
+        self.assertEqual(config["ducklake"]["catalog"], "metadata.db")
+        self.assertEqual(config["hosts"]["remote"], {"url": REMOTE, "store": AUTH["store"]})
+
     def test_commits_on_the_latest_version_with_the_settings_for_credentials(self):
         with (
             patch.object(publish_v2.subprocess, "run") as run,
@@ -315,7 +330,7 @@ class PublishTest(unittest.TestCase):
             "    return keys | {'session_token': until.isoformat(), 'expires_at': until.isoformat()}\n"
         )
         scripts = Path(publish_v2.__file__).parent
-        for name in ("publish_v2.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py"):
+        for name in ("publish_v2.py", "project_settings.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py"):
             (self.root / name).write_bytes((scripts / name).read_bytes())
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a b")))
         with patch.object(publish_v2, "__file__", str(self.root / "publish_v2.py")):

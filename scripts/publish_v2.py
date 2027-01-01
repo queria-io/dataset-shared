@@ -26,6 +26,7 @@ from uuid import UUID
 import describe_v2
 import check_entities
 import manifests
+import project_settings
 import queria_token
 import upstreams
 
@@ -345,7 +346,6 @@ def prepare(root, remote, name, version, auth, parent, fetch, media):
     if package["name"] != name:
         raise ValueError(f"The description names {package['name']}, not {name}")
     package["fdl:id"] = manifests.dataset_id(parent) if parent else new_id()
-    package["fdl:ducklake"] = {"catalog": frozen.name, "path": "tables/"}
     describe_v2.write(root, add_own(root, package, Path.cwd()), files)
     download_documents(root, found["files"], fetch)
 
@@ -393,9 +393,10 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
     package = root / "datapackage.json"
-    config = json.loads(package.read_bytes())
-    config["fdl:publish"] = {"remote": {"url": remote, "store": store}}
-    package.write_text(json.dumps(config))
+    dbt = root / "target/manifest.json"
+    # The only SQL in this generated manifest was already published in v1.
+    options = {"manifest": "target/manifest.json", "sql": True} if dbt.is_file() else None
+    config = project_settings.write(root, binary, json.loads(package.read_bytes()), remote, store, options)
     plain = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ}
 
     def fdl(*args, **extra):
@@ -403,7 +404,6 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
 
     # What it reads of the others is public, so it needs no credentials.
     built_from = upstreams.attached("profiles.yml", remote)
-    dbt = root / "target/manifest.json"
     manifest = json.loads(dbt.read_bytes()) if dbt.is_file() else {"nodes": {}}
     used = upstreams.declare(manifest, built_from)
     lock = upstreams.locks(binary)

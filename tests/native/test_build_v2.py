@@ -137,13 +137,54 @@ class StoreTest(Folder):
         with patch.dict(os.environ, {"FDL_V2_STORE": str(self.top / "store")}):
             return build_v2.Host("a")
 
-    def test_the_place_of_the_dataset_is_added_to_the_package(self):
-        Path("datapackage.json").write_text('{"name": "a"}')
+    def test_selected_binary_controls_the_location_of_build_settings(self):
+        old = {"name": "a", "fdl:dbt": {"manifest": "target/manifest.json", "sql": True},
+               "fdl:publish": {"wrong": {}}, "fdl:ducklake": {"catalog": "wrong.db"}}
+        Path("datapackage.json").write_text(json.dumps(old))
         host = self.host()
-        given = build_v2.write_package(host)
-        self.assertEqual(json.loads((self.source / "datapackage.json").read_text()), given)
-        self.assertEqual(given["fdl:publish"]["remote"]["store"], f"{self.top}/store/")
-        self.assertEqual(Path("datapackage.json").read_text(), '{"name": "a"}')
+        for code in (2, 0):
+            with (
+                self.subTest(code),
+                patch.object(build_v2, "binary", return_value="fdl"),
+                patch.object(build_v2.subprocess, "run", return_value=subprocess.CompletedProcess([], code)) as run,
+            ):
+                given, dbt = build_v2.write_package(host)
+                run.assert_called_once_with(["fdl", "config", "--help"], capture_output=True)
+                self.assertEqual(json.loads((self.source / "datapackage.json").read_text()), given)
+                self.assertEqual(dbt, old["fdl:dbt"])
+                settings = self.source / ".fdl/config.json"
+                if code == 2:
+                    self.assertFalse(settings.exists())
+                    self.assertEqual(given["fdl:publish"]["remote"]["store"], f"{self.top}/store/")
+                    self.assertEqual(given["fdl:dbt"], dbt)
+                    self.assertEqual(given["fdl:ducklake"]["catalog"], "metadata.db")
+                else:
+                    self.assertEqual(given, {"name": "a"})
+                    local = json.loads(settings.read_bytes())
+                    self.assertEqual(local["hosts"], {"remote": {"url": host.url, "store": host.store}})
+                    self.assertEqual(local["ducklake"], {"catalog": "metadata.db", "path": "tables/"})
+                    self.assertEqual(local["dbt"], dbt)
+                self.assertEqual(json.loads(Path("datapackage.json").read_text()), old)
+
+    def test_dbt_requires_explicit_inputs_and_sql_is_opt_in(self):
+        options = build_v2.project_settings.dbt_input
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(options({}))
+            os.environ["FDL_DBT_MANIFEST"] = "target/manifest.json"
+            self.assertEqual(options({}), {"manifest": "target/manifest.json"})
+            os.environ.update(FDL_DBT_SQL="1", FDL_DBT_IMPORT_CONSTRAINTS="1")
+            self.assertEqual(options({}), {"manifest": "target/manifest.json", "sql": True, "import_constraints": True})
+            os.environ["FDL_DBT_MANIFEST"] = "../outside.json"
+            with self.assertRaises(ValueError):
+                options({})
+            del os.environ["FDL_DBT_MANIFEST"]
+            with self.assertRaises(ValueError):
+                options({})
+
+    def test_probe_failure_does_not_downgrade(self):
+        with patch.object(build_v2.subprocess, "run", return_value=subprocess.CompletedProcess(["fdl"], 1)):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build_v2.project_settings.supports_config("fdl")
 
     def test_new_files_beside_published_ones_go_to_the_store(self):
         for name in ("new", "added", "deletes"):
@@ -210,6 +251,7 @@ class CommandsTest(Folder):
         self.write("models/main/x.fdl.yml", "$schema: https://fdl.queria.io/schemas/table/v1.json\ntable: main.x\n")
         self.enterContext(patch.dict(os.environ, {"FDL_V2_STORE": str(self.top / "store")}))
         self.enterContext(patch.object(build_v2, "binary", return_value="fdl"))
+        self.enterContext(patch.object(build_v2.project_settings, "supports_config", return_value=True))
         self.enterContext(patch("builtins.print"))
         self.commands = []
 

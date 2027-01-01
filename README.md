@@ -121,7 +121,17 @@ v2 の失敗は Apply の失敗として通知します。公開済みの v1 は
 | `models/**/<テーブル>.fdl.yml` | テーブルと列の説明、`relations` |
 | `models/**/<テーブル>.fdl.md` | 上と同じ。後ろにテーブルのガイドを書く |
 
-公開先（`fdl:publish`）とカタログの場所（`fdl:ducklake`）は、ビルドが足すので書きません。説明の無いテーブルを隠すときは、環境変数 `FDL_UNDESCRIBED` の代わりに `datapackage.json` に `"fdl:undescribed": "hidden"` と書きます。
+公開先と DuckLake カタログの場所は共通ビルドが設定します。リポジトリの `datapackage.json` に書く必要はありません。説明の無いテーブルを隠す場合は `"fdl:undescribed": "hidden"` を使います。
+
+dbt モデルの説明を取り込む場合は、データセットの `scripts/build.sh` で共通ビルドの呼び出し前に指定します。
+
+```bash
+export FDL_DBT_MANIFEST=target/manifest.json
+```
+
+コンパイル済み SQL も公開する場合は、変数の値などが含まれないか確認し、`FDL_DBT_SQL=1` を追加で export します。制約を取り込む場合は `FDL_DBT_IMPORT_CONSTRAINTS=1` を export します。環境変数で manifest を指定すると、両方とも既定で無効です。
+
+`fdl config` 対応版では、ビルド用の一時ディレクトリ内で `.fdl/config.json` に公開先・DuckLake・dbt の設定を渡します。旧 CLI では一時ディレクトリの目録に限り従来の設定を渡します。既存のリポジトリに `fdl:dbt` があり、環境変数で manifest を指定していない場合はその設定を引き継ぎます。共通ビルドを更新してから、上記の環境変数に移してください。ビルドはリポジトリの宣言を書き換えません。
 
 main の通常の Apply は `datapackage.json` があり `tabledoc.yml` がない対象に v2 を自動で用意します。ビルドは最新の v2 のバージョンから始まり、変わったテーブルのデータファイルだけを送ります。行が最新のバージョンと同じときは、説明だけの新しいバージョンになります。main への push で説明か `.github/` だけが変わったときは、ビルドを実行せずに説明を公開します。
 

@@ -39,6 +39,7 @@ from fdl import build
 import check_description
 import check_entities
 import manifests
+import project_settings
 import publish_v2
 import queria_token
 import upstreams
@@ -124,19 +125,10 @@ def binary():
     return str(Path(path).resolve())
 
 
-def package(host):
-    """The repository's datapackage.json, with where the build and the host are."""
-    given = json.loads(Path("datapackage.json").read_bytes())
-    return given | {
-        "fdl:ducklake": {"catalog": "metadata.db", "path": "tables/"},
-        "fdl:publish": {HOST: {"url": host.url, "store": host.store}},
-    }
-
-
 def write_package(host):
-    given = package(host)
-    (SOURCE / "datapackage.json").write_text(json.dumps(given, ensure_ascii=False))
-    return given
+    package = json.loads(Path("datapackage.json").read_bytes())
+    dbt = project_settings.dbt_input(package)
+    return project_settings.write(SOURCE, binary(), package, host.url, host.store, dbt), dbt
 
 
 def start():
@@ -304,9 +296,10 @@ def publish(message, since, meta_only):
         names = list(tables)
 
     copy_sources(SOURCE)
-    given = write_package(host)
+    given, options = write_package(host)
     python, used = set(), {}
-    if dbt := (given.get("fdl:dbt") or {}).get("manifest"):
+    if options:
+        dbt = options["manifest"]
         published = {r["name"]: r["fdl:sql"] for r in tables_of(parent or {"resources": []}) if r.get("fdl:sql")}
         manifest = complete(json.loads(Path(dbt).read_bytes()), published)
         others = upstreams.pinned(SOURCE)
