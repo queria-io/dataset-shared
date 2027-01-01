@@ -43,7 +43,12 @@ class R2Test(unittest.TestCase):
                 calls.append(key)
                 return data[key]
             self.assertEqual(probe.parallel_commit("test", read, VERSION, self.layout), VERSION)
-            self.assertCountEqual(calls, data)
+            expected = list(data)
+            if legacy:
+                expected.append(probe.manifests.paths(VERSION)[0])
+            self.assertCountEqual(calls, expected)
+            if not legacy:
+                self.layout.unlink()  # Even the first replay must issue all three requests together.
             barrier = threading.Barrier(3, timeout=3)
             def concurrent(key):
                 barrier.wait()

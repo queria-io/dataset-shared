@@ -47,7 +47,7 @@ class ProfileTest(unittest.TestCase):
         script = next(s["run"] for s in steps if s.get("id") == "comparison")
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / "out"
-            for selector, mode in [("123", "parallel"), ("prefetch-123", "prefetch"),
+            for selector, mode in [("fast-123", "prefetch"), ("123", "parallel"), ("prefetch-123", "prefetch"),
                                    ("serial-123", "serial"), ("aws-123", "aws"),
                                    ("other-123", None), ("123\nrun=4", None)]:
                 out.write_text("")

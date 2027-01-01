@@ -214,7 +214,42 @@ jobs:
             queria-io/dataset-zipcode:1187700370|queria-io/dataset-imi:1430381235) test "${{ inputs.staging_inputs }}" = true ;;
             *) exit 1 ;;
           esac
+      - name: Fetch both public repositories for staging replay
+        id: parallel
+        if: inputs.staging_inputs && startsWith(vars.STG_INPUT_CACHE_RUN, 'fast-')
+        env:
+          DEST: shared
+          SOURCE: source
+          SOURCE_REF: ${{ github.sha }}
+        run: &parallel_checkout |
+          set -euo pipefail
+          fetch_tree() {
+            local dir="$1" repo="$2" ref="$3"
+            git init -q "$dir"
+            git -C "$dir" remote add origin "https://github.com/$repo.git"
+            git -C "$dir" fetch -q --no-tags --depth=1 origin "$ref"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            git -C "$dir" rev-parse HEAD
+          }
+          start=$(date +%s%3N)
+          tmp=$(mktemp -d "$RUNNER_TEMP/shared.XXXXXXXX")
+          fetch_tree "$tmp" queria-io/dataset-shared refs/heads/main &
+          pid=$!
+          fetch_tree "$SOURCE" "$GITHUB_REPOSITORY" "$SOURCE_REF"
+          wait "$pid"
+          if [[ "$DEST" == dataset/shared && ( ! -d dataset || -L dataset ) ]]; then
+            echo "Expected a dataset directory"
+            exit 1
+          fi
+          if [[ -e "$DEST" || -L "$DEST" ]]; then
+            echo "Expected an unused shared directory"
+            exit 1
+          fi
+          mv "$tmp" "$DEST"
+          echo "commit=$(git -C "$SOURCE" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "checkout_ms $(( $(date +%s%3N) - start ))"
       - uses: actions/checkout@v5
+        if: steps.parallel.outcome != 'success'
         with:
           persist-credentials: false
           path: source
@@ -224,6 +259,7 @@ jobs:
             /dataset/datapackage.json
             /data_elements.csv
       - uses: actions/checkout@v5
+        if: steps.parallel.outcome != 'success'
         with:
           repository: queria-io/dataset-shared
           ref: main
@@ -238,8 +274,10 @@ jobs:
         env:
           SELECTOR: ${{ vars.STG_INPUT_CACHE_RUN }}
         run: |
-          [[ "$SELECTOR" =~ ^((serial|aws|prefetch)-)?([0-9]+)$ ]] || exit 1
-          echo "mode=${BASH_REMATCH[2]:-parallel}" >> "$GITHUB_OUTPUT"
+          [[ "$SELECTOR" =~ ^((serial|aws|prefetch|fast)-)?([0-9]+)$ ]] || exit 1
+          mode=${BASH_REMATCH[2]:-parallel}
+          if [[ "$mode" == fast ]]; then mode=prefetch; fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "run=${BASH_REMATCH[3]}" >> "$GITHUB_OUTPUT"
       - name: Restore published staging input hashes
         id: input-cache
@@ -313,7 +351,7 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     outputs:
       # checkout が取ったコミット。checkout より前で落ちたら空
-      commit: ${{ steps.checkout.outputs.commit }}
+      commit: ${{ steps.parallel.outputs.commit || steps.checkout.outputs.commit }}
     # 置かないとランナー既定の 360 分まで走る。取得元が応答を返さなくなったときに
     # 6 時間ぶん走り切ってから打ち切られ、そのあいだ同じ concurrency group の
     # Checkpoint も止まる
@@ -343,7 +381,21 @@ jobs:
       # 交換できなければビルドは止まる。permissions をここに書くと、渡していない
       # 呼び出し側の run が起動時に落ちるので書かない
     steps:
+      # Only public main pilots on fresh hosted runners. Preserve the stable rollout.
+      - name: Fetch both public repositories for production
+        id: parallel
+        if: >-
+          github.ref == 'refs/heads/main' && vars.SHARED_REF == 'main' &&
+          inputs.runs-on == 'ubuntu-latest' && !inputs.directory &&
+          (!inputs.working_directory || (github.repository_id == '1430566541' && inputs.working_directory == 'dataset')) &&
+          contains(fromJSON('["1188632800","1430566541","1187700370","1430381235"]'), github.repository_id)
+        env:
+          DEST: ${{ inputs.working_directory == 'dataset' && 'dataset/shared' || 'shared' }}
+          SOURCE: .
+          SOURCE_REF: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref || github.sha }}
+        run: *parallel_checkout
       - uses: actions/checkout@v5
+        if: steps.parallel.outcome != 'success'
         id: checkout
         with:
           # 手動とスケジュールの実行は、job が始まる時点のブランチの先頭を取る。組に分けて
@@ -360,6 +412,7 @@ jobs:
       # dataset-shared で動くか」)。リポジトリの変数 SHARED_REF があれば、そのブランチを使う
       - name: Choose the commit of dataset-shared
         id: shared
+        if: steps.parallel.outcome != 'success'
         env:
           SHARED_REF: ${{ vars.SHARED_REF }}
         run: |
@@ -375,6 +428,7 @@ jobs:
 
       # ビルドが使うスクリプト・Python・dbt のマクロ
       - uses: actions/checkout@v5
+        if: steps.parallel.outcome != 'success'
         with:
           repository: queria-io/dataset-shared
           ref: ${{ steps.shared.outputs.ref }}
