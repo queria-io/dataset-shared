@@ -61,6 +61,17 @@ def verify(dataset, root):
     for name in ("pyproject.toml", "uv.lock", ".python-version"):
         if (dataset / name).is_file():
             shutil.copyfile(dataset / name, fixture / name)
+    # uv resolves editable local sources even when reusing a synced environment.
+    import tomllib
+    project = tomllib.loads((dataset / "pyproject.toml").read_text())
+    for source in project.get("tool", {}).get("uv", {}).get("sources", {}).values():
+        if isinstance(source, dict) and source.get("path"):
+            local = Path(source["path"])
+            if not local.is_absolute() and ".." not in local.parts and local.parts:
+                target = fixture / local
+                if not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.symlink_to(dataset / local)
     run("git", "init", "-q", cwd=fixture)
     (fixture / ".gitignore").write_text(".venv/\n.fdl/\n")
     (fixture / "models").mkdir()

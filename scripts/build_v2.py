@@ -177,6 +177,9 @@ def copy_sources(root):
         # that `start` noted, which the build reads, not those of a lock in the repository.
         if name.endswith("/") or path.parts[0] in (*DATA, "shared", upstreams.LOCK) or not path.exists():
             continue
+        # A nested dataset has its own dbt project and descriptions.
+        if any((p / "datapackage.json").is_file() for p in path.parents if p.parts):
+            continue
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         if path.is_dir():
