@@ -374,13 +374,42 @@ jobs:
           FDL_V2_VERSION: ${{ vars.FDL_V2_VERSION }}
           FDL_V2_SHA256: ${{ vars.FDL_V2_SHA256 }}
         run: python3 "$SCRIPTS/fdl_versions.py"
+      - name: Restore dbt input hashes
+        if: vars.FDL_DBT_SELECTIVE == 'true' && !inputs.city_steps && !inputs.directory
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/fdl-dbt-state
+          key: fdl-dbt-v1-${{ inputs.dataset_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fdl-dbt-v1-${{ inputs.dataset_name }}-
+
+      - name: Check inputs before setup
+        id: preflight
+        if: >-
+          vars.FDL_DBT_SELECTIVE == 'true' && steps.version.outputs.artifact == 'wheel' &&
+          steps.version.outputs.enabled == 'true' && !inputs.city_steps && !inputs.directory &&
+          !inputs.allow_empty && !inputs.push_version && !inputs.prepare && !inputs.mode &&
+          !inputs.node_version && !inputs.edinet_recovery && !inputs.changed_only &&
+          !inputs.changed_directories && !inputs.allow_shrink && !vars.FDL_ALLOW_SHRINK
+        working-directory: ${{ inputs.working_directory || '.' }}
+        env:
+          FDL_DBT_STATE_DIR: ${{ runner.temp }}/fdl-dbt-state
+          FDL_SHA256: ${{ steps.version.outputs.sha256 }}
+          HAS_OVERRIDES: ${{ secrets.DATASET_ENV != '' }}
+        run: |
+          if [[ "$HAS_OVERRIDES" == false && -f shared/scripts/preflight.py ]]; then
+            python3 -S shared/scripts/preflight.py
+          fi
+
       - uses: astral-sh/setup-uv@v7
+        if: steps.preflight.outputs.skip != 'true'
         with:
           enable-cache: true
       - run: uv python install 3.13
+        if: steps.preflight.outputs.skip != 'true'
       - name: Download FDL v2
         id: fdl-v2
-        if: steps.version.outputs.enabled == 'true'
+        if: steps.version.outputs.enabled == 'true' && steps.preflight.outputs.skip != 'true'
         env:
           SCRIPTS: ${{ steps.policy.outputs.scripts }}
           FDL_DBT_SELECTIVE: ${{ vars.FDL_DBT_SELECTIVE }}
@@ -411,6 +440,7 @@ jobs:
       # queria はベータ開発中なので、常に最新版を使用する (依存に無ければ uv が無視する)。
       # v1 用の fdl-cli と tabledoc は build-fdl.sh が固定する。v2 は専用環境を使う
       - name: Install dependencies
+        if: steps.preflight.outputs.skip != 'true'
         working-directory: ${{ inputs.working_directory || '.' }}
         run: |
           uv lock --upgrade-package queria
@@ -525,22 +555,14 @@ jobs:
           python3 -m edinet.recovery
           echo "EDINET_RECOVERY_DIR=$RUNNER_TEMP/edinet-recovery" >> "$GITHUB_ENV"
 
-      - name: Restore dbt input hashes
-        if: vars.FDL_DBT_SELECTIVE == 'true' && !inputs.city_steps && !inputs.directory
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/fdl-dbt-state
-          key: fdl-dbt-v1-${{ inputs.dataset_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            fdl-dbt-v1-${{ inputs.dataset_name }}-
-
       # 取得元の API キーはこの手順にだけ渡す。job の env に置くと、checkout・setup-uv・
       # 依存のインストールの手順からも読める
       - name: Build and push
         id: build
-        if: inputs.city_steps == false
+        if: inputs.city_steps == false && steps.preflight.outputs.skip != 'true'
         working-directory: ${{ inputs.working_directory || '.' }}
         env:
+          FDL_DBT_FINGERPRINT: ${{ steps.preflight.outputs.fingerprint }}
           FDL_V2: ${{ steps.fdl-v2.outputs.path }}
           FDL_V2_READERS: ${{ steps.version.outputs.readers }}
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}

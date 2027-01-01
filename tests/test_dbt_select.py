@@ -126,3 +126,17 @@ class SelectionTests(unittest.TestCase):
             dbt.prepare(self.inputs)
             dbt.cache_file().write_text("{")
             self.assertFalse(dbt.unchanged())
+
+    def test_only_output_related_shared_scripts_invalidate_release(self):
+        scripts = Path("shared/scripts")
+        scripts.mkdir()
+        with patch.object(dbt.subprocess, "check_output", return_value=b""):
+            dbt.prepare(self.inputs)
+            old = dbt.PENDING.read_bytes()
+            (scripts / "queria_token.py").write_text("auth")
+            (scripts / "staging_full.py").write_text("test")
+            dbt.prepare(self.inputs)
+            self.assertEqual(old, dbt.PENDING.read_bytes())
+            (scripts / "build_v2.py").write_text("write")
+            dbt.prepare(self.inputs)
+            self.assertNotEqual(old, dbt.PENDING.read_bytes())

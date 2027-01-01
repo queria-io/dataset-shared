@@ -50,6 +50,21 @@ def cache_file():
     return Path(os.environ["FDL_DBT_STATE_DIR"]) / (hashlib.sha256(name.encode()).hexdigest() + ".json")
 
 
+# Files read by the native build, checks and publication. Auth, scheduling,
+# staging and unrelated maintenance commands do not define the result.
+BUILD_FILES = """
+build-fdl.sh build-v2.sh build_v2.py built_from.py check_description.py
+check_entities.py check_models.py check_names.py check_shrink.py check_stats.py
+dbt_select.py describe_v2.py drop_stale.py fdl_files.py fdl-requirements.txt
+manifests.py preflight.py publish_v2.py published_snapshot.py upstreams.py
+""".split()
+
+
+def build_files():
+    scripts = Path("shared/scripts")
+    return {scripts / name for name in BUILD_FILES}
+
+
 def prepare(inputs):
     state = snapshot(inputs)
     if not state:
@@ -57,9 +72,9 @@ def prepare(inputs):
     # Cover tracked descriptions, tests and release files, including uncommitted edits.
     tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "."]).split(b"\0")
     paths = {Path(os.fsdecode(name)) for name in tracked if name}
-    paths.update(Path("shared/scripts").glob("*.py"))
-    paths.update(Path("shared/scripts").glob("*.sh"))
-    paths.update(Path("shared/scripts").glob("*.json"))
+    paths.update(build_files())
+    if key := os.getenv("FDL_DBT_FINGERPRINT"):
+        state["preflight"] = key
     paths.add(Path("datapackage.json"))
     state["release"] = {str(p): digest(p) for p in paths if p.is_file()}
     PENDING.write_text(json.dumps(state))
@@ -79,6 +94,12 @@ def latest_commit():
         if not found or found[1].split("/")[1] != name:
             return None
         read, *_ = publish_v2.storage(publish_v2.credentials(found[1]))
+    return verified_commit(name, read)
+
+
+def verified_commit(name, read):
+    import publish_v2
+
     entry = publish_v2.latest_entry(name, read)
     if not entry:
         return None

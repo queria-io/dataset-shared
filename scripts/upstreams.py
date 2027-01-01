@@ -17,8 +17,6 @@ from functools import cache
 from pathlib import Path
 
 import describe_v2
-import duckdb
-import yaml
 
 UPSTREAMS = "fdl:upstreams"
 DEPENDENCIES = "fdl:dependencies"
@@ -39,6 +37,8 @@ def attached(profiles, own):
     if not Path(profiles).is_file():
         return {}
     found = {}
+    import yaml
+
     for profile in (yaml.safe_load(Path(profiles).read_text()) or {}).values():
         outputs = profile.get("outputs") if isinstance(profile, dict) else None
         for target in (outputs or {}).values():
@@ -119,6 +119,8 @@ def pinned(root):
 def add_reads(manifest, upstreams):
     """Add the tables of the upstreams that the compiled SQL of dbt's models reads to what
     the models depend on."""
+    import duckdb
+
     with duckdb.connect() as con:
         for node in manifest["nodes"].values():
             sql = node.get("compiled_code")
