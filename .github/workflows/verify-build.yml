@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: queria-io/dataset-shared
-          ref: bf62594863fd961fc2d602b478d770436d896880
+          ref: c9a8ace3380516c00cf236954fe092f05a6a6f99
           path: tools
           persist-credentials: false
       - uses: astral-sh/setup-uv@v7
@@ -51,6 +51,8 @@ jobs:
           ln -s "$root/tools" shared
           uv sync --locked
           "$(dirname "$FDL_V2")/python" -Es "$root/tools/scripts/verify_dataset.py"
-          if [[ -d tests ]] && find tests -name 'test_*.py' -print -quit | grep -q .; then
-            uv run --frozen --with pytest python -m pytest -q tests
-          fi
+          for suite in tests tests_py; do
+            if [[ -d "$suite" ]] && find "$suite" -name 'test_*.py' -print -quit | grep -q .; then
+              uv run --frozen --with pytest python -m pytest -q "$suite"
+            fi
+          done
