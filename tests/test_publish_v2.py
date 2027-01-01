@@ -281,6 +281,9 @@ class PublishTest(unittest.TestCase):
             [commit, ["fdl", "push", "--to", "remote", PARENT], ["fdl", "publish", "--to", "remote", PARENT]],
         )
         self.assertEqual(calls[0].kwargs["env"]["FDL_AUTHOR_NAME"], "bot")
+        self.assertEqual(calls[0].kwargs["env"]["FDL_SCAN_MEMORY_MIB"], "3072")
+        for c in calls[1:]:
+            self.assertNotIn("FDL_SCAN_MEMORY_MIB", c.kwargs["env"])
         for c in calls:
             self.assertEqual(c.kwargs["env"]["AWS_CONFIG_FILE"], "config")
             self.assertNotIn("AWS_SESSION_TOKEN", c.kwargs["env"])
@@ -536,3 +539,44 @@ class PublishTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "changed during push"):
                 self.publish(run, COMMITTED)
             self.assertEqual(run.call_count, 2)
+
+
+class ScanSettingsTest(unittest.TestCase):
+    def test_space_accounts_for_active_data_deletes_and_spill(self):
+        import duckdb
+
+        gib = 1024**3
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with duckdb.connect(str(root / "metadata.db")) as db:
+                for kind in ("data", "delete"):
+                    db.execute(f"CREATE TABLE ducklake_{kind}_file(file_size_bytes BIGINT, end_snapshot BIGINT)")
+                db.execute("INSERT INTO ducklake_data_file VALUES (?, NULL), (?, 10)", [38*gib, 99*gib])
+                db.execute("INSERT INTO ducklake_delete_file VALUES (?, NULL)", [2*gib])
+            memory = {"FDL_SCAN_MEMORY_MIB": "3072"}
+            with patch.object(publish_v2.shutil, "disk_usage") as usage:
+                self.assertEqual(publish_v2.scan_settings(root, initial=False), memory)
+                usage.assert_not_called()
+                usage.return_value = SimpleNamespace(free=60*gib - 1)
+                self.assertEqual(publish_v2.scan_settings(root, initial=True), memory)
+                usage.return_value = SimpleNamespace(free=60*gib)
+                self.assertEqual(publish_v2.scan_settings(root, initial=True),
+                                 memory | {"FDL_SCAN_TEMP_DIR": str(root.resolve())})
+                usage.side_effect = OSError("unavailable")
+                self.assertEqual(publish_v2.scan_settings(root, initial=True), memory)
+
+    def test_unknown_size_and_small_volume(self):
+        import duckdb
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = root / "metadata.db"
+            with duckdb.connect(str(catalog)) as db:
+                for kind in ("data", "delete"):
+                    db.execute(f"CREATE TABLE ducklake_{kind}_file(file_size_bytes BIGINT, end_snapshot BIGINT)")
+                db.execute("INSERT INTO ducklake_data_file VALUES (100, NULL), (NULL, NULL)")
+            self.assertNotIn("FDL_SCAN_TEMP_DIR", publish_v2.scan_settings(root, initial=True))
+            with duckdb.connect(str(catalog)) as db:
+                db.execute("DELETE FROM ducklake_data_file WHERE file_size_bytes IS NULL")
+            with patch.object(publish_v2.shutil, "disk_usage", return_value=SimpleNamespace(free=1024**3)):
+                self.assertNotIn("FDL_SCAN_TEMP_DIR", publish_v2.scan_settings(root, initial=True))

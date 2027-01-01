@@ -104,6 +104,8 @@ class Host:
         # What these read is public and on other hosts, so they need no credentials.
         if self.dataset and args[0] not in ("lock", "pin"):
             env |= self.settings
+        if self.dataset and args[0] == "commit" and "--meta-only" not in args:
+            env |= publish_v2.scan_settings(SOURCE, initial=not PARENT.exists())
         subprocess.run([binary(), *args], cwd=SOURCE, env=env, check=True)
 
     def secrets(self):

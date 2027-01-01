@@ -38,9 +38,15 @@ GitHub Actions では、共通の Apply（`sync.yml`）が dataset-shared を `s
 
 リポジトリの Actions 変数 `FDL_V2` が `true` のときは、main の Apply で v1 を公開した後に、同じ Parquet を参照する v2 も公開します。`queria-io/places` は `PLACES_FDL_V2` でも有効になります。`POST /api/oidc/github/r2-credentials` がそのリポジトリとデータセットに認証情報を発行する設定が、先に必要です。無いと 403 で v2 の公開が失敗します。書き込みにはその場で取得した 1 時間の一時認証情報を使います。`fdl` は AWS の設定の `credential_process` として `publish_v2.py credentials <データセット>` を呼び、期限が切れる前に取り直します。`directory` で渡したデータセットは 1 つずつ公開します。`city_steps` の Apply では v2 を公開しません。
 
+### v2 のコミットで使うメモリと一時ディスク
+
+FDL CLI 0.55.0 以降では、リモートのデータを含む公開用のコミットに `FDL_SCAN_MEMORY_MIB=3072` を渡します。これは接続ごとの DuckDB バッファの設定です。プロセス全体ではこれより多くのメモリを使います。メタデータだけの更新やローカルストアでの検証は対象外です。
+
+初回は DuckLake の現行データファイルと削除ファイルの合計サイズを調べます。作業ディレクトリの空き容量が合計サイズに加えてその半分か 4 GiB の大きい方を確保できる場合に、`FDL_SCAN_TEMP_DIR` を指定します。FDL は全ファイルをリモートから取得するときだけ、SHA-256 の計算時に保存したファイルをキー検査とプロファイル生成に再利用します。空き容量が少ない場合やサイズが分からない場合は一時保存を省きます。この場合も DuckDB が作業用のディスクを使うことがあります。
+
 ### Python で v2 をビルドする
 
-`tabledoc.yml` がなく `datapackage.json` があるデータセットでは、`FDL_V2` に fdl-cli 0.53.0 の wheel を入れた仮想環境の `bin/fdl` を指定します。`build-v2.sh` が同じ環境で作業用 SQLite カタログを作り、前回のファイルを参照しながら新しいファイルをローカルに書きます。更新前後の行が等しければ既存ファイルを再利用します。データセットの Python 環境には共通処理から旧 CLI を追加しません。個別のスクリプトに旧 API が残る場合は別途移行してください。
+`tabledoc.yml` がなく `datapackage.json` があるデータセットでは、`FDL_V2` に fdl-cli 0.55.0 の wheel を入れた仮想環境の `bin/fdl` を指定します。`build-v2.sh` が同じ環境で作業用 SQLite カタログを作り、前回のファイルを参照しながら新しいファイルをローカルに書きます。更新前後の行が等しければ既存ファイルを再利用します。データセットの Python 環境には共通処理から旧 CLI を追加しません。個別のスクリプトに旧 API が残る場合は別途移行してください。
 
 ローカルの動作確認では `FDL_V2_STORE` に空の絶対パスを指定し、`FDL_REMOTE` をそのフォルダの `file://` URL（末尾に `/`）にします。認証が必要な読み取りには Actions の OIDC、ローカルでは `QUERIA_TOKEN` または `FDL_TOKEN` を使います。
 
@@ -56,13 +62,13 @@ Python 版の CLI はハッシュ照合後に実行ごとの仮想環境へ入�
 
 - Python 版の依存は `scripts/fdl-requirements.txt` のバージョンとハッシュで固定します。Python 版のバージョンを変えたら、fdl のリポジトリの同じタグで `uv export --frozen --no-emit-project --no-dev --no-annotate --no-header` を実行し、このファイルを置き換えてください。
 - `candidate` は移行先の候補です。FDL 形式の宣言を持つ PR では、公開中のバージョンと移行候補の両方のスキーマを検査します。候補の指定だけでは公開に使うバージョンは変わりません。
-- 0.53.0 で列の識別子に外部定義が必要な場合、指定がなければ `queria/vocabulary` の 1.2.0 を `fdl:definitions` に追加し、`fdl lock` で解決します。独自の定義元がある場合は宣言に明記してください。公開前に前のバージョンの列の識別子が消えていないか、識別子が実際に解決されたかを確認します。
+- 0.53.0 以降で列の識別子に外部定義が必要な場合、指定がなければ `queria/vocabulary` の 1.2.0 を `fdl:definitions` に追加し、`fdl lock` で解決します。独自の定義元がある場合は宣言に明記してください。公開前に前のバージョンの列の識別子が消えていないか、識別子が実際に解決されたかを確認します。
 - 旧形式で `entities: null` のバージョンは、0.51.0 の `repackage` で移せません。既存の公開ファイルを保持し、元の表と列の宣言を含む通常のビルドで新しいコミットを作ります。初回と次回の更新を隔離先で確認してから公開に使うバージョンを切り替えます。
 - v1 とその並行公開には [fdl-cli 0.50.2 まで](https://github.com/queria-io/fdl/tree/cli-v0.51.0#readme)を指定します。0.51.0 は PyPI からインストールしても Rust の実行ファイルだけが入ります。
 - `python_cli` で v1 のビルド、並行公開、v1 の単体テストに使う Python パッケージ fdl-cli を一括指定します。各リポジトリの uv.lock と異なる場合があります。変更したら `python3 scripts/fdl_versions.py --sync-helpers` で`publish_v2.py` の依存宣言を更新してください。CI で一致を検査します。
 - 旧 Actions 変数 `FDL_V2_VERSION` と `FDL_V2_SHA256` が残っている場合は設定と一致する組だけを受け付けます。次にバージョンを変える前に両方の変数を外します。取得や照合に失敗すると、v1 の公開も始めません。
 - `repositories` の `parallel`（真偽値）は v1 との並行公開を、`readers`（文字列 `"true"`、`"v1"`、`""`）は読取先を指定します。省略すると従来の Actions 変数を使います。`city_steps` の対象は従来どおり v1 です。
-- `GITHUB_REPOSITORY=queria-io/ontology python3 scripts/fdl_versions.py` で選択結果を確認できます。対象ディレクトリで実行してください。通常の Apply はスクリプトの参照先（stable、main、SHARED_REF）の設定を使います。公開用 CLI の既定版は 0.53.0 です。版の設定を持たない旧 stable は旧コマンドを呼ぶため、移行期間だけ 2b26508 の設定（既定 2.0.0-alpha.8）を使います。stable に設定が入ると、その設定に自動で切り替わります。公開前検査の適用にはスクリプト側も更新が必要です。
+- `GITHUB_REPOSITORY=queria-io/ontology python3 scripts/fdl_versions.py` で選択結果を確認できます。対象ディレクトリで実行してください。通常の Apply はスクリプトの参照先（stable、main、SHARED_REF）の設定を使います。公開用 CLI の既定のバージョンは 0.55.0 です。バージョンの設定を持たない旧 stable は旧コマンドを呼ぶため、移行期間だけ 2b26508 の設定（既定 2.0.0-alpha.8）を使います。stable に設定が入ると、その設定に自動で切り替わります。公開前検査の適用にはスクリプト側も更新が必要です。
 
 Queria の画面・検索・API は、Actions 変数 `FDL_V2_READERS` を `true` にするまで v1 を読みます。`true` にして Apply を実行すると、v2 を公開した後に `POST /api/datasets/<handle>/<name>/publish` へ v2 のコミットの ID を送り、v2 に切り替えます。データが変わっていなくても切り替わります。送信に失敗したらビルドも失敗します。もう一度 Apply を実行すると、同じ ID を送り直します。Queria の応答に `warnings` があれば、警告としてログに出します。ビルドは失敗しません。
 
@@ -1087,7 +1093,7 @@ Calendar、Ontology、INSEE の各リポジトリで、Actions の「Verify stag
 `main` を選んで手動実行する。通常の公開ジョブは実行しない。
 `sync.yml@main` に `staging_check: true` を渡した場合だけ、共通の検証ジョブが動く。
 
-検証用の CLI は scripts/fdl_versions.json の staging_versions で指定します。Calendar と Ontology は 0.53.0、それ以外は staging_check のバージョンを使います。通常の公開ジョブの既定は変わりません。
+検証用の CLI は scripts/fdl_versions.json の staging_versions で指定します。Calendar と Ontology は 0.55.0、それ以外は staging_check のバージョンを使います。通常の公開ジョブの既定は変わりません。
 表のファイル一覧が目録にないバージョンでは、そのコミットの Iceberg カタログから
 現在のスナップショットを開きます。削除用のファイルはデータファイル数に含めません。
 全表の検証では、Parquet の SHA-256 を Iceberg の記録と照合します。旧目録にファイル一覧がある場合は、
@@ -1178,7 +1184,7 @@ Calendar と Ontology の Verify staging publish で、両方の実行とも
 新しい実行ごとに非公開の `calendar_full_<run_id>` または `vocabulary_full_<run_id>` を作る。
 同じ名前が既にあれば停止する。再度作成するときは新しい手動実行を開始する。
 
-- 検証用コピーのパッケージ名、ID と dbt のカタログ名を合わせ、Python 版 FDL 0.53.0 と
+- 検証用コピーのパッケージ名、ID と dbt のカタログ名を合わせ、FDL CLI 0.55.0 と
   通常の `scripts/build.sh` で全表を作る。ビルドに認証情報は渡さない。
 - `FDL_V2_STORE` に生成したファイルをステージング専用の一時認証情報で R2 に転送する。
   ファイルをすべて読み戻し、コミットを公開 API に登録して照合する。
