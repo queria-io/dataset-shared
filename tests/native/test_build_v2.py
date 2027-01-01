@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import build_v2  # noqa: E402
 
@@ -24,10 +24,7 @@ def manifest(*resources, **more):
 
 class NativeBuildTest(unittest.TestCase):
     def test_build_and_reader_share_the_wheel_environment(self):
-        api = Mock()
-        with patch.dict(os.environ, {"FDL_NATIVE_BUILD": "1"}, clear=True), \
-             patch.dict(sys.modules, {"fdl": Mock(build=api), "fdl.catalog": None, "fdl.stores": None}):
-            self.assertIs(build_v2.build_api(), api)
+        with patch.object(build_v2, "build") as api:
             with patch.object(build_v2, "PARENT") as parent:
                 parent.exists.return_value = True
                 host = Mock(**{"secrets.return_value": ["setup"]})
@@ -112,14 +109,17 @@ class CatalogTest(unittest.TestCase):
         import duckdb
 
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "metadata.db"
+            path = Path(folder).resolve() / "metadata.db"
+            working = path.with_suffix(".sqlite")
+            data = path.parent / "tables"
+            build_v2.build.start(working, data=data, published="https://example.com/tables/")
             with duckdb.connect() as con:
-                con.execute(f"ATTACH 'ducklake:{path}' AS lake (DATA_PATH '{folder}/tables/', DATA_INLINING_ROW_LIMIT 0)")
+                con.execute(f"ATTACH 'ducklake:sqlite:{working}' AS lake (DATA_PATH '{data}/', DATA_INLINING_ROW_LIMIT 0)")
                 for name in ("ended", "live"):
                     con.execute(f"CREATE TABLE lake.{name} AS SELECT range AS i FROM range(5)")
                     con.execute(f"DELETE FROM lake.{name} WHERE i < 2")
                 con.execute("DELETE FROM lake.ended")
-            build_v2.build_api().end_deletes(path)
+            build_v2.build.freeze(working, path, published="https://example.com/tables/")
             with duckdb.connect(str(path)) as con:
                 self.assertEqual(
                     con.execute(
@@ -181,15 +181,13 @@ class StoreTest(Folder):
             self.assertLessEqual(host.settings.items(), env.items())
 
     def test_tables_that_cannot_be_compared_are_published(self):
-        from fdl import catalog
-
         parent = self.top / "parent.json"
         parent.write_text("{}")
         host = Mock(**{"secrets.return_value": []})
-        for result, same in ((catalog.CatalogError("Out of Memory Error"), False), ([True], True)):
+        for result, same in ((RuntimeError("Out of Memory Error"), False), ([True], True)):
             with (
                 patch.object(build_v2, "PARENT", parent),
-                patch.object(catalog, "same_contents", side_effect=result),
+                patch.object(build_v2.build, "same_contents", side_effect=result),
                 patch("sys.stderr"),
             ):
                 self.assertIs(build_v2.same_rows(host, 1), same)
@@ -200,7 +198,7 @@ class StoreTest(Folder):
 
 
 class CommandsTest(Folder):
-    """The commands of the alphas and of 2.0.0, with a stand-in for fdl."""
+    """Commands passed to the wheel CLI."""
 
     COMMIT = "01912345-6789-7890-aaaa-0123456789ab"
 
@@ -223,9 +221,8 @@ class CommandsTest(Folder):
             (self.source / ".fdl/HEAD").write_text(self.COMMIT)
             (folder / "datapackage.json").write_text(json.dumps(manifest()))
 
-    def publish(self, lock):
+    def publish(self):
         with (
-            patch.object(build_v2.upstreams, "locks", return_value=lock),
             patch.object(build_v2.Host, "fdl", lambda _, *args: self.fdl(*args)),
             patch.object(build_v2, "PARENT", self.top / "parent.json"),
         ):
@@ -239,31 +236,22 @@ class CommandsTest(Folder):
         ("publish", "--to", "remote", COMMIT),
     ]
 
-    def test_an_alpha_publishes_the_files_as_they_are(self):
-        self.assertIn("schemas/table/v1.json", self.publish(False))
-        self.assertEqual(self.commands, self.END)
-
-    def test_2_0_0_drops_unused_upstreams_from_the_lock_of_the_build(self):
+    def test_publish_drops_unused_upstreams_from_the_lock_of_the_build(self):
         noted = {"dependencies": {"poi": {"url": "https://example.com/poi/"}}}
         (self.source / "fdl-lock.json").write_text(json.dumps(noted))
-        self.assertIn("schemas/v2/table.json", self.publish(True))
+        self.assertIn("schemas/v2/table.json", self.publish())
         self.assertEqual(self.commands, [("lock",), *self.END])
         self.assertEqual(json.loads((self.source / "fdl-lock.json").read_text()), noted)
         self.assertNotIn("fdl:dependencies", json.loads((self.source / "datapackage.json").read_text()))
 
-    def test_the_catalog_is_fetched_with_the_command_of_the_version(self):
-        for lock, command in ((False, ("fetch",)), (True, ("ducklake", "fetch"))):
-            self.commands.clear()
-            with (
-                self.subTest(lock=lock),
-                patch.object(build_v2.upstreams, "locks", return_value=lock),
-                patch.object(build_v2, "SOURCE", self.top / f"source-{lock}"),
-                patch.object(build_v2.publish_v2, "restore_latest", return_value=({"fdl:commit": self.COMMIT}, {})),
-                patch.object(build_v2.Host, "fdl", side_effect=self.fetch, autospec=True),
-                self.assertRaises(StopIteration),
-            ):
-                build_v2.start()
-            self.assertEqual(self.commands, [(*command, "--to", "remote", self.COMMIT)])
+    def test_fetch_parent_catalog(self):
+        with (
+            patch.object(build_v2.publish_v2, "restore_latest", return_value=({"fdl:commit": self.COMMIT}, {})),
+            patch.object(build_v2.Host, "fdl", side_effect=self.fetch, autospec=True),
+            self.assertRaises(StopIteration),
+        ):
+            build_v2.start()
+        self.assertEqual(self.commands, [("ducklake", "fetch", "--to", "remote", self.COMMIT)])
 
     def fetch(self, _, *args):
         """What follows needs a catalog, so the test ends here."""

@@ -22,12 +22,6 @@ def load(path=POLICY):
             raise ValueError(f"Invalid FDL version: {version}")
         if not re.fullmatch("[a-f0-9]{64}", digest):
             raise ValueError(f"Invalid SHA-256 for FDL {version}")
-    version = policy["python_cli"]
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise ValueError("Invalid python_cli")
-    # PyPI still distributes fdl-cli, but 0.51.0 ships only the Rust executable.
-    if tuple(map(int, version.split("."))) > (0, 50, 2):
-        raise ValueError("python_cli needs Python fdl-cli (through 0.50.2)")
     for key in ("default", "candidate", "staging_check"):
         if policy[key] not in releases:
             raise ValueError(f"No binary for {key}")
@@ -42,6 +36,16 @@ def load(path=POLICY):
         if type(entry.get("parallel", False)) is not bool or entry.get("readers", "") not in ("", "true", "v1"):
             raise ValueError(f"Invalid publication options for {repo}")
     return policy
+
+
+def v1_version(policy):
+    version = policy.get("python_cli", "")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("Invalid python_cli")
+    # PyPI still distributes fdl-cli, but 0.51.0 ships only the Rust executable.
+    if tuple(map(int, version.split("."))) > (0, 50, 2):
+        raise ValueError("python_cli needs Python fdl-cli (through 0.50.2)")
+    return version
 
 
 def version_for(repo, policy=None):
@@ -80,15 +84,14 @@ def main():
     policy = load()
     if args.sync_helpers:
         # PEP 723 is read by uv before the script itself can read the policy.
-        for name in ("legacy_build.py", "publish_v2.py"):
-            path = POLICY.with_name(name)
-            text, count = re.subn(r'fdl-cli==[0-9.]+', 'fdl-cli==' + policy["python_cli"], path.read_text())
-            if count != 1:
-                raise ValueError(f"Expected one fdl-cli pin in {name}")
-            path.write_text(text)
+        path = POLICY.with_name("publish_v2.py")
+        text, count = re.subn(r'fdl-cli==[0-9.]+', 'fdl-cli==' + v1_version(policy), path.read_text())
+        if count != 1:
+            raise ValueError(f"Expected one fdl-cli pin in {path.name}")
+        path.write_text(text)
         return
     if args.build_cli:
-        print(policy["python_cli"])
+        print(v1_version(policy))
         return
     dirs = [Path(d) for d in os.getenv("DIRECTORIES", "").split()] or [Path.cwd()]
     result = resolve(policy, os.environ, dirs, args.staging)

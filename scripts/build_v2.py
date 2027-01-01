@@ -34,6 +34,8 @@ import tempfile
 from functools import cache
 from pathlib import Path
 
+from fdl import build
+
 import check_description
 import check_entities
 import manifests
@@ -137,16 +139,7 @@ def write_package(host):
     return given
 
 
-def build_api():
-    if os.environ.get("FDL_NATIVE_BUILD") == "1":
-        from fdl import build
-        return build
-    import legacy_build
-    return legacy_build
-
-
 def start():
-
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     host = Host(name)
     tables = (SOURCE / "tables").resolve()
@@ -155,14 +148,13 @@ def start():
     write_package(host)
     # Before the build, which reads the versions of now.
     candidates = upstreams.attached("profiles.yml", host.url)
-    lock = upstreams.locks(binary())
-    upstreams.pin(lambda: host.fdl("lock" if lock else "pin"), SOURCE / "datapackage.json", candidates, lock)
+    upstreams.pin(lambda: host.fdl("lock"), SOURCE / "datapackage.json", candidates, lock=True)
     entry, parent = publish_v2.restore_latest(SOURCE, name, host.read)
     fetched = None
     if entry is not None:
-        host.fdl(*(["ducklake"] if lock else []), "fetch", "--to", HOST, entry["fdl:commit"])
+        host.fdl("ducklake", "fetch", "--to", HOST, entry["fdl:commit"])
         fetched = SOURCE / "metadata.db"
-    build_api().start(WORKING, data=tables, published=host.data + "tables/", source=fetched)
+    build.start(WORKING, data=tables, published=host.data + "tables/", source=fetched)
     if fetched is None:
         print("nothing is published as FDL v2 yet: starting from an empty catalog")
         return
@@ -258,7 +250,7 @@ def same_rows(host, since):
         return False
     import duckdb
     try:
-        return build_api().same_contents(WORKING, since, data=SOURCE / "tables", setup=host.secrets())
+        return build.same_contents(WORKING, since, data=SOURCE / "tables", setup=host.secrets())
     except (RuntimeError, duckdb.OutOfMemoryException) as error:
         print(f"warning: could not compare the tables ({error}); publishing", file=sys.stderr)
         return False
@@ -307,7 +299,7 @@ def publish(message, since, meta_only):
     if meta_only:
         names = [r["name"] for r in tables_of(parent)]
     else:
-        tables = build_api().freeze(WORKING, SOURCE / "metadata.db", published=host.data + "tables/")
+        tables = build.freeze(WORKING, SOURCE / "metadata.db", published=host.data + "tables/")
         move_mixed(host, tables)
         names = list(tables)
 
@@ -323,15 +315,12 @@ def publish(message, since, meta_only):
         python = python_models(manifest)
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
-    lock = upstreams.locks(binary())
-    if lock:
-        given = check_entities.with_definitions(SOURCE, given)
-    (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock), ensure_ascii=False))
-    if lock:
-        manifests.name_schemas(SOURCE)
-        if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS):
-            # Without the datasets that the build turned out not to read.
-            host.fdl("lock")
+    given = check_entities.with_definitions(SOURCE, given)
+    (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock=True), ensure_ascii=False))
+    manifests.name_schemas(SOURCE)
+    if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS):
+        # Without the datasets that the build turned out not to read.
+        host.fdl("lock")
     hide_internal(SOURCE, names)
     assets = Path(os.environ.get("FDL_ASSETS") or "data/assets")
     if assets.is_dir():
@@ -357,6 +346,7 @@ def main():
     data.add_argument("--since", type=int)
     data.add_argument("--meta-only", action="store_true")
     args = parser.parse_args()
+    os.environ["FDL_NATIVE_BUILD"] = "1"
     if args.command == "start":
         start()
     else:

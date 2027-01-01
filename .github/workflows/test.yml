@@ -13,3 +13,21 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       # fetch.py は標準ライブラリだけで書いているので、プロジェクトの依存は入れない
       - run: uv run --no-project --python 3.13 --with fastavro==1.12.1 --with pyyaml --with jsonschema --with duckdb --with pymupdf --with dbt-duckdb --with "fdl-cli==$(python3 scripts/fdl_versions.py --build-cli)" --with pyarrow --with boto3==1.45.7 python -m unittest discover -s tests -v
+
+  native-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - id: version
+        run: python3 scripts/fdl_versions.py
+      - id: wheel
+        env:
+          FDL_VERSION: ${{ steps.version.outputs.version }}
+          FDL_SHA256: ${{ steps.version.outputs.sha256 }}
+          FDL_ARTIFACT: ${{ steps.version.outputs.artifact }}
+        run: bash scripts/install-fdl.sh
+      - name: Test the v2 build in the wheel environment
+        env:
+          FDL_V2: ${{ steps.wheel.outputs.path }}
+        run: '"$(dirname "$FDL_V2")/python" -m unittest discover -s tests/native -v'

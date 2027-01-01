@@ -78,11 +78,17 @@ class VersionTest(unittest.TestCase):
             with self.subTest(version=version):
                 path.write_text(json.dumps(self.policy | {"python_cli": version}))
                 with self.assertRaisesRegex(ValueError, "python_cli"):
-                    versions.load(path)
+                    versions.v1_version(versions.load(path))
 
     def test_python_helpers_match_the_policy(self):
-        for script in ("legacy_build.py", "publish_v2.py"):
-            self.assertIn('fdl-cli==' + self.policy["python_cli"] + '"', (SCRIPTS / script).read_text())
+        self.assertIn('fdl-cli==' + versions.v1_version(self.policy) + '"', (SCRIPTS / "publish_v2.py").read_text())
+
+    def test_native_settings_do_not_require_a_v1_pin(self):
+        del self.policy["python_cli"]
+        path = self.root / "policy.json"
+        path.write_text(json.dumps(self.policy))
+        (self.root / "datapackage.json").touch()
+        self.assertEqual(versions.resolve(versions.load(path), {}, [self.root])["artifact"], "wheel")
 
     def test_central_readers_and_parallel_override(self):
         self.policy["repositories"]["queria-io/example"] = {"parallel": True, "readers": "true"}

@@ -386,7 +386,7 @@ jobs:
           node-version: ${{ inputs.node_version }}
 
       # queria はベータ開発中なので、常に最新版を使用する (依存に無ければ uv が無視する)。
-      # fdl-cli と tabledoc のバージョンは scripts/build-fdl.sh が固定する
+      # v1 用の fdl-cli と tabledoc は build-fdl.sh が固定する。v2 は専用環境を使う
       - name: Install dependencies
         working-directory: ${{ inputs.working_directory || '.' }}
         run: |
