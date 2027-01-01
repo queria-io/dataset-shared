@@ -20,7 +20,6 @@ from uuid import UUID, uuid5
 
 import manifests
 import publish_v2
-from published_files import data_files, qualified
 import queria_token
 
 API = "https://stg.queria.io/api"
@@ -138,6 +137,8 @@ def verify_sample(raw, rows, root):
 
 def release(binary, source, run, store, settings, read, current, *, step):
     """Build on the latest staging commit. Only our own check may be updated."""
+    from published_files import data_files, qualified
+
     name = source["name"]
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -242,6 +243,9 @@ def main():
     require(source["name"] == name and str(UUID(manifests.dataset_id(source))) == manifests.dataset_id(source), "Wrong package")
     if declared:
         require(name != "insee", "Unsupported input check")
+        if env.get("STG_INPUT_CACHE_RUN") not in (None, "", "seed"):
+            from staging_inputs import replay
+            return replay((Path("source") / path).resolve().parent, source)
         from staging_inputs import run
         return run(Path(sys.argv[1]).resolve(), (Path("source") / path).resolve().parent, source)
     if env.get("STG_FULL_BUILD") == "true" and name in ("calendar", "vocabulary"):

@@ -2,12 +2,15 @@
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+from uuid import UUID
 
-import duckdb
 import dbt_select
+from preflight import storage_commit
 import publish_v2
 import staging_full as full
 from staging_check import api, checked_dataset, exchange, require, store_for
@@ -48,14 +51,69 @@ def preflight(root, store, phase):
     require(skip == (phase == "unchanged"), "Unexpected preflight decision")
     if skip:
         urls = json.loads((root / "scripts/inputs.json").read_bytes())["https"]
-        require("HTTP 200" not in result.stdout and result.stdout.count("HTTP 304") == len(urls),
+        require("HTTP 200" not in result.stdout and result.stdout.count("no body).") == len(urls),
                 "Expected no input body transfer")
         return None
     return dict(FDL_INPUT_KEY=values["input_key"], FDL_INPUT_EXTERNAL=values["external"],
                 FDL_INPUT_STATE=state)
 
 
+def cache_dir():
+    return Path(os.environ["RUNNER_TEMP"]) / "staging-inputs"
+
+
+def seed(state, name, version):
+    info = json.loads((state / "declared-v1.json").read_bytes())
+    require(info["name"] == name and info["commit"] == version, "Wrong cached publication")
+    cache = cache_dir()
+    cache.mkdir()
+    for path in state.iterdir():
+        require(not path.is_symlink() and path.is_file() and
+                re.fullmatch(r"(declared-v1|validator-[a-f0-9]{64})\.json", path.name),
+                "Unexpected input state")
+        shutil.copyfile(path, cache / path.name)
+    print(f"Saved hashes for {name} at {version}", flush=True)
+
+
+def replay(root, source):
+    run_id = os.environ["STG_INPUT_CACHE_RUN"]
+    require(re.fullmatch("[0-9]+", run_id) and run_id != os.environ["GITHUB_RUN_ID"],
+            "Expected a different staging run")
+    cache = cache_dir()
+    info = json.loads((cache / "declared-v1.json").read_bytes())
+    name = info["name"]
+    require(re.fullmatch(source["name"] + "_inputs_" + run_id + "_[0-9]+", name),
+            "Cache does not belong to this dataset and run")
+    version = str(UUID(info["commit"]))
+    full.prepare(root, source, name)
+    commit(root)
+    token = exchange("token")["token"]
+    path = "/datasets/queria/" + name
+    row = api(path, token=token)[1]["dataset"]
+    dataset_id = checked_dataset(row, name)
+    require(row["catalog_etag"] == version, "Published version changed")
+    auth = exchange("r2-credentials", dataset="queria/" + name)
+    store_for(auth, dataset_id)
+    require(storage_commit(name, auth) == version, "Staging R2 version changed")
+    with tempfile.TemporaryDirectory() as temp:
+        out = Path(temp) / "outputs"
+        env = dict(PATH=os.environ["PATH"], GITHUB_REPOSITORY=os.environ["GITHUB_REPOSITORY"],
+                   FDL_SHA256=os.environ["FDL_SHA256"], FDL_INPUT_STATE=str(cache),
+                   GITHUB_OUTPUT=str(out))
+        result = subprocess.run([sys.executable, "-S", "shared/scripts/staging_inputs.py", version],
+                                env=env, cwd=root, text=True, capture_output=True,
+                                check=True)
+        print(result.stdout, flush=True)
+        require(out.is_file() and "skip=true" in out.read_text().splitlines(),
+                "Restored inputs did not match")
+    print(f"Verified staging replay: {name} at {version}; no setup, build or publish", flush=True)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print("skip=true", file=out)
+
+
 def run(binary, root, source):
+    import duckdb
+
     package = source["name"]
     run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     require(package in TARGET and run_id.isdecimal() and attempt.isdecimal(), "Invalid staging target")
@@ -108,4 +166,13 @@ def run(binary, root, source):
             require(checked_dataset(row, name) == dataset_id and row["catalog_etag"] == version,
                     "Wrong published version")
             print(f"Published {name} {phase}: {version}, {TARGET[package]} rows={actual}", flush=True)
+            if phase == "initial" and os.getenv("STG_INPUT_CACHE_RUN") == "seed":
+                seed(base / "inputs", name, version)
+                return
             parent, previous, count = version, restored, actual
+
+
+if __name__ == "__main__":
+    # No Access or OIDC credentials are passed to the subprocess doing Git and input checks.
+    import preflight as probe
+    probe.main(latest=lambda _: str(UUID(sys.argv[1])))

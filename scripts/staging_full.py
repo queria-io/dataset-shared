@@ -13,12 +13,9 @@ import subprocess
 import tempfile
 from uuid import UUID, uuid5
 
-import duckdb
-
 import fdl_versions
 import manifests
 import publish_v2
-from published_files import iceberg_files, qualified
 from staging_check import DATA, api, checked_dataset, exchange, require, store_for
 
 TABLES = {
@@ -115,6 +112,8 @@ def build(binary, root, store, name, expected=None, *, metadata=False, inputs=No
 
 
 def snapshot(store, package, name, identity, parent):
+    from published_files import iceberg_files, qualified
+
     def read(key):
         path = (store / key).resolve()
         require(path.is_relative_to(store), "Bad object path")
@@ -158,6 +157,8 @@ INPUT_COLUMNS = {
 
 def verify(before, after, input_change=False):
     require(before.keys() == after.keys() and len(before.keys() & REMOVE.keys()) == 1, "Wrong tables")
+    import duckdb
+
     with duckdb.connect() as db:
         for table, paths in before.items():
             db.read_parquet(paths).create_view("original", replace=True)

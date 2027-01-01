@@ -85,3 +85,32 @@ class ConditionalTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.get()
             self.assertNotIn("--header", self.args)
+
+    def test_head_match_even_if_get_ignores_conditions(self):
+        digest, _ = self.get()
+        self.curl.reset_mock()
+        self.assertEqual(self.get(), (digest, 0))
+        self.assertEqual(self.curl.call_count, 1)
+        self.assertIn("--head", self.args)
+
+    def test_unseen_tag_needs_body_or_get_confirmation(self):
+        digest, _ = self.get()
+        self.headers = 'ETag: "unseen"'
+        def answer(args, **kwargs):
+            self.status = b"200" if "--head" in args else b"304"
+            return self.respond(args, **kwargs)
+        self.curl.side_effect = answer
+        self.assertEqual(self.get(), (digest, 0))
+        self.assertNotIn("--head", self.args)
+        self.assertNotIn("unseen", inputs.validator_path(URL).read_text())
+
+    def test_head_not_supported(self):
+        self.get()
+        def answer(args, **kwargs):
+            if "--head" in args:
+                raise inputs.subprocess.CalledProcessError(22, "curl")
+            return self.respond(args, **kwargs)
+        self.curl.side_effect = answer
+        self.status = b"304"
+        self.assertEqual(self.get()[1], 0)
+        self.assertNotIn("--head", self.args)
