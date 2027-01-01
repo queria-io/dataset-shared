@@ -78,7 +78,7 @@ def fixture(root, package):
 
 def change_input(path, package):
     data = path.read_bytes()
-    key = b"1955/1/1," if package == "calendar" else b"ward,"
+    key = b"1955/1/1," if package == "calendar" else b"city_code,"
     require(data.count(b"\n" + key) == 1, "Unexpected source row")
     path.write_bytes(data.replace(b"\n" + key, b"\n" + key + b"TEST-", 1))
 
@@ -142,7 +142,7 @@ def snapshot(store, package, name, identity, parent):
 INPUT_COLUMNS = {
     "calendar.day": ("date = DATE '1955-01-01'", "holiday_name"),
     "main.raw_holidays": ("date = DATE '1955-01-01'", "holiday_name"),
-    "terms.data_elements": ("name = 'ward'", "title"),
+    "terms.data_elements": ("name = 'city_code'", "title"),
 }
 
 
