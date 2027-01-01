@@ -15,10 +15,10 @@ from uuid import UUID, uuid5
 
 import duckdb
 
+import fdl_versions
 import manifests
 import publish_v2
-from published_files import data_files, qualified
-from published_snapshot import published_snapshot
+from published_files import iceberg_files, qualified
 from staging_check import DATA, api, checked_dataset, exchange, require, store_for
 
 TABLES = {
@@ -122,9 +122,7 @@ def snapshot(store, package, name, identity, parent):
 
     entry = publish_v2.latest_entry(name, read)
     commit = str(UUID(entry["fdl:commit"]))
-    raw = read(entry["path"])
-    require("sha256:" + hashlib.sha256(raw).hexdigest() == entry["hash"], "Bad manifest")
-    doc = json.loads(raw)
+    doc, _ = publish_v2.read_manifest(name, entry, read)
     require(doc["fdl:commit"] == commit and manifests.dataset_id(doc) == identity
             and doc.get("fdl:parent") == parent and commit != parent and doc["fdl:ducklakeCatalog"],
             "Unexpected version or parent")
@@ -133,14 +131,20 @@ def snapshot(store, package, name, identity, parent):
     base = DATA + name + "/"
     files = {}
     for table, resource in tables.items():
-        # Check the Iceberg manifest independently of the FDL file list.
-        _, current = published_snapshot(commit, table, base, read)
-        require(int(current["summary"].get("total-delete-files", 0)) == 0, "Unexpected deletes")
-        physical = data_files({"name": table}, commit, base, read)
-        require({f["path"] for f in physical} == {f["path"] for f in resource["fdl:files"]},
-                "Iceberg and package disagree")
-        for f in resource["fdl:files"]:
-            require("sha256:" + hashlib.sha256(read(f["path"])).hexdigest() == f["hash"], "Bad Parquet")
+        physical = iceberg_files(table, commit, base, read, allow_deletes=False)
+        legacy = {}
+        if "fdl:files" in resource:
+            for f in resource["fdl:files"]:
+                require(not f.get("deletes"), "Unexpected deletes")
+                require(f["path"] not in legacy, "Duplicate file")
+                legacy[f["path"]] = f["hash"]
+            require(legacy.keys() == {f["path"] for f in physical}, "Iceberg and package disagree")
+        for f in physical:
+            key = f["path"]
+            # Older catalogs only recorded the checksum in the package.
+            expected = legacy.get(key, f["hash"])
+            require(f["hash"] is None or f["hash"] == expected, "Iceberg checksum mismatch")
+            require(expected and "sha256:" + hashlib.sha256(read(key)).hexdigest() == expected, "Bad Parquet")
         files[table] = [str(store / f["path"]) for f in physical]
     return commit, files
 
@@ -259,8 +263,9 @@ def run(binary, root, source, run_id):
     name = f"{package}_full_{mode if replay else run_id}"
     path = "/datasets/queria/" + name
     if not replay:
-        require(subprocess.check_output([binary, "--version"], text=True).strip() == "fdl 0.53.0",
-                "Full staging check requires FDL 0.53.0")
+        version = fdl_versions.resolve(fdl_versions.load(), os.environ, [], staging=True)["version"]
+        require(subprocess.check_output([binary, "--version"], text=True).strip() == f"fdl {version}",
+                f"Full staging check requires FDL {version}")
     identity = prepare(root, source, name)
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp).resolve()

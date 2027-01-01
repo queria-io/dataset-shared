@@ -17,6 +17,16 @@ class FullBuildTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
+    def test_version_must_match_staging_policy(self):
+        policy = full.fdl_versions.load()
+        policy["staging_versions"]["queria-io/dataset-calendar"] = "0.54.0"
+        policy["python_wheels"]["0.54.0"] = "a" * 64
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "queria-io/dataset-calendar"}, clear=True), \
+                patch.object(full.fdl_versions, "load", return_value=policy), \
+                patch.object(full.subprocess, "check_output", return_value="fdl 0.53.0"):
+            with self.assertRaisesRegex(RuntimeError, "requires FDL 0.54.0"):
+                full.run(Path("/bin/fdl"), self.root, {"name": "calendar"}, "1")
+
     def test_build_receives_no_credentials(self):
         with patch.dict(os.environ, {"PATH": "/bin", "HOME": "/tmp", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "test",
                                      "STG_ACCESS_CLIENT_SECRET": "test", "FDL_REMOTE": "https://data.queria.io/",

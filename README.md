@@ -1043,6 +1043,9 @@ Calendar、Ontology、INSEE の各リポジトリで、Actions の「Verify stag
 検証用の CLI は scripts/fdl_versions.json の staging_versions で指定します。Calendar と Ontology は 0.53.0、それ以外は staging_check のバージョンを使います。通常の公開ジョブの既定は変わりません。
 表のファイル一覧が目録にないバージョンでは、そのコミットの Iceberg カタログから
 現在のスナップショットを開きます。削除用のファイルはデータファイル数に含めません。
+全表の検証では、Parquet の SHA-256 を Iceberg の記録と照合します。旧目録にファイル一覧がある場合は、
+一覧と Iceberg のパスが一致することも確かめ、旧目録だけに記録された SHA-256 も使います。
+この検証は Parquet を直接比較するため、削除ファイルが必要な表は検証を中止します。
 
 ### 入力宣言の検証
 

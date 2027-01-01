@@ -5,12 +5,15 @@ from io import BytesIO
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from fastavro import writer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from published_files import data_files
+import staging_full
 
 COMMIT = "01912345-6789-7890-aaaa-0123456789ab"
 BASE = "https://example.com/demo/"
@@ -63,10 +66,13 @@ class FilesTest(unittest.TestCase):
             ]),
         }
 
-    def files(self):
+    def serialize_rest(self):
         self.objects[REST] = json.dumps({
             "metadata": self.metadata, "metadata-location": BASE + META + "v1.metadata.json",
         }).encode()
+
+    def files(self):
+        self.serialize_rest()
         return data_files(TABLE, COMMIT, BASE, self.objects.get)
 
     def test_delete_vectors_and_removed_files_are_not_data_files(self):
@@ -74,6 +80,61 @@ class FilesTest(unittest.TestCase):
         old = FILE | {"deletes": {"path": "tables/removed-rows.parquet", "rows": 1}}
         self.assertEqual(data_files({"fdl:files": [old]}, COMMIT, BASE, None), [old])
         self.assertEqual(data_files({"fdl:files": []}, COMMIT, BASE, None), [])
+
+    def stage(self, table):
+        self.serialize_rest()
+        path = f"datapackage-{COMMIT}.json"
+        self.objects[path] = json.dumps({
+            "name": "demo", "id": "test", "fdl:commit": COMMIT, "fdl:ducklakeCatalog": {"path": "db"},
+            "resources": [table],
+        }).encode()
+        self.objects["datapackage.json"] = json.dumps({"name": "demo", "resources": [{
+            "fdl:version": "1.0.0", "fdl:commit": COMMIT, "path": path,
+            "hash": "sha256:" + hashlib.sha256(self.objects[path]).hexdigest(),
+        }]}).encode()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(staging_full, "DATA", BASE.removesuffix("demo/")), \
+                patch.dict(staging_full.TABLES, demo={TABLE["name"]}):
+            store = Path(tmp).resolve()
+            for key, data in self.objects.items():
+                (store / key).parent.mkdir(parents=True, exist_ok=True)
+                (store / key).write_bytes(data)
+            self.assertEqual(staging_full.snapshot(store, "demo", "demo", "test", None),
+                             (COMMIT, {TABLE["name"]: [str(store / PATH)]}))
+
+    def test_staging_checks_parquet_with_and_without_inventory(self):
+        self.snapshot["summary"].pop("total-position-deletes")
+        self.objects[META + "snapshot.avro"] = avro(LIST, [{"content": 0, "manifest_path": BASE + META + "data.avro"}])
+        self.objects[PATH] = b"x" * 100
+        digest = "sha256:" + hashlib.sha256(self.objects[PATH]).hexdigest()
+        legacy = TABLE | {"fdl:files": [FILE | {"hash": digest}]}
+        with self.assertRaisesRegex(RuntimeError, "Iceberg checksum mismatch"):
+            self.stage(legacy)
+        self.metadata["properties"] = {}
+        self.stage(legacy)
+        with self.assertRaisesRegex(RuntimeError, "Iceberg and package disagree"):
+            self.stage(TABLE | {"fdl:files": []})
+        with self.assertRaisesRegex(RuntimeError, "Unexpected deletes"):
+            self.stage(TABLE | {"fdl:files": [FILE | {"deletes": {"rows": 1}}]})
+        with self.assertRaisesRegex(RuntimeError, "Bad Parquet"):
+            self.stage(TABLE)
+        self.metadata["properties"]["fdl.sha256." + hashlib.sha256(PATH.encode()).hexdigest()] = digest
+        self.stage(TABLE)
+        self.stage(legacy)
+        self.objects[PATH] = b"y" * 100
+        for table in (TABLE, legacy):
+            with self.assertRaisesRegex(RuntimeError, "Bad Parquet"):
+                self.stage(table)
+
+    def test_staging_rejects_delete_manifests_even_without_summary(self):
+        del self.snapshot["summary"]["total-position-deletes"]
+        for table in (TABLE, TABLE | {"fdl:files": [FILE]}):
+            with self.assertRaisesRegex(ValueError, "Unexpected deletes"):
+                self.stage(table)
+        self.objects[META + "snapshot.avro"] = avro(LIST, [])
+        for key in ("total-position-deletes", "total-equality-deletes", "total-delete-files"):
+            self.snapshot["summary"] = {key: "1"}
+            with self.assertRaisesRegex(ValueError, "Unexpected deletes"):
+                self.stage(TABLE)
 
     def test_missing_and_incomplete_snapshots_are_not_empty_tables(self):
         del self.objects[META + "data.avro"]
