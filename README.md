@@ -173,7 +173,7 @@ columns:
     title: 国名
 ```
 
-`rdfType` は列の値が指す対象のクラス URI です。国は `https://schema.org/Country`、市区町村は `https://queria.io/ns#jp.city` を使います。同じクラスでもコードの桁や有効な時期が違う場合があります。単純に値を結合できるとは限りません。名称列に型を付ける場合は `queria:form: name` を併記してください。名称列は識別子として扱いません。
+`rdfType` は列の値が指す対象のクラス URI です。国と地域を含む従来の `country` は `https://queria.io/ns#country` に移します。例のように国だけを含む場合は `https://schema.org/Country` を明示できます。市区町村は `https://queria.io/ns#jp.city` を使います。同じクラスでもコードの桁や有効な時期が違う場合があります。単純に値を結合できるとは限りません。名称列に型を付ける場合は `queria:form: name` を併記してください。名称列は識別子として扱いません。
 
 `queria:register` はコードから名前を引くための表を示します。外部キーや一意性は保証しません。年度ごとに名前が変わる場合は利用側で年度も指定します。`queria:relations` の両端と台帳のコードには識別子列を指定してください。共通ビルドは公開前に列を検査し、外部のクラス URI を直接取得しません。
 

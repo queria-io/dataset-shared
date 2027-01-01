@@ -6,13 +6,13 @@ import subprocess
 from urllib.parse import urlsplit
 
 NS = "https://queria.io/ns#"
-CLASSES = {"country": "https://schema.org/Country"}
+CLASSES = {"https://schema.org/Country": "country"}
 
 
 def uri(name):
     if not isinstance(name, str) or not name or any(c.isspace() for c in name):
         raise ValueError(f"Invalid identifier {name!r}")
-    return CLASSES.get(name, NS + name)
+    return NS + name
 
 
 def term(field):
@@ -28,7 +28,7 @@ def term(field):
         if not name or ":" in name or "#" in name:
             raise ValueError("Invalid identifier after " + NS)
     else:
-        name = next((key for key, klass in CLASSES.items() if klass == value), value)
+        name = CLASSES.get(value, value)
     if old is not None and old != name:
         raise ValueError(f"Conflicting entity {old} and rdfType {value}")
     return name

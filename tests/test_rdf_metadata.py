@@ -69,7 +69,7 @@ class MetadataTest(unittest.TestCase):
         rdf_metadata.stage(self.root, self.source)
         table = fdl_files.parse(path)
         self.assertEqual(table["queria:relations"], [link])
-        self.assertEqual(table["columns"][0]["rdfType"], "https://schema.org/Country")
+        self.assertEqual(table["columns"][0]["rdfType"], "https://queria.io/ns#country")
         self.table["queria:relations"] = [link]
         manifest = {"resources": [self.table]}
         with self.assertRaisesRegex(ValueError, "Missing identifier"):
@@ -81,6 +81,10 @@ class MetadataTest(unittest.TestCase):
             check_entities.check(manifest)
 
     def test_only_known_namespace_and_class_become_short_names(self):
+        mapped = {"columns": [{"name": "code", "entity": "country", "rdfType": "https://schema.org/Country"}],
+                  "table": "main.codes"}
+        rdf_metadata.convert({}, [mapped])
+        self.assertEqual(mapped["columns"][0], {"name": "code", "rdfType": "https://schema.org/Country"})
         self.assertEqual(rdf_metadata.term({"rdfType": "https://schema.org/Country"}), "country")
         self.assertEqual(rdf_metadata.term({"rdfType": "https://queria.io/ns#country"}), "country")
         for url in ("https://example.org/ns#jp.city", "https://schema.org/City"):
