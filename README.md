@@ -126,10 +126,25 @@ v2 の失敗は Apply の失敗として通知します。公開済みの v1 は
 | `schemas/<スキーマ>.fdl.yml` | スキーマの説明 |
 | `models/**/<テーブル>.fdl.yml` | テーブルと列の説明、`relations` |
 | `models/**/<テーブル>.fdl.md` | 上と同じ。後ろにテーブルのガイドを書く |
+| `semantics/<モデル名>.ossie.yaml` | Apache Ossie のセマンティックモデル（任意） |
 
 公開先（`fdl:publish`）とカタログの場所（`fdl:ducklake`）は、ビルドが足すので書きません。説明の無いテーブルを隠すときは、環境変数 `FDL_UNDESCRIBED` の代わりに `datapackage.json` に `"fdl:undescribed": "hidden"` と書きます。
 
 main の通常の Apply は `datapackage.json` があり `tabledoc.yml` がない対象に v2 を自動で用意します。ビルドは最新の v2 のバージョンから始まり、変わったテーブルのデータファイルだけを送ります。行が最新のバージョンと同じときは、説明だけの新しいバージョンになります。main への push で説明か `.github/` だけが変わったときは、ビルドを実行せずに説明を公開します。
+
+### Apache Ossie のモデルを登録する
+
+Queria ではデータセットのルートから見て `semantics/<モデル名>.ossie.yaml` に置くことを推奨します。FDL は配置を制限しません。1 ファイルに 1 モデルを書き、名前付きファイルの公開に対応した FDL で、各ファイルを `datapackage.json` の `resources` に登録します。
+
+```json
+{
+  "resources": [
+    { "name": "metrics", "path": "semantics/edinet.ossie.yaml" }
+  ]
+}
+```
+
+`name` は利用者が指定する論理名です。ファイルを移動するときは `name` を保ち、`path` を更新します。モデルが複数ある場合は、それぞれ異なる論理名で登録します。
 
 ### 実体の定義を公開前に検査する
 
