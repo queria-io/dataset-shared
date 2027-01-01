@@ -2,7 +2,6 @@
 
 import json
 
-import duckdb
 
 DATASET = ("homepage", "repository", "language", "update_frequency")
 # The code systems of Japan that v1 descriptions name without the country.
@@ -12,6 +11,8 @@ JAPAN = {"prefecture", "city", "town", "small_area", "mesh", "postal_code", "leg
 def rows(catalog, data):
     """The tables of `_tabledoc`, whose files are in the folder `data`, as lists of dicts,
     and for each view of the catalog the tables that it reads."""
+    import duckdb
+
     con = duckdb.connect()
     con.execute("INSTALL ducklake; LOAD ducklake; INSTALL sqlite; LOAD sqlite")
     con.execute(f"ATTACH 'ducklake:{catalog}' AS l (READ_ONLY, DATA_PATH '{data}/', OVERRIDE_DATA_PATH true)")
