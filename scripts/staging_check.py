@@ -26,6 +26,9 @@ from r2_preflight import measure
 API = "https://stg.queria.io/api"
 DATA = "https://data-stg.queria.io/datasets/queria/"
 INPUT_ONLY = {
+    "queria-io/deflator": ("1480251208", "deflator", "datapackage.json"),
+    "queria-io/dataset-area-classification": ("1480497257", "area_classification", "datapackage.json"),
+    "queria-io/dataset-world-area-profile": ("1512244575", "world_area_profile", "datapackage.json"),
     "queria-io/dataset-lg-code": ("1258891264", "lg_code", "datapackage.json"),
     "queria-io/dataset-jla": ("1512217236", "jla", "datapackage.json"),
     "queria-io/dataset-zipcode": ("1187700370", "zipcode", "datapackage.json"),

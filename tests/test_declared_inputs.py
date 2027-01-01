@@ -100,6 +100,21 @@ class DeclaredInputsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inputs.external()
 
+    def test_staging_pin_is_local_and_must_match(self):
+        self.declare(https=[], upstreams=["queria/e_stat"])
+        url = "https://data.queria.io/datasets/queria/e_stat/metadata.db"
+        response = f"HTTP/2 200\r\nFDL-Version: {COMMIT}\r\n\r\n200".encode()
+        with patch.object(inputs.subprocess, "check_output", return_value=response) as run:
+            with patch.dict(os.environ, FDL_STAGE_E_STAT=COMMIT, FDL_V2_STORE=""):
+                inputs.external()
+                self.assertEqual(run.call_args.args[0][-1], url)
+                os.environ["FDL_V2_STORE"] = "local"
+                inputs.external()
+                self.assertEqual(run.call_args.args[0][-1], url + "?v=" + COMMIT)
+                os.environ["FDL_STAGE_E_STAT"] = COMMIT[:-1] + "2"
+                with self.assertRaises(ValueError):
+                    inputs.external()
+
     def test_bad_upstreams(self):
         for bad in ("queria/cao", ["queria/cao"] * 2, [None], ["queria/../a"],
                     ["queria/a?v=abc"], ["other/a"], [f"queria/a{i}" for i in range(17)]):

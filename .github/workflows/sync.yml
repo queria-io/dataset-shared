@@ -212,6 +212,8 @@ jobs:
           case "$GITHUB_REPOSITORY:$REPOSITORY_ID" in
             queria-io/dataset-calendar:1188632800|queria-io/ontology:1430566541|queria-io/dataset-insee:1515965534) ;;
             queria-io/dataset-zipcode:1187700370|queria-io/dataset-imi:1430381235) test "${{ inputs.staging_inputs }}" = true ;;
+            queria-io/deflator:1480251208|queria-io/dataset-area-classification:1480497257|queria-io/dataset-world-area-profile:1512244575)
+              test "${{ inputs.staging_inputs }}" = true ;;
             queria-io/dataset-lg-code:1258891264|queria-io/dataset-jla:1512217236) test "${{ inputs.staging_inputs }}" = true ;;
             *) exit 1 ;;
           esac

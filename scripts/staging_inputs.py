@@ -15,9 +15,10 @@ from preflight import storage_commit as aws_commit
 from r2_preflight import curl_commit as storage_commit, measure
 import publish_v2
 import staging_full as full
+import staging_upstream as upstream
 from staging_check import api, checked_dataset, exchange, require, store_for
 
-TARGET = {"calendar": "calendar.day", "vocabulary": "terms.data_elements",
+TARGET = {**upstream.TARGETS, "calendar": "calendar.day", "vocabulary": "terms.data_elements",
           "zipcode": "addresses.postal_codes", "imi": "vocabulary.terms",
           "lg_code": "main.mart_lg_code", "jla": "ndc9.relations"}
 
@@ -47,13 +48,15 @@ def commit(root):
                    env={"PATH": os.environ["PATH"]})
 
 
-def preflight(root, store, phase):
+def preflight(root, store, phase, *, pin=None):
     out = store.parent / "outputs"
     out.write_text("")
     state = str(store.parent / "inputs")
     env = dict(PATH=os.environ["PATH"], GITHUB_REPOSITORY=os.environ["GITHUB_REPOSITORY"],
                FDL_SHA256=os.environ["FDL_SHA256"], FDL_V2_STORE=str(store),
                FDL_INPUT_STATE=state, GITHUB_OUTPUT=str(out))
+    if pin:
+        env["FDL_STAGE_E_STAT"] = pin
     result = subprocess.run([sys.executable, "shared/scripts/preflight.py"], cwd=root,
                             env=env, text=True, stdout=subprocess.PIPE, check=True)
     print(result.stdout, flush=True)
@@ -66,8 +69,13 @@ def preflight(root, store, phase):
         require("HTTP 200" not in result.stdout and result.stdout.count("no body).") == len(urls),
                 "Expected no input body transfer")
         return None
-    return dict(FDL_INPUT_KEY=values["input_key"], FDL_INPUT_EXTERNAL=values["external"],
-                FDL_INPUT_STATE=state)
+    inputs = dict(FDL_INPUT_KEY=values["input_key"], FDL_INPUT_EXTERNAL=values["external"],
+                  FDL_INPUT_STATE=state)
+    if pin:
+        # A new upstream release may leave every selected indicator unchanged.
+        # Exercise staging publication even in that case.
+        inputs.update(FDL_STAGE_E_STAT=pin, FDL_ALLOW_EMPTY="1")
+    return inputs
 
 
 def cache_dir():
@@ -166,6 +174,9 @@ def run(binary, root, source):
     name = f"{package}_inputs_{run_id}_{attempt}"
     path = "/datasets/queria/" + name
     identity = full.prepare(root, source, name)
+    replay_upstream = package in upstream.TARGETS
+    if replay_upstream:
+        upstream.prepare(root, package, name)
     commit(root)
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp).resolve()
@@ -174,7 +185,10 @@ def run(binary, root, source):
         parent = previous = count = None
         for phase in ("initial", "unchanged", "changed"):
             print(f"Checking {name} {phase}", flush=True)
-            if phase == "changed":
+            pin = None
+            if replay_upstream:
+                pin = upstream.AFTER if phase == "changed" else upstream.BEFORE
+            elif phase == "changed":
                 change(root, package)
                 commit(root)
             token = exchange("token")["token"]
@@ -186,14 +200,14 @@ def run(binary, root, source):
                 store_for(auth, dataset_id)
                 read, *_ = publish_v2.storage(auth)
                 require(dbt_select.verified_commit(name, read) == parent, "Unexpected remote HEAD")
-            inputs = preflight(root, store, phase)
+            inputs = preflight(root, store, phase, pin=pin)
             if inputs is None:
                 print("Verified unchanged: 0 input bytes, no setup, build, upload or publish", flush=True)
                 continue
             full.build(binary, root, store, name, inputs=inputs)
             version, files = full.snapshot(store, package, name, identity, parent)
             actual = duckdb.read_parquet(files[TARGET[package]]).count("*").fetchall()[0][0]
-            require(actual > 0 and (count is None or actual == count - 1), "Unexpected changed row count")
+            require(actual > 0 and (replay_upstream or count is None or actual == count - 1), "Unexpected changed row count")
             if not parent:
                 row = api("/datasets", {"name": name, "owner": "queria", "visibility": "private"},
                           token, (201,))[1]["dataset"]
