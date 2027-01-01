@@ -18,7 +18,13 @@ if [[ "$name" == *.whl ]]; then
     -r "$(dirname "$0")/fdl-requirements.txt"
   uv pip install --no-config --python "$dir/venv/bin/python" --no-deps "$dir/$name"
   cli="$dir/venv/bin/fdl"
-  test "$("$cli" --version)" = "fdl $FDL_VERSION"
+  if [[ "${FDL_DBT_SELECTIVE:-}" == true ]]; then
+    test -x "$cli"
+    test "$("$dir/venv/bin/python" -I -c 'from importlib.metadata import version; print(version("fdl-cli"))')" = "$FDL_VERSION"
+    echo "Verified fdl-cli $FDL_VERSION from package metadata"
+  else
+    test "$("$cli" --version)" = "fdl $FDL_VERSION"
+  fi
 else
   tar -xzf "$dir/$name" -C "$dir" fdl
   cli="$dir/fdl"

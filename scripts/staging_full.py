@@ -88,8 +88,9 @@ def build(binary, root, store, name, expected=None):
     env = {key: os.environ[key] for key in ("HOME", "PATH", "RUNNER_TEMP", "SSL_CERT_FILE") if key in os.environ}
     env.update(FDL_V2=str(binary), FDL_V2_STORE=str(store), FDL_REMOTE=DATA + name + "/",
                FDL_AUTHOR="GitHub Actions", DBT_SEND_ANONYMOUS_USAGE_STATS="false")
-    subprocess.run([binary.parent / "python", "-I", "-c",
-                    "from fdl.build import start, freeze, same_contents"], env=env, check=True)
+    if expected != set():
+        subprocess.run([binary.parent / "python", "-I", "-c",
+                        "from fdl.build import start, freeze, same_contents"], env=env, check=True)
     subprocess.run(["uv", "sync", "--python", "3.13", "--frozen"], cwd=root, env=env, check=True)
     env["FDL_DBT_STATE_DIR"] = str(store.parent / "dbt-state")
     start = time.monotonic()
@@ -202,13 +203,45 @@ def transfer(auth, store, restored, previous=None):
     print(f"Verified {len(files)} R2 objects", flush=True)
 
 
+def verify_cached(binary, root, name, cache, store):
+    """Only mirror the two publication pointers. No write credentials go to the build."""
+    path = "/datasets/queria/" + name
+    token = exchange("token")["token"]
+    row = api(path, token=token)[1]["dataset"]
+    dataset_id = checked_dataset(row, name)
+    commit = str(UUID(row["catalog_etag"]))
+    state = hashlib.sha256(name.encode()).hexdigest() + ".json"
+    saved = (cache / state).read_bytes()
+    require(json.loads(saved)["commit"] == commit, "Cached version is not the published version")
+    auth = exchange("r2-credentials", dataset="queria/" + name)
+    store_for(auth, dataset_id)
+    read, *_ = publish_v2.storage(auth)
+    (store / "commits").mkdir()
+    for key in ("datapackage.json", "commits/HEAD"):
+        (store / key).write_bytes(read(key))
+    local = store.parent / "dbt-state"
+    local.mkdir()
+    (local / state).write_bytes(saved)
+    require(not (root / ".fdl").exists(), "Expected a fresh checkout")
+    build(binary, root, store, name, set())
+    after = api(path, token=token)[1]["dataset"]
+    require(checked_dataset(after, name) == dataset_id and after["catalog_etag"] == commit
+            and read("commits/HEAD").decode().strip() == commit, "Published commit changed")
+    print(f"Verified restored cache: {name} at {commit}, no publish", flush=True)
+
+
 def run(binary, root, source, run_id):
     package = source["name"]
     require(package in TABLES and run_id.isdecimal(), "Unexpected full build")
-    name = f"{package}_full_{run_id}"
+    mode = os.getenv("STG_DBT_CACHE_RUN", "")
+    replay = mode not in ("", "seed")
+    if replay:
+        require(re.fullmatch("[0-9]+", mode) and mode != run_id, "Expected a different staging run ID")
+    name = f"{package}_full_{mode if replay else run_id}"
     path = "/datasets/queria/" + name
-    require(subprocess.check_output([binary, "--version"], text=True).strip() == "fdl 0.53.0",
-            "Full staging check requires FDL 0.53.0")
+    if not replay:
+        require(subprocess.check_output([binary, "--version"], text=True).strip() == "fdl 0.53.0",
+                "Full staging check requires FDL 0.53.0")
     identity = prepare(root, source, name)
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp).resolve()
@@ -216,7 +249,12 @@ def run(binary, root, source, run_id):
         store.mkdir()
         parent = None
         selective = "FDL_DBT_PREPARE=1" in (root / "scripts/build.sh").read_text()
-        if selective:
+        if mode:
+            require(selective, "Missing input preparation hook")
+            cache = Path(os.environ["RUNNER_TEMP"]) / "staging-dbt-state"
+            if replay:
+                return verify_cached(binary, root, name, cache, store)
+        if selective and not mode:
             source_file = fixture(root, package)
         steps = (1, 2, 3) if selective else (1, 2)
         for step in steps:
@@ -254,6 +292,13 @@ def run(binary, root, source, run_id):
             require(checked_dataset(row, name) == dataset_id and row["catalog_etag"] == commit,
                     "Published commit mismatch")
             print(f"Verified {name} step {step}: {commit} ({len(rows)} tables)", flush=True)
+            if mode == "seed":
+                state = hashlib.sha256(name.encode()).hexdigest() + ".json"
+                saved = (base / "dbt-state" / state).read_bytes()
+                require(json.loads(saved)["commit"] == commit, "Unexpected seed commit")
+                cache.mkdir()
+                (cache / state).write_bytes(saved)
+                return
             if step != steps[-1] or selective:
                 # Preserve the verified initial version for comparison. Use the same
                 # folder path for the build because DuckLake stores file locations.

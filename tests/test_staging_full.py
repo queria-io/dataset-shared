@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -76,3 +78,35 @@ class InputChangeTest(unittest.TestCase):
             with duckdb.connect() as db:
                 query = "select * from read_csv(?) where not (" + full.REMOVE["terms.data_elements"] + ")"
                 self.assertEqual(db.execute(query, [str(path)]).fetchall(), [("city_code", "TEST-C")])
+
+class CrossRunTest(unittest.TestCase):
+    def test_reject_same_run_and_invalid_cache_id(self):
+        for value in ("12", "../foo", "123-2"):
+            with patch.dict(os.environ, STG_DBT_CACHE_RUN=value), self.assertRaisesRegex(RuntimeError, "different"):
+                full.run(None, None, {"name": "calendar"}, "12")
+
+    def test_restore_only_pointers_and_require_published_commit(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store, cache = root / "store", root / "cache"
+        store.mkdir()
+        cache.mkdir()
+        name = "calendar_full_123"
+        state = hashlib.sha256(name.encode()).hexdigest() + ".json"
+        commit = "00000000-0000-0000-0000-000000000001"
+        row = {"catalog_etag": commit}
+        files = {"datapackage.json": b"{}", "commits/HEAD": commit.encode()}
+        for func, value in (("api", (200, {"dataset": row})), ("exchange", {"token": "local"}),
+                            ("checked_dataset", "1"), ("store_for", {})):
+            self.enterContext(patch.object(full, func, return_value=value))
+        self.enterContext(patch.object(full.publish_v2, "storage", return_value=(files.__getitem__,)))
+        build = self.enterContext(patch.object(full, "build"))
+        path = cache / state
+        path.write_text('{"commit":"stale"}')
+        with self.assertRaisesRegex(RuntimeError, "Cached version"):
+            full.verify_cached(None, root, name, cache, store)
+        build.assert_not_called()
+        path.write_text(json.dumps({"commit": commit}))
+        full.verify_cached(None, root, name, cache, store)
+        build.assert_called_once_with(None, root, store, name, set())
+        self.assertEqual((root / "dbt-state" / state).read_bytes(), path.read_bytes())
+        self.assertEqual({str(p.relative_to(store)) for p in store.rglob("*") if p.is_file()}, set(files))

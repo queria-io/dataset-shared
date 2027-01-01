@@ -231,17 +231,35 @@ jobs:
       - name: Install the verified FDL binary
         id: staging-binary
         env:
+          FDL_DBT_SELECTIVE: ${{ inputs.staging_full && vars.STG_DBT_CACHE_RUN != '' }}
           FDL_VERSION: ${{ steps.staging-version.outputs.version }}
           FDL_ARTIFACT: ${{ steps.staging-version.outputs.artifact }}
           FDL_SHA256: ${{ steps.staging-version.outputs.sha256 }}
         run: bash shared/scripts/install-fdl.sh
+      - name: Restore hashes from the specified staging run
+        if: inputs.staging_full && vars.STG_DBT_CACHE_RUN != '' && vars.STG_DBT_CACHE_RUN != 'seed'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/staging-dbt-state
+          key: stg-dbt-v1-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            stg-dbt-v1-${{ github.repository_id }}-${{ vars.STG_DBT_CACHE_RUN }}-
+          fail-on-cache-miss: true
       - name: Create, update and verify the staging dataset
         env:
+          STG_DBT_CACHE_RUN: ${{ inputs.staging_full && vars.STG_DBT_CACHE_RUN || '' }}
           STG_FULL_BUILD: ${{ inputs.staging_full && 'true' || vars.STG_FULL_BUILD }}
           STG_ACCESS_CLIENT_ID: ${{ secrets.STG_ACCESS_CLIENT_ID }}
           STG_ACCESS_CLIENT_SECRET: ${{ secrets.STG_ACCESS_CLIENT_SECRET }}
           FDL_BINARY: ${{ steps.staging-binary.outputs.path }}
         run: uv run --no-project --script shared/scripts/staging_check.py "$FDL_BINARY"
+
+      - name: Save only the published staging input hashes
+        if: inputs.staging_full && vars.STG_DBT_CACHE_RUN == 'seed'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/staging-dbt-state
+          key: stg-dbt-v1-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   sync:
     if: ${{ !inputs.staging_check && !inputs.staging_full }}
@@ -365,6 +383,7 @@ jobs:
         if: steps.version.outputs.enabled == 'true'
         env:
           SCRIPTS: ${{ steps.policy.outputs.scripts }}
+          FDL_DBT_SELECTIVE: ${{ vars.FDL_DBT_SELECTIVE }}
           FDL_VERSION: ${{ steps.version.outputs.version }}
           FDL_ARTIFACT: ${{ steps.version.outputs.artifact }}
           FDL_SHA256: ${{ steps.version.outputs.sha256 }}

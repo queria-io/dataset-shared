@@ -43,7 +43,7 @@ class StagingTest(unittest.TestCase):
         resolved = fdl_versions.resolve(fdl_versions.load(), {}, [], staging=True)
         self.assertEqual((resolved["version"], resolved["artifact"]), ("0.53.0", "wheel"))
         self.assertIn("sha256sum -c -", (ROOT / "scripts/install-fdl.sh").read_text())
-        self.assertEqual(job["steps"][-1]["env"]["FDL_BINARY"], "${{ steps.staging-binary.outputs.path }}")
+        self.assertEqual(next(s for s in job["steps"] if "FDL_BINARY" in s.get("env", {}))["env"]["FDL_BINARY"], "${{ steps.staging-binary.outputs.path }}")
         for repo, (number, _, _) in stage.SOURCES.items():
             self.assertIn(repo + ":" + number, job["steps"][0]["run"])
 
