@@ -67,12 +67,8 @@ def parallel_commit(name, read, cached, layout=None):
     """Predict a single manifest. Only the verified live index can select it."""
     version = str(UUID(cached))
     current, legacy = manifests.paths(version)
-    # A new production cache has no path hint. Read the index and HEAD together,
-    # then follow the index once. Later checks can start all three reads at once.
-    predicted = current
-    if layout is not None:
-        hint = layout.read_bytes() if layout.is_file() else b""
-        predicted = {b"legacy": legacy, b"current": current}.get(hint)
+    # The live index is authoritative even if the cached hint is missing or wrong.
+    predicted = legacy if layout is not None and layout.is_file() and layout.read_bytes() == b"legacy" else current
     selected = None
     with ThreadPoolExecutor(max_workers=3) as pool:
         paths = ("datapackage.json", predicted, "commits/HEAD")

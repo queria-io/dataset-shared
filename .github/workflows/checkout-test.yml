@@ -1,0 +1,61 @@
+name: Compare public checkouts
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/checkout-test.yml
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [serial, parallel]
+        repository: [dataset-calendar, ontology, dataset-zipcode, dataset-imi]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: policy
+          persist-credentials: false
+      - name: Pin public commits and extract the checkout script
+        env:
+          REPO: queria-io/${{ matrix.repository }}
+        run: |
+          set -euo pipefail
+          git ls-remote https://github.com/"$REPO".git refs/heads/main | cut -f1 > "$RUNNER_TEMP/head"
+          sha=$(cat "$RUNNER_TEMP/head")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "SOURCE_REF=$sha" >> "$GITHUB_ENV"
+          echo "REPO=$REPO" >> "$GITHUB_ENV"
+          ruby -ryaml -e 'puts YAML.load_file(ARGV[0], aliases: true)["jobs"]["sync"]["steps"].find { |s| s["id"] == "parallel" }.fetch("run")' policy/.github/workflows/sync.yml > "$RUNNER_TEMP/fetch.sh"
+      - uses: actions/checkout@v5
+        if: matrix.method == 'serial'
+        with:
+          repository: ${{ env.REPO }}
+          ref: ${{ env.SOURCE_REF }}
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        if: matrix.method == 'serial'
+        with:
+          ref: main
+          path: shared
+          persist-credentials: false
+      - name: Fetch in parallel
+        if: matrix.method == 'parallel'
+        run: SOURCE=source GITHUB_REPOSITORY="$REPO" bash "$RUNNER_TEMP/fetch.sh"
+      - name: Verify checkouts
+        run: |
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_REF"
+          for repo in source shared; do
+            git -C "$repo" rev-parse HEAD 'HEAD^{tree}'
+            git -C "$repo" diff --exit-code HEAD --quiet
+            test -z "$(git -C "$repo" config --local --name-only --get-regexp 'extraheader' || true)"
+          done
+          test -f source/scripts/inputs.json
+          test -f shared/scripts/r2_preflight.py
