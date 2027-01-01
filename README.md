@@ -70,9 +70,28 @@ v2 に切り替えた後で v1 に戻すときは、`FDL_V2_READERS` を `v1` �
 
 `scripts/build-fdl.sh` が `scripts/publish_v2.py` を呼びます。説明は公開済みの v1 のカタログ（`_tabledoc`）から `scripts/describe_v2.py` が作るので、リポジトリのファイルを v2 の形に書き換える必要はありません。v2 の最新のコミットを検証して親に使い、v2 がまだ無ければ 1.0.0 から始めます。変更がなければ同じコミットを再公開します。親の目録は取得したバイト列のまま保存し、`commit`、`push`、`publish` に同じ `--to remote` を指定します。表の `fdl:files` と `path` を省く形式には、公開済みの目録との一致を確かめてから親の Iceberg カタログを読み込める fdl が必要です。データファイルは R2 に置いたまま、最新のコミットから変わったテーブルだけを `fdl commit --to` が R2 から読み、ハッシュとプロファイルを作ります。ダウンロードするのは、説明（`_tabledoc`）、README などの文書、v2 にまだ無い `asset: true` の列が指すファイルです。DuckLake のカタログの写しを v2 のコミットに残せないときと、読めないテーブルがあってプロファイルか主キーの検査が欠けたときは、公開せずに失敗します。
 
-SQL が読んだほかのデータセットのテーブルは、v2 の目録の `fdl:dependencies`（2.0.0-alpha.9 までの fdl では `fdl:upstreams`）に入ります。`scripts/upstreams.py` が、`profiles.yml` で ATTACH した data.queria.io のデータセットと、dbt がコンパイルした SQL から求めます。設定は要りません。v2 だけを公開するビルドは、始めたときのバージョンを記録します。v2 で公開していないデータセットと非公開のデータセットは、警告を出して記録から外します。Python のモデルが直接読むテーブルは記録しません。
+### データと語彙の依存先
 
-番号の定義（`entities`）と列の関係（`relations`）は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`entities` と、ほかのデータセットの定義を使うときの参照先（`fdl:definitions`）だけです。参照先は、公開のたびに `fdl lock`（2.0.0-alpha.9 までの fdl では `fdl pin`）でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
+`dependencies` 対応版では、データの入力と列の識別子を定義する語彙を同じ欄に書きます。次は、日付と識別子の定義を別のデータセットから取り込むときの宣言例です。
+
+```json
+{
+  "dependencies": {
+    "dates": "queria/calendar@^1.2.1",
+    "vocabulary": "queria/vocabulary@1.2.0"
+  }
+}
+```
+
+共通ビルドは旧 `fdl:dependencies` と `fdl:definitions` を作業用の目録で統合します。同じ別名で異なる指定があると停止します。旧 CLI で新しい宣言を読む場合も停止するため、先に CLI を切り替えてください。ビルドで解決した版とハッシュは一時プロジェクトの `fdl-lock.json` に固定します。説明だけを更新するときは親の依存先を維持します。
+
+`dependencies` を明記するときは語彙も指定してください。従来の宣言に定義元がなく、説明ファイルの列に未定義の識別子があるときは、共通ビルドが `queria/vocabulary` の 1.2.0 を補います。語彙のために dbt の接続は追加しません。
+
+公開前に、データセット内で定義されていない識別子を使う列があれば、直接の依存先の固定目録だけを読みます。ハッシュ・データセット ID・コミット ID を照合し、旧名も含めて定義を探します。識別子の定義が見つからないか複数の版や提供元にまたがる場合は停止します。表の所在だけを示す `register` は定義として数えません。
+
+SQL が読んだほかのデータセットのテーブル名は、各表の `dependencies` に文字列の配列で記録します。旧版では `fdl:dependencies`、2.0.0-alpha.9 までは `fdl:upstreams` です。`scripts/upstreams.py` が、`profiles.yml` で ATTACH した data.queria.io のデータセットと、dbt がコンパイルした SQL から求めます。設定は要りません。v2 だけを公開するビルドは、始めたときのバージョンを記録します。v2 で公開していないデータセットと非公開のデータセットは、警告を出して記録から外します。Python のモデルが直接読むテーブルは記録しません。
+
+番号の定義（`entities`）と列の関係（`relations`）は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`entities` と、ほかのデータセットの定義を使うときの参照先（`dependencies`、旧 CLI では `fdl:definitions`）です。参照先は、公開のたびに `fdl lock`（2.0.0-alpha.9 までの fdl では `fdl pin`）でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
 
 ```yaml
 # v2/sales.fdl.yml

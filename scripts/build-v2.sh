@@ -23,7 +23,7 @@ if [ -n "${FDL_PUSH_VERSION:-}" ]; then
     exit 2
 fi
 if [ -f v2/datapackage.json ]; then
-    echo "fdl does not read v2/datapackage.json: move its entities and fdl:definitions to datapackage.json" >&2
+    echo "fdl does not read v2/datapackage.json: move its entities and dependencies to datapackage.json" >&2
     exit 2
 fi
 name="$(python3 -c 'import json; print(json.load(open("datapackage.json"))["name"])')"

@@ -308,7 +308,7 @@ def download_assets(root, con, catalog, data, columns, known, fetch, media):
         list(pool.map(place, sorted(names - known - {None})))
 
 
-OWN = ("entities", "fdl:definitions")
+OWN = ("entities", "fdl:definitions", "dependencies")
 
 
 def add_own(root, package, repository):
@@ -408,9 +408,11 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     used = upstreams.declare(manifest, built_from)
     lock = upstreams.locks(binary)
     if lock:
-        config = check_entities.with_definitions(root, config)
+        config = upstreams.for_cli(binary, check_entities.with_definitions(root, config), used)
         package.write_text(json.dumps(config))
-    if used or config.get(upstreams.DEFINITIONS):
+    elif "dependencies" in config:
+        raise ValueError("This dataset requires an FDL CLI with unified dependencies")
+    if used or config.get(upstreams.DEFINITIONS) or config.get("dependencies"):
         note = [binary, "lock" if lock else "pin"]
         upstreams.pin(lambda: subprocess.run(note, cwd=root, env=plain, check=True), package, used, lock)
         if used := {k: v for k, v in used.items() if k in upstreams.pinned(root)}:

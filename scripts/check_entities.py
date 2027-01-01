@@ -1,11 +1,18 @@
 """Fail closed if a commit drops entity definitions, including translated fields.
 
 Compare declarations with a manifest, two successive manifests, or the base and
-merge commits of a pull request. No network access or dataset credentials.
+merge commits of a pull request. The PR check is offline. Before a push,
+verify referenced terms against pinned public manifests without credentials.
 """
 import argparse
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+from uuid import UUID
 import subprocess
 
 
@@ -61,9 +68,9 @@ def with_definitions(root, package):
     """Run on staged sources only. Leave explicit providers and local definitions alone."""
     import fdl_files
 
-    if package.get("name") == "vocabulary" or package.get("fdl:definitions"):
+    if package.get("name") == "vocabulary" or package.get("fdl:definitions") or "dependencies" in package:
         return package
-    local = {e["name"] for e in package.get("entities") or []}
+    local = defined_names(package)
     for _, table in fdl_files.files(root):
         for field in table.get("columns") or []:
             if field.get("entity") and field["entity"] not in local:
@@ -74,11 +81,73 @@ def with_definitions(root, package):
     return package
 
 
+def defined_names(package):
+    """A register lists values and by itself does not define the identifier."""
+    result = set()
+    for term in package.get("fdl:entities", package.get("entities")) or []:
+        if ("fdl:register" in term or "register" in term) and not term.keys() - {"name", "register", "fdl:register"}:
+            continue
+        for name in {term["name"], *term.get("fdl:formerNames", term.get("former_names", []))}:
+            if name in result:
+                raise ValueError(f"Duplicate entity {name}")
+            result.add(name)
+    return result
+
+
+def pinned_manifest(entry):
+    """Read only the pinned descriptor, never the current version or its data files."""
+    import manifests
+
+    if not entry.get("hash"):
+        raise ValueError(f"Missing dependency hash for {entry['name']}")
+    url = entry["url"]
+    parts = urlsplit(url)
+    commit = entry["commit"]
+    if (parts.scheme not in ("file", "https", "http") or parts.username is not None
+            or parts.query or parts.fragment or str(UUID(commit)) != commit.lower()):
+        raise ValueError("Invalid dependency location or commit")
+    for path in manifests.paths(commit):
+        try:
+            with urlopen(url.rstrip("/") + "/" + path, timeout=30) as response:
+                raw = response.read()
+        except HTTPError as error:
+            if error.code == 404:
+                continue
+            raise
+        except URLError as error:
+            if isinstance(error.reason, FileNotFoundError):
+                continue
+            raise
+        if "sha256:" + hashlib.sha256(raw).hexdigest() != entry.get("hash"):
+            raise ValueError(f"Dependency hash mismatch for {entry['name']}")
+        descriptor = json.loads(raw)
+        if manifests.dataset_id(descriptor) != entry["id"] or descriptor.get("fdl:commit") != commit:
+            raise ValueError(f"Dependency identity mismatch for {entry['name']}")
+        return descriptor
+    raise RuntimeError(f"Missing dependency manifest for {entry['name']}")
+
+
 def check_resolved(manifest):
-    """The CLI accepts unknown entities. Verify the definitions actually recorded."""
-    local = {name for name, key in fields(manifest) if key == "name"}
-    imported = {name for source in manifest.get("fdl:definitions", []) for name in source["entities"]}
-    unknown = set(identifiers(manifest).values()) - local - imported
+    """Use the definitions of direct inputs for unresolved columns, with local precedence."""
+    needed = set(identifiers(manifest).values()) - defined_names(manifest)
+    if not needed:
+        return
+    # Older CLIs already resolved these from the versioned provider.
+    imported = {name for source in (manifest.get("fdl:definitions") or []) for name in source["entities"]}
+    providers = {}
+    # Distinct aliases can refer to the same pinned descriptor. Reuse only
+    # within this check, keeping the hash and the exact commit as the key.
+    pins = {}
+    for dep in manifest.get("dependencies", []):
+        pins.setdefault((dep["id"], dep["commit"], dep.get("hash")), dep)
+    if pins:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for dep, descriptor in zip(pins.values(), pool.map(pinned_manifest, pins.values())):
+                for name in sorted(needed & defined_names(descriptor)):
+                    if name in providers:
+                        raise RuntimeError(f"Conflicting entity {name} in {providers[name]} and {dep['name']}")
+                    providers[name] = dep["name"]
+    unknown = needed - imported - providers.keys()
     if unknown:
         raise RuntimeError("Unresolved column identifiers: " + ", ".join(sorted(unknown)))
 

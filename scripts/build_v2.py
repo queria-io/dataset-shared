@@ -137,10 +137,12 @@ def start():
     tables = (SOURCE / "tables").resolve()
     tables.mkdir(parents=True)
     STATE.mkdir(exist_ok=True)
-    write_package(host)
+    package, _ = write_package(host)
     # Before the build, which reads the versions of now.
     candidates = upstreams.attached("profiles.yml", host.url)
-    upstreams.pin(lambda: host.fdl("lock"), SOURCE / "datapackage.json", candidates, lock=True)
+    path = SOURCE / "datapackage.json"
+    path.write_text(json.dumps(upstreams.for_cli(binary(), package, candidates)))
+    upstreams.pin(lambda: host.fdl("lock"), path, candidates, lock=True)
     entry, parent = publish_v2.restore_latest(SOURCE, name, host.read)
     fetched = None
     if entry is not None:
@@ -303,15 +305,18 @@ def publish(message, since, meta_only):
         published = {r["name"]: r["fdl:sql"] for r in tables_of(parent or {"resources": []}) if r.get("fdl:sql")}
         manifest = complete(json.loads(Path(dbt).read_bytes()), published)
         others = upstreams.pinned(SOURCE)
+        # A vocabulary pin does not imply a database connection or a table read.
+        attached = upstreams.attached("profiles.yml", host.url)
+        others = {name: url for name, url in others.items() if name in attached}
         upstreams.add_reads(manifest, others)
         used = upstreams.declare(manifest, others)
         python = python_models(manifest)
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
-    given = check_entities.with_definitions(SOURCE, given)
+    given = upstreams.for_cli(binary(), check_entities.with_definitions(SOURCE, given), used)
     (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock=True), ensure_ascii=False))
     manifests.name_schemas(SOURCE)
-    if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS):
+    if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS) or given.get("dependencies"):
         # Without the datasets that the build turned out not to read.
         host.fdl("lock")
     hide_internal(SOURCE, names)

@@ -39,17 +39,22 @@ def dbt_input(source):
     return options
 
 
+def descriptor(package):
+    """Strip settings managed by the build from the temporary source."""
+    package = manifests.canonical_id(package)
+    if "fdl:undescribed" in package and package["fdl:undescribed"] != "hidden":
+        raise ValueError('fdl:undescribed must be "hidden"')
+    return {k: v for k, v in package.items() if k not in ("fdl:publish", "fdl:ducklake", "fdl:dbt", "fdl:undescribed")}
+
+
 def write(root, binary, package, remote, store, dbt):
     """Only legacy binaries need build settings embedded in the generated source."""
     hosts = {"remote": {"url": remote, "store": store}}
     lake = {"catalog": "metadata.db", "path": "tables/"}
-    package = manifests.canonical_id(package)
-    if "fdl:undescribed" in package and package["fdl:undescribed"] != "hidden":
-        raise ValueError('fdl:undescribed must be "hidden"')
+    given = descriptor(package)
     hide = os.environ.get("FDL_HIDE_UNDESCRIBED", "1" if "fdl:undescribed" in package else "0")
     if hide not in ("0", "1"):
         raise ValueError("FDL_HIDE_UNDESCRIBED must be 0 or 1")
-    given = {k: v for k, v in package.items() if k not in ("fdl:publish", "fdl:ducklake", "fdl:dbt", "fdl:undescribed")}
     separate = supports_config(binary)
     # The initial lock command runs before name_schemas updates the copied table descriptions.
     if separate and given.get("$schema") == "https://fdl.queria.io/schemas/dataset/v1.json":

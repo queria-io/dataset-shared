@@ -57,6 +57,7 @@ class PublishTest(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "datapackage.json").write_text('{"name":"shop"}')
         self.enterContext(patch.object(publish_v2.upstreams, "locks", return_value=False))
+        self.enterContext(patch.object(publish_v2.upstreams, "unified", return_value=False))
         self.enterContext(patch.object(publish_v2.project_settings, "supports_config", return_value=True))
         self.raw = json.dumps({"name": "shop", "fdl:id": DATASET_ID, "fdl:commit": PARENT}).encode()
         self.entry = {

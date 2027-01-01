@@ -21,6 +21,8 @@ from urllib.request import urlopen
 import fdl_files
 import fdl_versions
 import manifests
+import project_settings
+import upstreams
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -58,6 +60,17 @@ def problems(root: Path, schema_of) -> list[str]:
         *((path, "schema" if "schema" in found else "table", found) for path, found in fdl_files.files(root)),
     ]
     schemas = {kind: schema_of(kind) for kind in KINDS}
+    # New CLIs receive a normalized temporary descriptor, even for repositories
+    # that still use legacy declarations. Never write into the checkout.
+    if "dependencies" in schemas["dataset"].get("properties", {}):
+        path, kind, source = documents[0]
+        if isinstance(source, dict):
+            try:
+                if "fdl:dbt" in source:
+                    project_settings.dbt_input(source)
+                documents[0] = path, kind, upstreams.combined_dependencies(project_settings.descriptor(source))
+            except (ValueError, KeyError, TypeError) as error:
+                return [f"{path}: invalid legacy declaration: {error}"]
     # Match the conversion on the copy committed by build_v2.py.
     for _, kind, document in documents:
         if isinstance(document, dict) and "/schemas/v2/" in schemas[kind]["$id"]:
