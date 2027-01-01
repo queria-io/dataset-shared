@@ -38,6 +38,7 @@ from fdl import build
 
 import check_description
 import check_entities
+import rdf_metadata
 import manifests
 import project_settings
 import publish_v2
@@ -139,6 +140,8 @@ def start():
     STATE.mkdir(exist_ok=True)
     package, _ = write_package(host)
     # Before the build, which reads the versions of now.
+    if rdf_metadata.supported(binary()):
+        package = rdf_metadata.convert(package, None)
     candidates = upstreams.attached("profiles.yml", host.url)
     path = SOURCE / "datapackage.json"
     path.write_text(json.dumps(upstreams.for_cli(binary(), package, candidates)))
@@ -314,6 +317,8 @@ def publish(message, since, meta_only):
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
     given = upstreams.for_cli(binary(), check_entities.with_definitions(SOURCE, given), used)
+    if rdf_metadata.supported(binary()):
+        given = rdf_metadata.stage(SOURCE, given)
     (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock=True), ensure_ascii=False))
     manifests.name_schemas(SOURCE)
     if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS) or given.get("dependencies"):

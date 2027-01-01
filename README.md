@@ -91,12 +91,12 @@ v2 に切り替えた後で v1 に戻すときは、`FDL_V2_READERS` を `v1` �
 
 SQL が読んだほかのデータセットのテーブル名は、各表の `dependencies` に文字列の配列で記録します。旧版では `fdl:dependencies`、2.0.0-alpha.9 までは `fdl:upstreams` です。`scripts/upstreams.py` が、`profiles.yml` で ATTACH した data.queria.io のデータセットと、dbt がコンパイルした SQL から求めます。設定は要りません。v2 だけを公開するビルドは、始めたときのバージョンを記録します。v2 で公開していないデータセットと非公開のデータセットは、警告を出して記録から外します。Python のモデルが直接読むテーブルは記録しません。
 
-番号の定義（`entities`）と列の関係（`relations`）は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`entities` と、ほかのデータセットの定義を使うときの参照先（`dependencies`、旧 CLI では `fdl:definitions`）です。参照先は、公開のたびに `fdl lock`（2.0.0-alpha.9 までの fdl では `fdl pin`）でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
+番号の定義と列の関係は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`queria:entities`（旧CLIでは `entities`）と、ほかのデータセットの定義を使うときの参照先（`dependencies`、旧 CLI では `fdl:definitions`）です。参照先は、公開のたびに `fdl lock`（2.0.0-alpha.9 までの fdl では `fdl pin`）でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` と `*.fdl.md` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
 
 ```yaml
 # v2/sales.fdl.yml
 table: main.sales
-relations:
+queria:relations:
   - { subject: order_id, property: customer, object: customer_id }
 ```
 
@@ -158,7 +158,28 @@ main の通常の Apply は `datapackage.json` があり `tabledoc.yml` がな�
 
 ### 実体の定義を公開前に検査する
 
-共通の Check は PR のマージ結果とベースを比較します。独自の CI では、PR のマージコミットを親まで取得し、`python3 shared/scripts/check_entities.py --base "$BASE_SHA" dataset/datapackage.json` のように対象ファイルを渡してください。
+新しい CLI では `datapackage.json` にパッケージ全体の定義だけを置きます。表と列の宣言は `*.fdl.yml` または `*.fdl.md` の先頭に書きます。
+
+```yaml
+table: main.countries
+primary_key: [country_code]
+queria:register:
+  column: country_code
+  label: country_name
+columns:
+  - name: country_code
+    rdfType: https://schema.org/Country
+  - name: country_name
+    title: 国名
+```
+
+`rdfType` は列の値が指す対象のクラス URI です。国は `https://schema.org/Country`、市区町村は `https://queria.io/ns#jp.city` を使います。同じクラスでもコードの桁や有効な時期が違う場合があります。単純に値を結合できるとは限りません。名称列に型を付ける場合は `queria:form: name` を併記してください。名称列は識別子として扱いません。
+
+`queria:register` はコードから名前を引くための表を示します。外部キーや一意性は保証しません。年度ごとに名前が変わる場合は利用側で年度も指定します。`queria:relations` の両端と台帳のコードには識別子列を指定してください。共通ビルドは公開前に列を検査し、外部のクラス URI を直接取得しません。
+
+旧 `entities`、`register`、`entity`、`form`、`relations` は対応する CLI の作業用コピーでのみ変換します。旧 CLI に新しい列宣言を渡すことはできません。
+
+共通の Check は PR のマージ結果とベースを比較します。独自の CI では、PR のマージコミットを親まで取得し、`uv run --no-project --with pyyaml python shared/scripts/check_entities.py --base "$BASE_SHA" dataset/datapackage.json` のように対象ファイルを渡してください。
 
 v2 の公開処理では、コミット後、push 前に、今回の宣言と直前の公開バージョンの両方を生成した目録と比べます。初回は宣言だけを使います。実体名、言語別の題・説明・別名、旧名、パターン、登録簿の有無を検査します。文章の変更は許容します。別名の一部だけの削除や意味の違いは判定しません。意図的に定義を廃止する場合も止まるため、参照元の移行を確認し、検査の変更を別途レビューしてください。並行公開では v1 はこの検査より先に公開されます。
 

@@ -334,7 +334,7 @@ class PublishTest(unittest.TestCase):
             "    return keys | {'session_token': until.isoformat(), 'expires_at': until.isoformat()}\n"
         )
         scripts = Path(publish_v2.__file__).parent
-        for name in ("publish_v2.py", "project_settings.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py"):
+        for name in ("publish_v2.py", "project_settings.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py", "rdf_metadata.py"):
             (self.root / name).write_bytes((scripts / name).read_bytes())
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a b")))
         with patch.object(publish_v2, "__file__", str(self.root / "publish_v2.py")):

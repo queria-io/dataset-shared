@@ -25,6 +25,7 @@ from uuid import UUID
 
 import describe_v2
 import check_entities
+import rdf_metadata
 import manifests
 import project_settings
 import queria_token
@@ -308,7 +309,7 @@ def download_assets(root, con, catalog, data, columns, known, fetch, media):
         list(pool.map(place, sorted(names - known - {None})))
 
 
-OWN = ("entities", "fdl:definitions", "dependencies")
+OWN = ("entities", "queria:entities", "fdl:definitions", "dependencies")
 
 
 def add_own(root, package, repository):
@@ -320,7 +321,7 @@ def add_own(root, package, repository):
     given = json.loads(path.read_bytes()) if path.is_file() else {}
     if other := given.keys() - {"$schema", *OWN}:
         raise ValueError(f"{path} can only have {' and '.join(OWN)}, not {', '.join(sorted(other))}")
-    for file in own.rglob("*.fdl.yml"):
+    for file in (*own.rglob("*.fdl.yml"), *own.rglob("*.fdl.md")):
         target = root / file.relative_to(repository)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(file.read_bytes())
@@ -409,6 +410,8 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     lock = upstreams.locks(binary)
     if lock:
         config = upstreams.for_cli(binary, check_entities.with_definitions(root, config), used)
+        if rdf_metadata.supported(binary):
+            config = rdf_metadata.stage(root, config)
         package.write_text(json.dumps(config))
     elif "dependencies" in config:
         raise ValueError("This dataset requires an FDL CLI with unified dependencies")

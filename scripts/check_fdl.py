@@ -22,6 +22,7 @@ import fdl_files
 import fdl_versions
 import manifests
 import project_settings
+import rdf_metadata
 import upstreams
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
@@ -68,8 +69,11 @@ def problems(root: Path, schema_of) -> list[str]:
             try:
                 if "fdl:dbt" in source:
                     project_settings.dbt_input(source)
-                documents[0] = path, kind, upstreams.combined_dependencies(project_settings.descriptor(source))
-            except (ValueError, KeyError, TypeError) as error:
+                package = upstreams.combined_dependencies(project_settings.descriptor(source))
+                if "rdfType" in schemas["table"].get("$defs", {}).get("column", {}).get("properties", {}):
+                    package = rdf_metadata.convert(package, [d for _, k, d in documents if k == "table"])
+                documents[0] = path, kind, package
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
                 return [f"{path}: invalid legacy declaration: {error}"]
     # Match the conversion on the copy committed by build_v2.py.
     for _, kind, document in documents:

@@ -56,7 +56,7 @@ BUILD_FILES = """
 build-fdl.sh build-v2.sh build_v2.py built_from.py check_description.py
 check_entities.py check_models.py check_names.py check_shrink.py check_stats.py
 dbt_select.py describe_v2.py drop_stale.py fdl_files.py fdl-requirements.txt
-manifests.py preflight.py publish_v2.py published_snapshot.py upstreams.py
+manifests.py preflight.py project_settings.py publish_v2.py published_snapshot.py rdf_metadata.py upstreams.py
 """.split()
 
 

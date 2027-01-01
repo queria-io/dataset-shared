@@ -13,7 +13,17 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 from uuid import UUID
+from pathlib import Path
 import subprocess
+
+import rdf_metadata
+
+
+def definitions(package):
+    keys = [key for key in ("queria:entities", "fdl:entities", "entities") if key in package]
+    if len(keys) > 1:
+        raise ValueError(f"Conflicting definitions: {keys}")
+    return package[keys[0]] if keys else []
 
 
 def present(value):
@@ -29,7 +39,7 @@ def present(value):
 def fields(package):
     """Both authoring and publication formats, independent of field order."""
     main = (package.get("languages") or [package.get("language") or "und"])[0]
-    entities = package.get("fdl:entities", package.get("entities", []))
+    entities = definitions(package)
     if not isinstance(entities, list):
         raise ValueError("Expected an array of entities")
     found = set()
@@ -51,16 +61,19 @@ def fields(package):
                                ("former_names", "fdl:formerNames")):
             if present(entity.get(published, entity.get(key))):
                 found.add((name, key))
+    for name in rdf_metadata.validate(package):
+        found.add((name, "name"))
+        found.add((name, "register"))
     return found
 
 
 def identifiers(package):
     """Compare the actual assignments on columns, even if the dictionary survives."""
     return {
-        (table["name"], column["name"]): column.get("fdl:entity", column.get("entity"))
+        (table["name"], column["name"]): name
         for table in package.get("resources", [])
         for column in (table.get("schema") or {}).get("fields", [])
-        if column.get("fdl:entity") or column.get("entity")
+        if (name := rdf_metadata.term(column))
     }
 
 
@@ -73,7 +86,7 @@ def with_definitions(root, package):
     local = defined_names(package)
     for _, table in fdl_files.files(root):
         for field in table.get("columns") or []:
-            if field.get("entity") and field["entity"] not in local:
+            if (name := rdf_metadata.term(field)) and not urlsplit(name).scheme and name not in local:
                 return package | {"fdl:definitions": {"vocabulary": {
                     "url": "https://data.queria.io/datasets/queria/vocabulary/",
                     "version": "=1.2.0",
@@ -84,7 +97,7 @@ def with_definitions(root, package):
 def defined_names(package):
     """A register lists values and by itself does not define the identifier."""
     result = set()
-    for term in package.get("fdl:entities", package.get("entities")) or []:
+    for term in definitions(package) or []:
         if ("fdl:register" in term or "register" in term) and not term.keys() - {"name", "register", "fdl:register"}:
             continue
         for name in {term["name"], *term.get("fdl:formerNames", term.get("former_names", []))}:
@@ -129,7 +142,7 @@ def pinned_manifest(entry):
 
 def check_resolved(manifest):
     """Use the definitions of direct inputs for unresolved columns, with local precedence."""
-    needed = set(identifiers(manifest).values()) - defined_names(manifest)
+    needed = {name for name in identifiers(manifest).values() if not urlsplit(name).scheme} - defined_names(manifest)
     if not needed:
         return
     # Older CLIs already resolved these from the versioned provider.
@@ -175,7 +188,7 @@ def check(candidate, *required):
         f"{table}.{column} ({name})"
         for source in required if source
         for (table, column), name in identifiers(source).items()
-        if (table, column) not in assigned
+        if assigned.get((table, column)) != name
     })
     if lost:
         raise RuntimeError("Missing column identifiers: " + ", ".join(lost))
@@ -185,7 +198,29 @@ def at(ref, path):
     # A deleted declaration is meaningful. An unavailable base must fail CI.
     if not subprocess.check_output(["git", "ls-tree", ref, "--", path]):
         return {}
-    return json.loads(subprocess.check_output(["git", "show", f"{ref}:{path}"]))
+    package = json.loads(subprocess.check_output(["git", "show", f"{ref}:{path}"]))
+    # PRs can move a root register into the table declaration. Read both revisions
+    # from Git instead of comparing the working copy to itself.
+    folder = Path(path).parent
+    match = subprocess.run(
+        ["git", "grep", "-l", "-z", "-F", "queria:register", ref, "--",
+         str(folder / "*.fdl.yml"), str(folder / "*.fdl.md")],
+        capture_output=True, text=True,
+    )
+    if match.returncode == 1:
+        return package
+    match.check_returncode()
+    import fdl_files
+
+    for filename in filter(None, match.stdout.split("\0")):
+        text = subprocess.check_output(["git", "show", filename], text=True)
+        table = fdl_files.parse_text(Path(filename), text)
+        if "queria:register" in table:
+            package.setdefault("resources", []).append({
+                "name": table["table"], "queria:register": table["queria:register"],
+                "schema": {"fields": table.get("columns", [])},
+            })
+    return package
 
 
 if __name__ == "__main__":

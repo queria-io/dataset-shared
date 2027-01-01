@@ -304,6 +304,7 @@ class CommandsTest(Folder):
         self.enterContext(patch.dict(os.environ, {"FDL_V2_STORE": str(self.top / "store")}))
         self.enterContext(patch.object(build_v2, "binary", return_value="fdl"))
         self.enterContext(patch.object(build_v2.project_settings, "supports_config", return_value=True))
+        self.enterContext(patch.object(build_v2.rdf_metadata, "supported", return_value=False))
         self.enterContext(patch("builtins.print"))
         self.commands = []
 
