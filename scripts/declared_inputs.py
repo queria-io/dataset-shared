@@ -1,5 +1,7 @@
 """Opt-in input contract for a single native build, before uv is available."""
 
+from email.parser import BytesParser
+from email.utils import parsedate_to_datetime, format_datetime
 import hashlib
 import ipaddress
 import json
@@ -48,6 +50,42 @@ def host(url):
     return parsed.hostname
 
 
+def conditional(headers):
+    tag = headers.get("ETag", "")
+    if re.fullmatch(r'"[!#-~]{1,256}"', tag):
+        return "If-None-Match: " + tag
+    if tag:
+        return None
+    # Do not rely on a timestamp with ambiguous second-level precision.
+    try:
+        modified = parsedate_to_datetime(headers.get("Last-Modified", ""))
+        date = parsedate_to_datetime(headers.get("Date", ""))
+        if (date - modified).total_seconds() >= 60:
+            return "If-Modified-Since: " + format_datetime(modified, usegmt=True)
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
+
+
+def validator_path(url):
+    folder = os.getenv("FDL_INPUT_STATE")
+    if folder:
+        return Path(folder) / ("validator-" + hashlib.sha256(url.encode()).hexdigest() + ".json")
+
+
+def previous(path):
+    if path and path.is_file():
+        try:
+            record = json.loads(path.read_bytes())
+            header, digest = record["header"], record["digest"]
+            if (re.fullmatch(r'If-None-Match: "[!#-~]{1,256}"(?:, "[!#-~]{1,256}"){0,3}|If-Modified-Since: [a-zA-Z0-9 :,]{29}', header)
+                    and re.fullmatch("[0-9a-f]{64}", digest)):
+                return header, digest
+        except (ValueError, KeyError, OSError, TypeError):
+            pass
+    return None, None
+
+
 def download(url, budget, timeout):
     # Pin a public address and reject redirects. No runner credentials or proxy.
     domain = host(url)
@@ -56,14 +94,38 @@ def download(url, budget, timeout):
         raise ValueError("non-public address")
     with tempfile.TemporaryDirectory() as folder:
         file = Path(folder) / "body"
+        headers = Path(folder) / "headers"
+        path = validator_path(url)
+        header, old_digest = previous(path)
         status = subprocess.check_output([
             "curl", "-q", "--silent", "--fail", "--globoff", "--proto", "=https",
             "--resolve", f"{domain}:443:{address}", "--max-time", str(timeout),
             "--max-filesize", str(budget), "--output", str(file), "--write-out", "%{http_code}",
+            "--dump-header", str(headers), *(["--header", header] if header else []),
             "--", url], env={"PATH": os.environ["PATH"]}, timeout=timeout + 1)
+        if status == b"304" and header:
+            print("Input unchanged (HTTP 304, no body).")
+            return old_digest, 0
         if status != b"200" or not 0 < file.stat().st_size <= budget:
             raise ValueError("incomplete response")
-        return dbt.digest(file), file.stat().st_size
+        digest = dbt.digest(file)
+        if path:
+            block = headers.read_bytes().strip().split(b"\r\n\r\n")[-1]
+            response = BytesParser().parsebytes(block.partition(b"\n")[2])
+            current = conditional(response)
+            # Mirrors may serve identical bytes with different strong tags.
+            prefix = "If-None-Match: "
+            if (current and current.startswith(prefix) and digest == old_digest
+                    and header.startswith(prefix)):
+                tags = [current[len(prefix):], *header[len(prefix):].split(", ")]
+                current = prefix + ", ".join(list(dict.fromkeys(tags))[:4])
+            if current:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(dict(header=current, digest=digest)))
+            else:
+                path.unlink(missing_ok=True)
+        print(f"Input checked (HTTP 200, {file.stat().st_size} bytes).")
+        return digest, file.stat().st_size
 
 
 def external():
