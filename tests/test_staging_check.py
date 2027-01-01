@@ -27,7 +27,8 @@ class StagingTest(unittest.TestCase):
         spec = yaml.safe_load((ROOT / ".github/workflows/sync.yml").read_text())
         trigger = spec.get("on", spec.get(True))["workflow_call"]
         self.assertIs(trigger["inputs"]["staging_check"]["default"], False)
-        self.assertEqual(spec["jobs"]["sync"]["if"], "${{ !inputs.staging_check }}")
+        self.assertIs(trigger["inputs"]["staging_full"]["default"], False)
+        self.assertEqual(spec["jobs"]["sync"]["if"], "${{ !inputs.staging_check && !inputs.staging_full }}")
         job = spec["jobs"]["staging"]
         self.assertEqual(job["if"], "inputs.staging_check")
         self.assertEqual(job["environment"], "staging")

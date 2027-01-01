@@ -65,3 +65,14 @@ class FullBuildTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "R2 object mismatch"):
                 full.transfer({}, store, self.root / "second", self.root / "first")
             self.assertEqual(remote["datapackage.json"], b"one")
+
+
+class InputChangeTest(unittest.TestCase):
+    def test_ontology_input_edits_a_row_retained_by_the_sql_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data_elements.csv"
+            path.write_text("name,title\nward,W\ncity_code,C\n")
+            full.change_input(path, "vocabulary")
+            with duckdb.connect() as db:
+                query = "select * from read_csv(?) where not (" + full.REMOVE["terms.data_elements"] + ")"
+                self.assertEqual(db.execute(query, [str(path)]).fetchall(), [("city_code", "TEST-C")])

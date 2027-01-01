@@ -10,7 +10,7 @@
 # Besides the environment of build-fdl.sh:
 #   FDL_V2         the path of the fdl v2 binary
 #   FDL_V2_STORE   a folder to publish to instead of Queria, to try a build
-# Not used here: FDL_CHANGED_ONLY (every model runs), FDL_PUSH_VERSION and FDL_UNDESCRIBED
+# Not used here: FDL_CHANGED_ONLY, FDL_PUSH_VERSION and FDL_UNDESCRIBED
 # ("fdl:undescribed" of datapackage.json).
 #
 # Exit code 75: a newer run builds this commit's successor, so nothing was built.
@@ -34,12 +34,7 @@ if [[ -z "${FDL_V2:-}" || ! -x "$FDL_V2" || ! -f "$(dirname "$FDL_V2")/../pyvenv
     exit 2
 fi
 build_python="$(dirname "$FDL_V2")/python"
-if ! "$build_python" -I -c 'from fdl.build import start, same_contents, freeze'; then
-    echo "FDL_V2 requires fdl.build (fdl-cli 0.53.0 or later)" >&2
-    exit 2
-fi
 export FDL_NATIVE_BUILD=1
-version="$("$FDL_V2" --version)"
 v2() { "$build_python" -Es "$here/build_v2.py" "$@"; }
 shared() { uv run python "$here/$1" "${@:2}"; }
 
@@ -58,9 +53,36 @@ stop_if_superseded() {
         exit "$SUPERSEDED"
     fi
 }
-stop_if_superseded building
 
+unset FDL_DBT_PREPARED FDL_DBT_PENDING
+if [[ -n "${FDL_DBT_STATE_DIR:-}" && "${FDL_DBT_PREPARE:-}" == 1 && "$#" == 2 &&
+      "$1" == python && "$2" == main.py ]]; then
+    pending_dir="$(mktemp -d)"
+    trap 'rm -rf "$pending_dir"' EXIT
+    export FDL_DBT_PENDING="$pending_dir/inputs.json"
+    uv run --frozen python -c 'from main import prepare_inputs, inputs; from shared.scripts.dbt_select import prepare; prepare_inputs(); prepare(inputs())'
+    export FDL_DBT_PREPARED=1
+    if "$build_python" -Es "$here/dbt_select.py" check; then
+        echo "dbt and FDL skipped: inputs and published commit match"
+        exit 0
+    fi
+fi
+if ! "$build_python" -I -c 'from fdl.build import start, same_contents, freeze'; then
+    echo "FDL_V2 requires fdl.build (fdl-cli 0.53.0 or later)" >&2
+    exit 2
+fi
+version="$("$FDL_V2" --version)"
+stop_if_superseded building
 rm -rf .fdl
+if [[ -n "${FDL_DBT_PENDING:-}" ]]; then
+    mkdir .fdl
+    if [[ -f "$FDL_DBT_PENDING" ]]; then
+        mv "$FDL_DBT_PENDING" .fdl/dbt-inputs.json
+    fi
+    unset FDL_DBT_PENDING
+    rmdir "$pending_dir"
+    trap - EXIT
+fi
 # New data files and the files that fdl commits. Kept if the build fails.
 FDL_SOURCE="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/fdl-source.XXXXXX")"
 export FDL_SOURCE
@@ -143,7 +165,7 @@ commit_message() {
 
 # A push that changed only the description or .github/ since the last build publishes the
 # new description on the data of the latest version (scripts/built_from.py).
-if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
+if [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
     echo "only the description or .github/ changed since the last build: not running the build"
     rm -f target/manifest.json
     if { [ ! -f dbt_project.yml ] || { uv run dbt deps --quiet && uv run dbt parse --quiet; }; } &&
@@ -155,3 +177,6 @@ if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 
 fi
 build "$@"
 v2 publish --since "$before" -m "$(commit_message build "$(shared built_from.py trailer)")"
+if [ -n "${FDL_DBT_STATE_DIR:-}" ]; then
+    python3 "$here/dbt_select.py" || echo "::warning::could not cache dbt inputs"
+fi

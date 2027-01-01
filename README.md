@@ -140,10 +140,51 @@ FDL_V2=<fdl v2 のバイナリの絶対パス> FDL_V2_STORE=/tmp/store scripts/b
 
 v1 のときと次の点が違います。
 
-- `FDL_CHANGED_ONLY` を渡しても、すべてのモデルを作り直す
+- `FDL_CHANGED_ONLY` は使わない。既定では全モデルを作り直す
 - `save_minutes` を渡しても、ビルドの途中では保存しない
 - `push_version`（保存だけやり直す）は使えない。もう一度 Apply を実行する
 - `city_steps` の Apply では使えない
+
+### 入力ファイルと SQL による dbt の差分ビルド
+
+Python 版 FDL v2 で、入力がローカルファイルに確定し、モデル間の依存を
+`ref()` で宣言したデータセット向けです。Calendar と Ontology のように
+`main.py` で入力を生成してから、dbt の実行前に次の関数を呼びます。
+
+```python
+from shared.scripts.dbt_select import selection
+
+selected = selection({"raw_holidays": Path(".queria/holidays.csv"),
+                      "raw_kyureki": Path(".queria/kyureki.csv")})
+```
+
+- `None` なら従来通り全件、空リストならモデルの構築だけを省きます。
+  それ以外は `dbtRunner` に `["run", "--select", *selected]` を渡します。
+  `raw_holidays+` なら祝日を読むモデルとその下流が対象です。dbt を起動した場合はテストと docs を全件実行します。
+- ローカルでは作業ツリー外の永続ディレクトリを `FDL_DBT_STATE_DIR` に指定して
+  `scripts/build.sh` を実行します。通常の Sync ではリポジトリ変数
+  `FDL_DBT_SELECTIVE=true` で Actions のキャッシュを使います。複数ディレクトリや
+  city_steps は対象外です。変数を外すと全件ビルドに戻ります。
+- キャッシュに保存するのはファイル名と SHA-256、公開に成功した FDL コミットです。
+  親コミットの不一致、初回、キャッシュの欠落、モデルの追加・削除、マクロや
+  dbt 設定、uv.lock の変更、`FDL_ALLOW_EMPTY=1` の場合は全件を構築します。
+- 1 モデルにつき 1 SQL ファイルとし、全ての `raw_*` に入力を 1 ファイルずつ指定します。
+  外部テーブル、現在時刻、環境変数などで結果が変わるプロジェクトや、
+  モデル以外の seed・snapshot を build するプロジェクトでは有効にしないでください。
+  入力の取得・生成自体は毎回実行します。
+
+起動前にも判定する場合は、データセットの `scripts/build.sh` で
+`FDL_DBT_PREPARE=1` を export し、`main.py` に入力生成の `prepare_inputs()` と
+モデル名から入力パスを引く `inputs()` を定義します。`FDL_DBT_PREPARED=1` の場合、
+main は生成済みの入力を使います。dbt は main の中で遅延 import します。
+
+入力、SQL、設定、追跡対象の説明ファイルなどが前回と同じで、公開目録の最新版と
+`commits/HEAD` が前回の成功コミットと一致すると、dbt のテスト・docs と FDL の起動を
+省きます。説明の変更は公開対象です。強制再構築は状態ディレクトリの指定を外してください。
+
+Calendar と Ontology の Verify staging publish で `full_build` を選ぶと、
+一時データセットを初回公開し、SQL、入力の順に変更して再公開します。
+各公開後に読み戻したデータで再実行し、変更がないときに両方の実行が省かれることを確認します。
 
 ## 提供マクロ
 
