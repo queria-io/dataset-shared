@@ -949,7 +949,7 @@ Calendar、Ontology、INSEE の各リポジトリで、Actions の「Verify stag
    Cloudflare Access のサービス用認証情報を、環境のシークレット
    `STG_ACCESS_CLIENT_ID` と `STG_ACCESS_CLIENT_SECRET` に設定する。
    通常の公開に使うキーは不要。
-3. 検証用に `queria/calendar-staging`、`queria/vocabulary-staging`、`queria/insee` をステージングで空けておく。
+3. 検証用に `queria/calendar_staging`、`queria/vocabulary_staging`、`queria/insee` をステージングで空けておく。
    Calendar と Ontology は検証用の名前と FDL ID を使う。通常のデータセットは上書きしない。
 
 ### 確認できること
