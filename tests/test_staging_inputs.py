@@ -46,7 +46,8 @@ class StagingInputsTest(unittest.TestCase):
                         stage.preflight(root, root / "store", "unchanged")
 
     def test_change_targets_mart_only(self):
-        for name, model in (("zipcode", "addresses/mart/mart_postal_codes.sql"),
+        for name, model in (("jla", "ndc9/mart/ndc9_relations.sql"),
+                            ("zipcode", "addresses/mart/mart_postal_codes.sql"),
                             ("imi", "vocabulary/mart/terms.sql")):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -55,6 +56,17 @@ class StagingInputsTest(unittest.TestCase):
                 path.write_text("select 1;\n")
                 stage.change(root, name)
                 self.assertEqual(path.read_text(), "select 1\noffset 1\n")
+
+    def test_lg_code_keeps_parent_cities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "models/main/mart/mart_lg_code.sql"
+            path.parent.mkdir(parents=True)
+            path.write_text("select * from codes;")
+            stage.change(root, "lg_code")
+            self.assertTrue(path.read_text().endswith("order by (code_type = 'ward') desc, lg_code\noffset 1\n"))
+            with self.assertRaises(KeyError):
+                stage.change(root, "unknown")
 
     def test_replay_before_tool_setup(self):
         steps = yaml.safe_load((ROOT / ".github/workflows/sync.yml").read_text())["jobs"]["staging"]["steps"]

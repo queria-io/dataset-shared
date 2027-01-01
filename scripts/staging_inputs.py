@@ -18,16 +18,26 @@ import staging_full as full
 from staging_check import api, checked_dataset, exchange, require, store_for
 
 TARGET = {"calendar": "calendar.day", "vocabulary": "terms.data_elements",
-          "zipcode": "addresses.postal_codes", "imi": "vocabulary.terms"}
+          "zipcode": "addresses.postal_codes", "imi": "vocabulary.terms",
+          "lg_code": "main.mart_lg_code", "jla": "ndc9.relations"}
 
 
 def change(root, package):
     if package in ("calendar", "vocabulary"):
         full.change(root, package)
     else:
-        path = root / ("models/addresses/mart/mart_postal_codes.sql" if package == "zipcode"
-                       else "models/vocabulary/mart/terms.sql")
-        path.write_text(path.read_text().strip().removesuffix(";") + "\noffset 1\n")
+        model = {
+            "zipcode": "addresses/mart/mart_postal_codes.sql",
+            "imi": "vocabulary/mart/terms.sql",
+            "lg_code": "main/mart/mart_lg_code.sql",
+            "jla": "ndc9/mart/ndc9_relations.sql",
+        }[package]
+        path = root / "models" / model
+        sql = path.read_text().strip().removesuffix(";")
+        if package == "lg_code":
+            # Drop a ward so the remaining wards still have their parent cities.
+            sql += "\norder by (code_type = 'ward') desc, lg_code"
+        path.write_text(sql + "\noffset 1\n")
 
 
 def commit(root):
