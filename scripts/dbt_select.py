@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from uuid import UUID
 
 PENDING = Path(os.environ.get("FDL_DBT_PENDING", ".fdl/dbt-inputs.json"))
 PARENT = Path(".fdl/parent.json")
@@ -79,8 +80,18 @@ def latest_commit():
             return None
         read, *_ = publish_v2.storage(publish_v2.credentials(found[1]))
     entry = publish_v2.latest_entry(name, read)
-    if entry and (read("commits/HEAD") or b"").decode().strip() == entry["fdl:commit"]:
-        return entry["fdl:commit"]
+    if not entry:
+        return None
+    manifest, _ = publish_v2.read_manifest(name, entry, read)
+    # A metadata-only release keeps the previous DuckLake catalog. HEAD tracks
+    # the catalog writer, while the input cache tracks the published release.
+    catalog = manifest.get("fdl:ducklakeCatalog")
+    try:
+        head = UUID((read("commits/HEAD") or b"").decode().strip())
+    except ValueError:
+        return None
+    if isinstance(catalog, dict) and catalog.get("path") == f"commits/{head}.db":
+        return manifest["fdl:commit"]
     return None
 
 

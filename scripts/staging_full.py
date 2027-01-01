@@ -83,7 +83,7 @@ def change_input(path, package):
     path.write_bytes(data.replace(b"\n" + key, b"\n" + key + b"TEST-", 1))
 
 
-def build(binary, root, store, name, expected=None):
+def build(binary, root, store, name, expected=None, *, metadata=False):
     # Never pass GitHub OIDC, Access or storage credentials to dataset code.
     env = {key: os.environ[key] for key in ("HOME", "PATH", "RUNNER_TEMP", "SSL_CERT_FILE") if key in os.environ}
     env.update(FDL_V2=str(binary), FDL_V2_STORE=str(store), FDL_REMOTE=DATA + name + "/",
@@ -102,7 +102,7 @@ def build(binary, root, store, name, expected=None):
         actual = re.findall(r"START sql table model (\S+)", result.stdout)
         require(sorted(actual) == sorted(expected), "Unexpected materializations")
         skipped = "dbt and FDL skipped:" in result.stdout
-        require(skipped == (not expected), "Unexpected early exit")
+        require(skipped == (not expected and not metadata), "Unexpected early exit")
         if skipped:
             require("Running with dbt=" not in result.stdout and not (root / ".fdl/work.sqlite").exists(),
                     "The unchanged build ran dbt or restored the catalog")
@@ -203,8 +203,15 @@ def transfer(auth, store, restored, previous=None):
     print(f"Verified {len(files)} R2 objects", flush=True)
 
 
+def edit_title(root):
+    path = root / "datapackage.json"
+    source = json.loads(path.read_bytes())
+    source["title"]["ja"] += "（説明更新）"
+    path.write_text(json.dumps(source, ensure_ascii=False))
+
+
 def verify_cached(binary, root, name, cache, store):
-    """Only mirror the two publication pointers. No write credentials go to the build."""
+    """Mirror the publication pointers and the verified manifest. No write credentials go to the build."""
     path = "/datasets/queria/" + name
     token = exchange("token")["token"]
     row = api(path, token=token)[1]["dataset"]
@@ -219,6 +226,13 @@ def verify_cached(binary, root, name, cache, store):
     (store / "commits").mkdir()
     for key in ("datapackage.json", "commits/HEAD"):
         (store / key).write_bytes(read(key))
+    entry = publish_v2.latest_entry(name, lambda key: (store / key).read_bytes())
+    require(entry and entry["fdl:commit"] == commit, "Wrong published version")
+    manifest, raw = publish_v2.read_manifest(name, entry, read)
+    (store / entry["path"]).write_bytes(raw)
+    head = str(UUID((store / "commits/HEAD").read_text().strip()))
+    require(head != commit and manifest["fdl:ducklakeCatalog"]["path"] == f"commits/{head}.db",
+            "Expected a metadata-only version")
     local = store.parent / "dbt-state"
     local.mkdir()
     (local / state).write_bytes(saved)
@@ -226,8 +240,8 @@ def verify_cached(binary, root, name, cache, store):
     build(binary, root, store, name, set())
     after = api(path, token=token)[1]["dataset"]
     require(checked_dataset(after, name) == dataset_id and after["catalog_etag"] == commit
-            and read("commits/HEAD").decode().strip() == commit, "Published commit changed")
-    print(f"Verified restored cache: {name} at {commit}, no publish", flush=True)
+            and read("commits/HEAD").decode().strip() == head, "Published commit changed")
+    print(f"Verified restored cache: {name} at {commit}, catalog {head}, no publish", flush=True)
 
 
 def run(binary, root, source, run_id):
@@ -253,21 +267,28 @@ def run(binary, root, source, run_id):
             require(selective, "Missing input preparation hook")
             cache = Path(os.environ["RUNNER_TEMP"]) / "staging-dbt-state"
             if replay:
+                edit_title(root)
                 return verify_cached(binary, root, name, cache, store)
         if selective and not mode:
             source_file = fixture(root, package)
         steps = (1, 2, 3) if selective else (1, 2)
         for step in steps:
             expected = TABLES[package]
-            if step == 2:
+            metadata = mode == "seed" and step == 2
+            if metadata:
+                edit_title(root)
+                expected = set()
+            elif step == 2:
                 change(root, package)
                 expected = expected.intersection(REMOVE)
             if step == 3:
                 change_input(source_file, package)
                 expected = expected.intersection(INPUT_COLUMNS)
-            build(binary, root, store, name, expected if selective else None)
+            build(binary, root, store, name, expected if selective else None, metadata=metadata)
             commit, files = snapshot(store, package, name, identity, parent)
-            if parent:
+            if metadata:
+                require((store / "commits/HEAD").read_text().strip() == parent, "Catalog advanced")
+            elif parent:
                 verify(previous, files, step == 3)
             token = exchange("token")["token"]
             if step == 1:
@@ -284,7 +305,11 @@ def run(binary, root, source, run_id):
             transfer(auth, store, restored, base / f"read-{step-1}" if parent else None)
             received, rows = snapshot(restored, package, name, identity, parent)
             require(received == commit, "Unexpected R2 commit")
-            if parent:
+            if metadata:
+                require({k: [Path(p).relative_to(restored) for p in v] for k, v in rows.items()} ==
+                        {k: [Path(p).relative_to(base / "read-1") for p in v] for k, v in previous.items()},
+                        "Metadata update replaced data files")
+            elif parent:
                 verify(previous, rows, step == 3)
             previous = rows
             api(path + "/publish", {"version_id": commit}, token, (200, 201))
@@ -292,7 +317,7 @@ def run(binary, root, source, run_id):
             require(checked_dataset(row, name) == dataset_id and row["catalog_etag"] == commit,
                     "Published commit mismatch")
             print(f"Verified {name} step {step}: {commit} ({len(rows)} tables)", flush=True)
-            if mode == "seed":
+            if metadata:
                 state = hashlib.sha256(name.encode()).hexdigest() + ".json"
                 saved = (base / "dbt-state" / state).read_bytes()
                 require(json.loads(saved)["commit"] == commit, "Unexpected seed commit")
@@ -304,7 +329,7 @@ def run(binary, root, source, run_id):
                 # folder path for the build because DuckLake stores file locations.
                 store.rename(base / f"built-{step}")
                 shutil.copytree(restored, store)
-            if selective:
+            if selective and not mode:
                 # A fresh runner only receives the cached hashes and published files.
                 shutil.rmtree(root / ".fdl")
                 build(binary, root, store, name, set())

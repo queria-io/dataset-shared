@@ -182,14 +182,8 @@ def latest_entry(name, read):
     return entry
 
 
-def restore_latest(root, name, read):
-    """Make the latest version the last commit here, which is pushed and published
-    again if there is nothing to commit.
-
-    Returns its entry in the list and its manifest, both None before the first version."""
-    entry = latest_entry(name, read)
-    if entry is None:
-        return None, None
+def read_manifest(name, entry, read):
+    """Read and verify the manifest against its published index entry."""
     commit = str(UUID(entry["fdl:commit"]))
     if entry["path"] not in manifests.paths(commit):
         raise ValueError("Unexpected commit path")
@@ -201,6 +195,19 @@ def restore_latest(root, name, read):
     manifest = json.loads(raw)
     if manifest["name"] != name or manifest["fdl:commit"] != commit:
         raise ValueError("Unexpected dataset or commit")
+    return manifest, raw
+
+
+def restore_latest(root, name, read):
+    """Make the latest version the last commit here, which is pushed and published
+    again if there is nothing to commit.
+
+    Returns its entry in the list and its manifest, both None before the first version."""
+    entry = latest_entry(name, read)
+    if entry is None:
+        return None, None
+    manifest, raw = read_manifest(name, entry, read)
+    commit = manifest["fdl:commit"]
     folder = root / ".fdl/commits" / commit
     folder.mkdir(parents=True)
     # FDL checks byte identity before loading the published Iceberg catalog.

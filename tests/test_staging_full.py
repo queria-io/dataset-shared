@@ -85,7 +85,7 @@ class CrossRunTest(unittest.TestCase):
             with patch.dict(os.environ, STG_DBT_CACHE_RUN=value), self.assertRaisesRegex(RuntimeError, "different"):
                 full.run(None, None, {"name": "calendar"}, "12")
 
-    def test_restore_only_pointers_and_require_published_commit(self):
+    def test_restore_verified_metadata_and_require_published_commit(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         store, cache = root / "store", root / "cache"
         store.mkdir()
@@ -94,7 +94,13 @@ class CrossRunTest(unittest.TestCase):
         state = hashlib.sha256(name.encode()).hexdigest() + ".json"
         commit = "00000000-0000-0000-0000-000000000001"
         row = {"catalog_etag": commit}
-        files = {"datapackage.json": b"{}", "commits/HEAD": commit.encode()}
+        head = "00000000-0000-0000-0000-000000000000"
+        manifest = json.dumps({"name": name, "fdl:commit": commit,
+                               "fdl:ducklakeCatalog": {"path": f"commits/{head}.db"}}).encode()
+        entry = {"fdl:commit": commit, "fdl:version": "1.0.1", "path": f"commits/{commit}.json",
+                 "hash": "sha256:" + hashlib.sha256(manifest).hexdigest()}
+        files = {"datapackage.json": json.dumps({"name": name, "resources": [entry]}).encode(),
+                 "commits/HEAD": head.encode(), entry["path"]: manifest}
         for func, value in (("api", (200, {"dataset": row})), ("exchange", {"token": "local"}),
                             ("checked_dataset", "1"), ("store_for", {})):
             self.enterContext(patch.object(full, func, return_value=value))
