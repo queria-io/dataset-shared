@@ -17,8 +17,6 @@
 set -euo pipefail
 
 SUPERSEDED=75
-FDL_CLI_VERSION="$1"
-shift
 here="$(cd "$(dirname "$0")" && pwd)"
 if [ -n "${FDL_PUSH_VERSION:-}" ]; then
     echo "push_version is for FDL v1: run the Apply again without it" >&2
@@ -31,31 +29,21 @@ fi
 name="$(python3 -c 'import json; print(json.load(open("datapackage.json"))["name"])')"
 export FDL_REMOTE="${FDL_REMOTE:-https://data.queria.io/datasets/queria/$name/}"
 # The wheel and its Python API must come from the same isolated environment.
-unset FDL_NATIVE_BUILD
-build_python="$(dirname "${FDL_V2:-fdl}")/python"
-if [[ -n "${FDL_V2:-}" && -f "$(dirname "$FDL_V2")/../pyvenv.cfg" ]] &&
-    "$build_python" -I -c 'from fdl import build' 2>/dev/null; then
-    export FDL_NATIVE_BUILD=1
-    FDL_CLI_VERSION="$("$FDL_V2" --version)"
-    FDL_CLI_VERSION="${FDL_CLI_VERSION#fdl }"
-    v2() { "$build_python" -Es "$here/build_v2.py" "$@"; }
-else
-    v2() { uv run --no-project --python 3.13 --script "$here/legacy_build.py" "$@"; }
+if [[ -z "${FDL_V2:-}" || ! -x "$FDL_V2" || ! -f "$(dirname "$FDL_V2")/../pyvenv.cfg" ]]; then
+    echo "Set FDL_V2 to bin/fdl in a virtual environment with fdl-cli 0.53.0 or later" >&2
+    exit 2
 fi
+build_python="$(dirname "$FDL_V2")/python"
+if ! "$build_python" -I -c 'from fdl.build import start, same_contents, freeze'; then
+    echo "FDL_V2 requires fdl.build (fdl-cli 0.53.0 or later)" >&2
+    exit 2
+fi
+export FDL_NATIVE_BUILD=1
+version="$("$FDL_V2" --version)"
+v2() { "$build_python" -Es "$here/build_v2.py" "$@"; }
 shared() { uv run python "$here/$1" "${@:2}"; }
 
 python3 "$here/check_models.py" models
-# Only the legacy reader needs fdl-cli in the dataset project.
-if [[ -z "${FDL_NATIVE_BUILD:-}" ]]; then
-    uv lock --quiet --upgrade-package "fdl-cli==$FDL_CLI_VERSION"
-fi
-
-# In GitHub Actions, reads of a private dataset use the token that Queria gives the job.
-if [[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" && -z "${FDL_NATIVE_BUILD:-}" ]]; then
-    export FDL_CONFIG="${RUNNER_TEMP:-$(mktemp -d)}/fdl-config.toml"
-    printf '[credential."%s"]\nhelper = "%s"\n' "$FDL_REMOTE" "$(command -v python3) $here/queria_token.py" >"$FDL_CONFIG"
-    unset FDL_TOKEN
-fi
 
 # See build-fdl.sh.
 stop_if_superseded() {
@@ -85,7 +73,7 @@ export FDL_AUTHOR
 v2 start
 export FDL_WORKING="$PWD/.fdl/work.sqlite"
 export FDL_DATA_PATH="$FDL_SOURCE/tables/"
-QUERIA_USER_AGENT="${QUERIA_USER_AGENT:-queria-build/fdl-$FDL_CLI_VERSION}"
+QUERIA_USER_AGENT="${QUERIA_USER_AGENT:-queria-build/fdl-${version#fdl }}"
 export QUERIA_USER_AGENT
 before="$(python3 "$here/check_shrink.py" snapshot)"
 last="$(python3 "$here/check_shrink.py" copy)"

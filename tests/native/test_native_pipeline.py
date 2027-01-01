@@ -1,0 +1,97 @@
+"""Exercise the actual wheel, a dataset with no FDL dependency and a local store."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from importlib.metadata import version
+from pathlib import Path
+
+import duckdb
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+from published_files import data_files
+from publish_v2 import latest_entry
+
+BUILD = SCRIPTS / "build-fdl.sh"
+
+
+class NativePipeline(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.dataset = root / "dataset"
+        self.store = root / "store"
+        self.dataset.mkdir()
+        self.env = {key: os.environ[key] for key in ("HOME", "PATH", "SSL_CERT_FILE") if key in os.environ}
+        self.env.update(FDL_V2=str(Path(sys.executable).with_name("fdl")),
+                        FDL_V2_STORE=str(self.store), FDL_REMOTE=self.store.as_uri() + "/",
+                        FDL_AUTHOR="test", RUNNER_TEMP=str(root), UV_PYTHON="3.13")
+        subprocess.run(["git", "init", "-q"], cwd=self.dataset, check=True)
+        (self.dataset / ".gitignore").write_text(".venv/\n.fdl/\n")
+        (self.dataset / "datapackage.json").write_text(json.dumps({"name": "demo", "id": "01912345-6789-7890-aaaa-0123456789ab"}))
+        (self.dataset / "pyproject.toml").write_text(
+            '[project]\nname="demo"\nversion="0.1.0"\nrequires-python=">=3.13"\ndependencies=["duckdb==' + version("duckdb") + '"]\n'
+        )
+        (self.dataset / "models").mkdir()
+        (self.dataset / "numbers.fdl.yml").write_text("table: main.numbers\n")
+        (self.dataset / "load.py").write_text("""
+import importlib.util, os, sys
+import duckdb
+assert importlib.util.find_spec("fdl") is None
+assert os.environ["FDL_NATIVE_BUILD"] == "1"
+with duckdb.connect() as db:
+    db.execute(f"ATTACH 'ducklake:sqlite:{os.environ['FDL_WORKING']}' AS lake (DATA_INLINING_ROW_LIMIT 0)")
+    db.execute(f"CREATE OR REPLACE TABLE lake.numbers AS SELECT range AS i FROM range({int(sys.argv[1])})")
+""")
+
+    def build(self, rows, **overrides):
+        return subprocess.run(["bash", BUILD, "python", "load.py", str(rows)], cwd=self.dataset,
+                              env=self.env | overrides, capture_output=True, text=True, timeout=180)
+
+    def test_missing_build_api_stops_before_cleaning_workspace(self):
+        state = self.dataset / ".fdl"
+        state.mkdir()
+        marker = state / "marker"
+        marker.touch()
+        empty = self.dataset / "empty"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", empty], check=True)
+        cli = empty / "bin/fdl"
+        cli.write_text("#!/bin/sh\necho fdl 0.52.0\n")
+        cli.chmod(0o755)
+        for path in ("", str(cli)):
+            with self.subTest(path=path):
+                run = self.build(3, FDL_V2=path)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn("FDL_V2", run.stderr)
+                self.assertTrue(marker.exists())
+                self.assertFalse(self.store.exists())
+                self.assertFalse((self.dataset / "uv.lock").exists())
+
+    def test_local_publish_unchanged_and_update(self):
+        policy = json.loads((SCRIPTS / "fdl_versions.json").read_bytes())
+        self.assertEqual(version("fdl-cli"), policy["default"])
+
+        def read(key):
+            return (self.store / key).read_bytes()
+
+        previous = None
+        for rows in (3, 3, 5):
+            run = self.build(rows)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertNotIn("fdl-cli", (self.dataset / "uv.lock").read_text())
+            entry = latest_entry("demo", read)
+            commit = entry["fdl:commit"]
+            files = data_files({"name": "main.numbers"}, commit, self.env["FDL_REMOTE"], read)
+            paths = [str(self.store / f["path"]) for f in files]
+            with duckdb.connect() as db:
+                actual = db.read_parquet(paths).order("i").fetchall()
+            self.assertEqual(actual, [(i,) for i in range(rows)])
+            if previous and rows == 3:
+                self.assertIn("keeping its data files", run.stdout)
+                self.assertEqual(commit, previous)
+            if rows == 5:
+                self.assertNotEqual(commit, previous)
+                self.assertEqual(json.loads(read(entry["path"]))["fdl:parent"], previous)
+            previous = commit
