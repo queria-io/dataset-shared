@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/checkout-test.yml
+      - tests/check_declared_build.py
 
 permissions:
   contents: read
@@ -79,12 +80,22 @@ jobs:
             sha: ff7efd3e71ac3f88e5b74755ead9f6ef17001581
           - repository: dataset-jla
             sha: 95a0719d86f36eadf75de939941826ecdbc70499
+          - repository: deflator
+            sha: cabad7833997acf8be41e291b523b65a5123d4fc
     steps:
       - uses: actions/checkout@v5
         with:
           path: policy
           persist-credentials: false
+      - uses: actions/checkout@v5
+        if: matrix.repository == 'deflator'
+        with:
+          repository: queria-io/deflator
+          ref: ${{ matrix.sha }}
+          path: source
+          persist-credentials: false
       - name: Check the hint and fetch both public repositories
+        if: matrix.repository != 'deflator'
         env:
           REPO: queria-io/${{ matrix.repository }}
           SOURCE_REF: ${{ matrix.sha }}
@@ -109,7 +120,7 @@ jobs:
           FDL_SHA256: ${{ steps.version.outputs.sha256 }}
           FDL_ARTIFACT: ${{ steps.version.outputs.artifact }}
         run: bash policy/scripts/install-fdl.sh
-      - name: Check initial build, unchanged inputs and edited SQL
+      - name: Check declared inputs against a local publication
         env:
           FDL_SHA256: ${{ steps.version.outputs.sha256 }}
           FDL_V2: ${{ steps.wheel.outputs.path }}

@@ -64,6 +64,49 @@ class DeclaredInputsTest(unittest.TestCase):
         self.assertFalse(self.check())
         self.assertNotIn(URL, inputs.state_path().read_text())
 
+    def test_upstream_release(self):
+        self.declare(upstreams=["queria/cao", "queria/e_stat"])
+        self.assertIsNone(inputs.dbt.snapshot({}))
+        with patch.object(inputs, "upstream_commit", return_value=COMMIT) as head:
+            self.assertFalse(self.check())
+            inputs.save()
+            self.assertTrue(self.check())
+            head.side_effect = lambda d, _: COMMIT if d == "queria/cao" else COMMIT[:-1] + "2"
+            with self.assertRaises(ValueError):
+                inputs.save()
+            self.assertFalse(self.check())
+            head.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                self.check()
+            self.assertNotIn("skip=true", Path("output").read_text())
+
+    def test_public_head(self):
+        self.declare(https=[], upstreams=["queria/cao"])
+        header = b"FDL-Version: " + COMMIT.encode() + b"\r\n"
+        with patch.object(inputs.subprocess, "check_output") as run:
+            for value in (b"", header * 2, b"FDL-Version: latest", header):
+                run.return_value = b"HTTP/2 200\r\n" + value + b"\r\n200"
+                if value != header:
+                    with self.assertRaises(ValueError):
+                        inputs.external()
+                else:
+                    self.assertEqual(inputs.external(), {"queria/cao": COMMIT})
+            args = run.call_args.args[0]
+            self.assertIn("--head", args)
+            self.assertNotIn("--location", args)
+            self.assertEqual(args[-1], "https://data.queria.io/datasets/queria/cao/metadata.db")
+            self.assertEqual(set(run.call_args.kwargs["env"]), {"PATH"})
+            run.return_value = b"HTTP/2 302\r\n" + header + b"\r\n302"
+            with self.assertRaises(ValueError):
+                inputs.external()
+
+    def test_bad_upstreams(self):
+        for bad in ("queria/cao", ["queria/cao"] * 2, [None], ["queria/../a"],
+                    ["queria/a?v=abc"], ["other/a"], [f"queria/a{i}" for i in range(17)]):
+            self.declare(upstreams=bad)
+            with self.assertRaises(ValueError):
+                inputs.sources()
+
     def test_git_only(self):
         self.declare(https=[])
         self.assertFalse(self.check())

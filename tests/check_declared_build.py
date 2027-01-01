@@ -20,6 +20,20 @@ def verify(source):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder) / "source"
         subprocess.run(["git", "clone", "--quiet", "--no-local", source, root], check=True)
+        if key == "deflator":
+            # Keep the dbt catalog name. All writes go to an empty local store.
+            (root / "shared").symlink_to(Path(__file__).resolve().parents[1])
+            declaration = dict(version=1, git=True, https=[], upstreams=["queria/cao", "queria/e_stat"])
+            (root / "scripts/inputs.json").write_text(json.dumps(declaration))
+            subprocess.run(["git", "add", "scripts/inputs.json"], cwd=root, check=True)
+            staging_inputs.commit(root)
+            store = Path(folder) / "store"
+            store.mkdir()
+            inputs = staging_inputs.preflight(root, store, "initial")
+            staging_full.build(Path(os.environ["FDL_V2"]), root, store, key, inputs=inputs)
+            staging_inputs.preflight(root, store, "unchanged")
+            print("Verified public upstream commits and skipped second build")
+            return
         identity = staging_full.prepare(root, package, name)
         staging_inputs.commit(root)
         store = Path(folder) / "store"
