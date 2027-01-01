@@ -1,5 +1,6 @@
 """Opt-in input contract for a single native build, before uv is available."""
 
+from concurrent.futures import ThreadPoolExecutor
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime, format_datetime
 import hashlib
@@ -29,7 +30,7 @@ def unique(pairs):
 
 def sources():
     spec = json.loads(CONFIG.read_bytes(), object_pairs_hook=unique)
-    if (set(spec) != {"version", "git", "https"} or type(spec["version"]) is not int
+    if (set(spec) - {"upstreams"} != {"version", "git", "https"} or type(spec["version"]) is not int
             or spec["version"] != 1 or spec["git"] is not True):
         raise ValueError("expected version 1, git=true and https")
     urls = spec["https"]
@@ -38,7 +39,12 @@ def sources():
         raise ValueError("expected up to 12 distinct URLs")
     for url in urls:
         host(url)
-    return urls
+    datasets = spec.get("upstreams", [])
+    if (not isinstance(datasets, list) or len(datasets) > 16
+            or not all(isinstance(d, str) and re.fullmatch(r"queria/[a-z0-9_]{1,100}", d)
+                       for d in datasets) or len(set(datasets)) != len(datasets)):
+        raise ValueError("expected up to 16 distinct public queria/dataset names")
+    return urls, datasets
 
 
 def host(url):
@@ -157,10 +163,36 @@ def download(url, budget, timeout):
         return digest, file.stat().st_size
 
 
+def upstream_commit(dataset, deadline):
+    # The gateway resolves the live release, even if its catalog was reused.
+    # Never inherit runner credentials, curlrc, redirects or a proxy.
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise ValueError("input budget exceeded")
+    response = subprocess.check_output([
+        "curl", "-q", "--silent", "--fail", "--globoff", "--proto", "=https",
+        "--head", "--header", "Cache-Control: no-cache", "--max-time", str(seconds),
+        "--write-out", "%{http_code}", "--",
+        f"https://data.queria.io/datasets/{dataset}/metadata.db",
+    ], env={"PATH": os.environ["PATH"]}, timeout=seconds + 1)
+    block = response[:-3].strip().split(b"\r\n\r\n")[-1]
+    versions = BytesParser().parsebytes(block.partition(b"\n")[2]).get_all("FDL-Version", [])
+    if (response[-3:] != b"200" or len(versions) != 1
+            or str(UUID(versions[0])) != versions[0] or not UUID(versions[0]).int):
+        raise ValueError("unverified upstream commit")
+    print(f"Upstream {dataset} verified (HEAD).")
+    return versions[0]
+
+
 def external():
     budget, deadline = LIMIT, time.monotonic() + 30
     hashes = {}
-    for url in sources():
+    urls, datasets = sources()
+    if datasets:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            checks = {d: pool.submit(upstream_commit, d, deadline) for d in datasets}
+            hashes.update({d: result.result() for d, result in checks.items()})
+    for url in urls:
         seconds = int(deadline - time.monotonic())
         if seconds <= 0 or budget <= 0:
             raise ValueError("input budget exceeded")

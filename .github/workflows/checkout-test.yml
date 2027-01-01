@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/checkout-test.yml
+      - tests/check_declared_build.py
 
 permissions:
   contents: read
@@ -66,3 +67,63 @@ jobs:
           done
           test -f "$root/scripts/inputs.json"
           test -f "$root/shared/scripts/r2_preflight.py"
+
+  # Exercise declarations in a disposable store. No id-token, Access secrets or cloud writes.
+  declared:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: dataset-lg-code
+            sha: ff7efd3e71ac3f88e5b74755ead9f6ef17001581
+          - repository: dataset-jla
+            sha: 95a0719d86f36eadf75de939941826ecdbc70499
+          - repository: deflator
+            sha: cabad7833997acf8be41e291b523b65a5123d4fc
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        if: matrix.repository == 'deflator'
+        with:
+          repository: queria-io/deflator
+          ref: ${{ matrix.sha }}
+          path: source
+          persist-credentials: false
+      - name: Check the hint and fetch both public repositories
+        if: matrix.repository != 'deflator'
+        env:
+          REPO: queria-io/${{ matrix.repository }}
+          SOURCE_REF: ${{ matrix.sha }}
+        run: |
+          mkdir source
+          cd source
+          for step in hint parallel; do
+            ruby -ryaml -e 'puts YAML.load_file(ARGV[0], aliases: true)["jobs"]["sync"]["steps"].find { |s| s["id"] == ARGV[1] }.fetch("run")' ../policy/.github/workflows/sync.yml "$step" > "$RUNNER_TEMP/$step.sh"
+          done
+          export GITHUB_REPOSITORY="$REPO" GITHUB_SHA="$SOURCE_REF"
+          ROOT='' HAS_OVERRIDES=false bash -e "$RUNNER_TEMP/hint.sh"
+          grep -qx 'found=true' "$GITHUB_OUTPUT"
+          DEST=shared SOURCE=. bash "$RUNNER_TEMP/parallel.sh"
+          grep -qx 'installed=true' "$GITHUB_OUTPUT"
+          test "$(git rev-parse HEAD)" = "$SOURCE_REF"
+      - uses: astral-sh/setup-uv@v7
+      - id: version
+        run: python3 policy/scripts/fdl_versions.py --staging
+      - id: wheel
+        env:
+          FDL_VERSION: ${{ steps.version.outputs.version }}
+          FDL_SHA256: ${{ steps.version.outputs.sha256 }}
+          FDL_ARTIFACT: ${{ steps.version.outputs.artifact }}
+        run: bash policy/scripts/install-fdl.sh
+      - name: Check declared inputs against a local publication
+        env:
+          FDL_SHA256: ${{ steps.version.outputs.sha256 }}
+          FDL_V2: ${{ steps.wheel.outputs.path }}
+          REPO: queria-io/${{ matrix.repository }}
+        run: |
+          GITHUB_REPOSITORY="$REPO" "$(dirname "$FDL_V2")/python" -I policy/tests/check_declared_build.py source
