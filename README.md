@@ -995,6 +995,18 @@ Calendar、Ontology、INSEE の各リポジトリで、Actions の「Verify stag
 3. 検証用に `queria/calendar_staging`、`queria/vocabulary_staging`、`queria/insee` をステージングで空けておく。
    Calendar と Ontology は検証用の名前と FDL ID を使う。通常のデータセットは上書きしない。
 
+### 別の実行で変更なしの判定を検証する
+
+Calendar と Ontology の Verify staging publish で、両方の実行とも
+`full_build` を選ぶ。ステージングのキャッシュは通常の Sync と別のキーに保存する。
+
+1. 呼び出し側の Actions 変数 `STG_DBT_CACHE_RUN` を `seed` にして手動実行する。
+   非公開の検証用データセットを新規作成し、初版を公開・照合してから判定用 JSON だけを保存する。
+2. 変数をその実行 ID（数値）に変更し、同じ main で別の手動実行を開始する。
+   前回のキャッシュ、API の公開版、R2 の目録と HEAD を照合し、入力を取得し直す。
+   キャッシュがない場合や dbt・FDL のビルドが省略されない場合は失敗する。再公開はしない。
+3. 検証後は変数を削除する。通常の全表検証に戻る。
+
 ### Calendar と Ontology の全表を検証する
 
 呼び出し側の Actions 変数 `STG_FULL_BUILD` を `true` にして、同じ手動ジョブを開始する。
