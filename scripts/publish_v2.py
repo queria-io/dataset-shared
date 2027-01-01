@@ -345,7 +345,7 @@ def prepare(root, remote, name, version, auth, parent, fetch, media):
     package, files = describe_v2.convert(found, views)
     if package["name"] != name:
         raise ValueError(f"The description names {package['name']}, not {name}")
-    package["fdl:id"] = manifests.dataset_id(parent) if parent else new_id()
+    package["id"] = manifests.dataset_id(parent) if parent else new_id()
     describe_v2.write(root, add_own(root, package, Path.cwd()), files)
     download_documents(root, found["files"], fetch)
 

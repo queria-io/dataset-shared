@@ -312,7 +312,10 @@ class PublishTest(unittest.TestCase):
             shutil.rmtree(self.root / ".fdl", ignore_errors=True)
             given = {"$schema": SCHEMA % "dataset/v1", "fdl:definitions": {"acme": "https://example.com/acme"}}
             source.write_text(json.dumps(package | given))
-            with patch.object(publish_v2.upstreams, "locks", return_value=lock):
+            with (
+                patch.object(publish_v2.upstreams, "locks", return_value=lock),
+                patch.object(publish_v2.project_settings, "supports_config", return_value=lock),
+            ):
                 self.publish(run, COMMITTED, DOCUMENTS)
             pin, commit, *_ = run.call_args_list
             self.assertEqual((pin.args[0], commit.args[0][1]), (["fdl", command], "commit"))
@@ -536,7 +539,8 @@ class PublishTest(unittest.TestCase):
                 self.assertEqual(download.call_args.args[3], "s3://test/prefix/tables/")
                 self.assertEqual(download.call_args.args[5], known)
             if parent:
-                self.assertEqual(package["fdl:id"], DATASET_ID)
+                self.assertEqual(package["id"], DATASET_ID)
+                self.assertNotIn("fdl:id", package)
 
     def test_concurrent_change_stops_before_publish(self):
         def move(_remote, _version):

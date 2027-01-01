@@ -125,7 +125,7 @@ def staging_source(source):
     require(len(rows) > 1 and all(key and title for key, title in rows), "Invalid sample")
     # Keep the staging package distinct from the source package even when both exist.
     target = name + "_staging"
-    return source | {"name": target, "id": str(uuid5(UUID(manifests.dataset_id(source)), target)),
+    return manifests.canonical_id(source) | {"name": target, "id": str(uuid5(UUID(manifests.dataset_id(source)), target)),
                      "sample": rows}
 
 

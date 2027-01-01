@@ -11,7 +11,7 @@
 #   FDL_V2         the path of the fdl v2 binary
 #   FDL_V2_STORE   a folder to publish to instead of Queria, to try a build
 # Not used here: FDL_CHANGED_ONLY, FDL_PUSH_VERSION and FDL_UNDESCRIBED
-# ("fdl:undescribed" of datapackage.json).
+# Use FDL_HIDE_UNDESCRIBED=1 to hide undescribed tables from listings.
 #
 # Exit code 75: a newer run builds this commit's successor, so nothing was built.
 set -euo pipefail

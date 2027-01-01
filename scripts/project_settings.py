@@ -5,10 +5,12 @@ import os
 import subprocess
 from pathlib import Path
 
+import manifests
 
-def supports_config(binary):
+
+def supports_config(binary, *command):
     """The feature was introduced without a version bump on the development branch."""
-    probe = subprocess.run([binary, "config", "--help"], capture_output=True)
+    probe = subprocess.run([binary, "config", *command, "--help"], capture_output=True)
     if probe.returncode not in (0, 2):
         probe.check_returncode()
     return probe.returncode == 0
@@ -41,9 +43,24 @@ def write(root, binary, package, remote, store, dbt):
     """Only legacy binaries need build settings embedded in the generated source."""
     hosts = {"remote": {"url": remote, "store": store}}
     lake = {"catalog": "metadata.db", "path": "tables/"}
-    given = {k: v for k, v in package.items() if k not in ("fdl:publish", "fdl:ducklake", "fdl:dbt")}
-    if supports_config(binary):
+    package = manifests.canonical_id(package)
+    if "fdl:undescribed" in package and package["fdl:undescribed"] != "hidden":
+        raise ValueError('fdl:undescribed must be "hidden"')
+    hide = os.environ.get("FDL_HIDE_UNDESCRIBED", "1" if "fdl:undescribed" in package else "0")
+    if hide not in ("0", "1"):
+        raise ValueError("FDL_HIDE_UNDESCRIBED must be 0 or 1")
+    given = {k: v for k, v in package.items() if k not in ("fdl:publish", "fdl:ducklake", "fdl:dbt", "fdl:undescribed")}
+    separate = supports_config(binary)
+    # The initial lock command runs before name_schemas updates the copied table descriptions.
+    if separate and given.get("$schema") == "https://fdl.queria.io/schemas/dataset/v1.json":
+        given["$schema"] = "https://fdl.queria.io/schemas/v2/dataset.json"
+    listing = hide == "1" and separate and supports_config(binary, "listing")
+    if hide == "1" and not listing:
+        given["fdl:undescribed"] = "hidden"
+    if separate:
         config = {"hosts": hosts, "ducklake": lake}
+        if listing:
+            config["listing"] = {"hideUndescribed": True}
         if dbt is not None:
             config["dbt"] = dbt
         path = root / ".fdl/config.json"

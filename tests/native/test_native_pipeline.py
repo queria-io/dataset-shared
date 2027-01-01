@@ -69,6 +69,24 @@ with duckdb.connect() as db:
                 self.assertFalse(self.store.exists())
                 self.assertFalse((self.dataset / "uv.lock").exists())
 
+    def test_migrated_listing_preserves_id_and_visibility(self):
+        package = self.dataset / "datapackage.json"
+        original = json.loads(package.read_bytes())
+        old = {"name": "demo", "fdl:id": original["id"], "fdl:undescribed": "hidden"}
+        (self.dataset / "numbers.fdl.yml").unlink()
+        for source, options, rows in [(old, {}, 3), (original, {"FDL_HIDE_UNDESCRIBED": "1"}, 4)]:
+            package.write_text(json.dumps(source))
+            run = self.build(rows, **options)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            entry = latest_entry("demo", lambda key: (self.store / key).read_bytes())
+            manifest = json.loads((self.store / entry["path"]).read_bytes())
+            self.assertEqual(manifest["id"], original["id"])
+            self.assertNotIn("fdl:id", manifest)
+            self.assertNotIn("fdl:undescribed", manifest)
+            table, = [r for r in manifest["resources"] if r["name"] == "main.numbers"]
+            self.assertTrue(table["fdl:hidden"])
+            self.assertEqual(json.loads(package.read_bytes()), source)
+
     def test_local_publish_unchanged_and_update(self):
         policy = json.loads((SCRIPTS / "fdl_versions.json").read_bytes())
         self.assertEqual(version("fdl-cli"), policy["default"])

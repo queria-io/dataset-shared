@@ -137,6 +137,58 @@ class StoreTest(Folder):
         with patch.dict(os.environ, {"FDL_V2_STORE": str(self.top / "store")}):
             return build_v2.Host("a")
 
+    def test_listing_and_dataset_identity_follow_the_selected_cli(self):
+        original = {"name": "a", "fdl:id": "stable", "fdl:undescribed": "hidden",
+                    "$schema": "https://fdl.queria.io/schemas/dataset/v1.json",
+                    "resources": [{"fdl:id": 4}]}
+        new = {"name": "a", "id": "stable", "$schema": "https://fdl.queria.io/schemas/v2/dataset.json",
+               "resources": [{"fdl:id": 4}]}
+        host = self.host()
+        for codes in ([2], [0, 2], [0, 0]):
+            for source, env in [(original, {}), (new, {"FDL_HIDE_UNDESCRIBED": "1"})]:
+                Path("datapackage.json").write_text(json.dumps(source))
+                with (
+                    self.subTest(codes=codes, env=env),
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(build_v2, "binary", return_value="fdl"),
+                    patch.object(build_v2.subprocess, "run",
+                                 side_effect=[subprocess.CompletedProcess([], code) for code in codes]) as run,
+                ):
+                    given, _ = build_v2.write_package(host)
+                    self.assertEqual(given["id"], "stable")
+                    self.assertNotIn("fdl:id", given)
+                    self.assertEqual(given["$schema"], source["$schema"] if codes == [2] else new["$schema"])
+                    self.assertEqual(given["resources"], new["resources"])
+                    if len(codes) == 2:
+                        run.assert_called_with(["fdl", "config", "listing", "--help"], capture_output=True)
+                        config = json.loads((self.source / ".fdl/config.json").read_bytes())
+                        self.assertEqual(config.get("listing"), {"hideUndescribed": True} if codes[-1] == 0 else None)
+                    if codes[-1] == 0:
+                        self.assertEqual(given, new)
+                    else:
+                        self.assertEqual(given["fdl:undescribed"], "hidden")
+                    self.assertEqual(json.loads(Path("datapackage.json").read_bytes()), source)
+
+        Path("datapackage.json").write_text(json.dumps(original | {"id": "stable"}))
+        with patch.dict(os.environ, {"FDL_HIDE_UNDESCRIBED": "0"}), patch.object(build_v2, "binary", return_value="fdl"), \
+                patch.object(build_v2.project_settings, "supports_config", return_value=True):
+            given, _ = build_v2.write_package(host)
+            self.assertEqual(given, new)
+            self.assertNotIn("listing", json.loads((self.source / ".fdl/config.json").read_bytes()))
+
+    def test_bad_id_and_visibility_fail_before_writing(self):
+        host = self.host()
+        for values, env in [
+            ({"id": "a", "fdl:id": "b"}, {}),
+            ({"fdl:undescribed": "show"}, {}),
+            ({}, {"FDL_HIDE_UNDESCRIBED": "yes"}),
+        ]:
+            Path("datapackage.json").write_text(json.dumps(values))
+            with patch.dict(os.environ, env), patch.object(build_v2, "binary", return_value="fdl"), self.assertRaises(ValueError):
+                build_v2.write_package(host)
+            self.assertFalse((self.source / "datapackage.json").exists())
+            self.assertFalse((self.source / ".fdl/config.json").exists())
+
     def test_selected_binary_controls_the_location_of_build_settings(self):
         old = {"name": "a", "fdl:dbt": {"manifest": "target/manifest.json", "sql": True},
                "fdl:publish": {"wrong": {}}, "fdl:ducklake": {"catalog": "wrong.db"}}
