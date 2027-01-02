@@ -238,6 +238,25 @@ def check_lock(source, *, materialized=False):
     return selected
 
 
+def published_sql(sql, selected):
+    """Replace dbt's temporary input literals with their verified public manifest URLs."""
+    root = folder()
+    for name, item in selected.items():
+        if "version" not in item:
+            continue
+        original = str(root / name / "datapackage.json").replace("'", "''")
+        if original not in sql:
+            continue
+        commit = str(UUID(item["commit"]))
+        paths = {f"datapackage-{commit}.json", f"commits/{commit}.json"}
+        if not re.fullmatch("[a-z0-9_]+", name) or item["path"] not in paths:
+            raise ValueError("Invalid pinned manifest path")
+        sql = sql.replace("'" + original + "'", "'" + BASE + name + "/" + item["path"] + "'")
+    if ".fdl/input-catalogs/" in sql:
+        raise ValueError("Unresolved local input path in published SQL")
+    return sql
+
+
 def dbt_profile(iceberg):
     """Change only known public read-only DuckLake inputs in a private copy."""
     import yaml

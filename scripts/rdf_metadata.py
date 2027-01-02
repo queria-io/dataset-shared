@@ -52,7 +52,7 @@ def _move(record, key):
         record[new] = record.pop(key)
 
 
-def convert(package, tables):
+def convert(package, tables, *, detached=False):
     """Convert in memory for both schema checks and staged builds. None means lock only."""
     package = package.copy()
     _move(package, "entities")
@@ -81,6 +81,8 @@ def convert(package, tables):
                     raise ValueError("role: entity requires an identifier")
                 del field["role"]
             _move(field, "form")
+            if detached:
+                _move(field, "dimension")
             if name:
                 by_column[table["table"], field["name"]] = (name, table)
     for name, register in registers:
@@ -107,7 +109,7 @@ def stage(root, package, *, detached=False):
 
     files = {root / path: table for path, table in fdl_files.files(root) if detached or "table" in table}
     before = deepcopy(files)
-    result = convert(package, [table for table in files.values() if "table" in table])
+    result = convert(package, [table for table in files.values() if "table" in table], detached=detached)
     for path, table in files.items():
         if detached:
             move_hidden(table)
