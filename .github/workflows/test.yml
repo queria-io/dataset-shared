@@ -15,11 +15,16 @@ jobs:
       - run: uv run --no-project --python 3.13 --with fastavro==1.12.1 --with pyyaml --with jsonschema --with duckdb --with pymupdf --with dbt-duckdb --with "fdl-cli==$(python3 scripts/fdl_versions.py --build-cli)" --with pyarrow --with boto3==1.45.7 python -m unittest discover -s tests -v
 
   native-build:
+    strategy:
+      matrix:
+        writer: [default, migration]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
       - id: version
+        env:
+          FDL_MIGRATED_ID: ${{ matrix.writer == 'migration' && '01912345-6789-7890-aaaa-012345678901' || '' }}
         run: python3 scripts/fdl_versions.py
       - id: wheel
         env:
@@ -30,4 +35,5 @@ jobs:
       - name: Test the v2 build in the wheel environment
         env:
           FDL_V2: ${{ steps.wheel.outputs.path }}
+          FDL_TEST_CLI_VERSION: ${{ steps.version.outputs.version }}
         run: '"$(dirname "$FDL_V2")/python" -m unittest discover -s tests/native -v'

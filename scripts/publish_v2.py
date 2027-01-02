@@ -497,12 +497,21 @@ def aws(folder, dataset, auth):
     }
 
 
-def scan_settings(root, *, initial, dataset=None):
+def scan_budget(dataset, writer):
+    # Before 0.56.1 the 650M+ composite keys had to fit in one GROUP BY.
+    if dataset != "queria/gov_documents":
+        return 3072
+    parts = writer.split(".")
+    if len(parts) == 3 and all(p.isdigit() for p in parts) and tuple(map(int, parts)) >= (0, 56, 1):
+        return 3072
+    return 8192
+
+
+def scan_settings(root, *, initial, dataset=None, writer=""):
     """Budget DuckDB buffers and stage a complete remote scan only when it fits."""
     import duckdb
 
-    # Checking (page_id, gram) across 650M+ rows exceeded the normal 3 GiB budget.
-    budget = 8192 if dataset == "queria/gov_documents" else 3072
+    budget = scan_budget(dataset, writer)
     env = {"FDL_SCAN_MEMORY_MIB": str(budget)}
     catalog = root / "metadata.db"
     if not initial or not catalog.is_file():
