@@ -34,7 +34,7 @@ import tempfile
 from functools import cache
 from pathlib import Path
 
-from fdl import build
+from fdl import build, fetch
 
 import check_description
 import check_entities
@@ -44,7 +44,9 @@ import project_settings
 import publish_v2
 import queria_token
 import upstreams
+import pinned_inputs
 
+DETACHED = hasattr(fetch, "recovery_key")
 STATE = Path(".fdl")
 #: The dataset directory that fdl commits.
 SOURCE = Path(os.environ.get("FDL_SOURCE", "."))
@@ -106,6 +108,8 @@ class Host:
         # What these read is public and on other hosts, so they need no credentials.
         if self.dataset and args[0] not in ("lock", "pin"):
             env |= self.settings
+        if self.dataset and args[0] == "commit" and "--meta-only" not in args:
+            env |= publish_v2.scan_settings(SOURCE, initial=not PARENT.exists())
         subprocess.run([binary(), *args], cwd=SOURCE, env=env, check=True)
 
     def secrets(self):
@@ -127,9 +131,9 @@ def binary():
 
 
 def write_package(host):
-    package = json.loads(Path("datapackage.json").read_bytes())
+    package = pinned_inputs.for_build(json.loads(Path("datapackage.json").read_bytes()))
     dbt = project_settings.dbt_input(package)
-    return project_settings.write(SOURCE, binary(), package, host.url, host.store, dbt), dbt
+    return project_settings.write(SOURCE, binary(), package, host.url, host.store, dbt, detached=DETACHED), dbt
 
 
 def start():
@@ -140,13 +144,13 @@ def start():
     STATE.mkdir(exist_ok=True)
     package, _ = write_package(host)
     # Before the build, which reads the versions of now.
-    if rdf_metadata.supported(binary()):
+    if DETACHED or rdf_metadata.supported(binary()):
         package = rdf_metadata.convert(package, None)
     candidates = upstreams.attached("profiles.yml", host.url)
     path = SOURCE / "datapackage.json"
-    path.write_text(json.dumps(upstreams.for_cli(binary(), package, candidates)))
+    path.write_text(json.dumps(upstreams.for_cli(binary(), package, candidates, detached=DETACHED)))
     upstreams.pin(lambda: host.fdl("lock"), path, candidates, lock=True)
-    entry, parent = publish_v2.restore_latest(SOURCE, name, host.read)
+    entry, parent = publish_v2.restore_latest(SOURCE, name, host.read, detached=DETACHED)
     fetched = None
     if entry is not None:
         host.fdl("ducklake", "fetch", "--to", HOST, entry["fdl:commit"])
@@ -157,7 +161,7 @@ def start():
         return
     fetched.unlink()
     PARENT.write_text(json.dumps(parent))
-    print(f"starting from {entry['fdl:version']}")
+    print(f"starting from {publish_v2.version_number(entry)}")
 
 
 def copy_sources(root):
@@ -171,6 +175,9 @@ def copy_sources(root):
         # A name that ends in / is another repository, such as shared/. The versions are those
         # that `start` noted, which the build reads, not those of a lock in the repository.
         if name.endswith("/") or path.parts[0] in (*DATA, "shared", upstreams.LOCK) or not path.exists():
+            continue
+        # A nested dataset has its own dbt project and descriptions.
+        if any((p / "datapackage.json").is_file() for p in path.parents if p.parts):
             continue
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -218,6 +225,48 @@ def tables_of(manifest):
     return [r for r in manifest["resources"] if manifests.is_table(r)]
 
 
+def local_metadata(root, names, options, manifest):
+    """Write Queria annotations separately from source descriptions and CLI settings."""
+    import fdl_files
+
+    hidden = os.environ.get("FDL_HIDE_UNDESCRIBED")
+    if hidden is None:
+        hidden = "1" if "fdl:undescribed" in fdl_files.package(Path(".")) else "0"
+    described = {item["table"].lower() for _, item in fdl_files.files(root) if "table" in item}
+    nodes = manifest.get("nodes", {})
+    tables = {name.lower(): name for name in names}
+    models = {key: tables.get(f"{node.get('schema')}.{node.get('alias') or node.get('name')}".lower())
+              for key, node in nodes.items() if node.get("resource_type") == "model"}
+    metadata = {name: {} for name in names}
+    for key, table in models.items():
+        if not table:
+            continue
+        node = nodes[key]
+        if options.get("sql") is True and node.get("language") != "python" and node.get("compiled_code"):
+            metadata[table]["queria:sql"] = node["compiled_code"].strip()
+        seen, inputs = {key}, set()
+        pending = list(node.get("depends_on", {}).get("nodes", []))
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            if models.get(current):
+                inputs.add(models[current])
+            else:
+                pending.extend(nodes.get(current, {}).get("depends_on", {}).get("nodes", []))
+        if inputs:
+            metadata[table]["queria:dependsOn"] = sorted(inputs)
+    for index, (name, values) in enumerate(sorted(metadata.items())):
+        if name.lower() not in described and (hidden == "1" or name.startswith("_")):
+            values["queria:hidden"] = True
+        if values:
+            path = root / "internal" / f"build-{index}.fdl.yml"
+            path.parent.mkdir(exist_ok=True)
+            with path.open("x") as output:
+                json.dump({"table": name, **values}, output, ensure_ascii=False)
+
+
 def hide_internal(root, names):
     """Hide the tables that the pipelines keep for themselves (a schema that starts with _)
     and that nothing describes."""
@@ -260,6 +309,8 @@ def check(folder, parent, meta_only, python=frozenset(), read=None, base=None, *
     check_entities.check(manifest, declared, parent)
     if "id" in manifest:
         check_entities.check_resolved(manifest)
+    if DETACHED and "fdl:ducklakeCatalog" not in manifest and (folder / "recovery.json").is_file():
+        fetch.attach_local(folder, manifest)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
     restored = parent and parent.get("fdl:commit") == folder.name
@@ -305,7 +356,8 @@ def publish(message, since, meta_only):
     python, used = set(), {}
     if options:
         dbt = options["manifest"]
-        published = {r["name"]: r["fdl:sql"] for r in tables_of(parent or {"resources": []}) if r.get("fdl:sql")}
+        published = {r["name"]: sql for r in tables_of(parent or {"resources": []})
+                     if (sql := r.get("queria:sql") or r.get("fdl:sql"))}
         manifest = complete(json.loads(Path(dbt).read_bytes()), published)
         others = upstreams.pinned(SOURCE)
         # A vocabulary pin does not imply a database connection or a table read.
@@ -316,21 +368,26 @@ def publish(message, since, meta_only):
         python = python_models(manifest)
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
-    given = upstreams.for_cli(binary(), check_entities.with_definitions(SOURCE, given), used)
-    if rdf_metadata.supported(binary()):
-        given = rdf_metadata.stage(SOURCE, given)
+    given = upstreams.for_cli(binary(), check_entities.with_definitions(SOURCE, given), used, detached=DETACHED)
+    if DETACHED or rdf_metadata.supported(binary()):
+        given = rdf_metadata.stage(SOURCE, given, detached=DETACHED)
     (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock=True), ensure_ascii=False))
     manifests.name_schemas(SOURCE)
     if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS) or given.get("dependencies"):
         # Without the datasets that the build turned out not to read.
         host.fdl("lock")
-    hide_internal(SOURCE, names)
+    if DETACHED:
+        local_metadata(SOURCE, names, options or {}, manifest if options else {})
+    else:
+        hide_internal(SOURCE, names)
     assets = Path(os.environ.get("FDL_ASSETS") or "data/assets")
     if assets.is_dir():
         (SOURCE / "data").mkdir(exist_ok=True)
         (SOURCE / "data/assets").symlink_to(assets.resolve())
 
-    host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
+    if (pinned_inputs.folder() / "selection.json").is_file():
+        pinned_inputs.check_lock(SOURCE)
+    host.fdl("commit", *(["--profile"] if DETACHED else []), "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
     check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read, host.url, declared=given)
     host.fdl("push", "--to", HOST, commit)
@@ -349,6 +406,8 @@ def main():
     data.add_argument("--since", type=int)
     data.add_argument("--meta-only", action="store_true")
     args = parser.parse_args()
+    if DETACHED and not os.environ.get("FDL_V2_STORE"):
+        parser.error("This CLI requires an isolated local FDL_V2_STORE")
     os.environ["FDL_NATIVE_BUILD"] = "1"
     if args.command == "start":
         start()

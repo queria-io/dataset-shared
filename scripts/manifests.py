@@ -44,7 +44,7 @@ def paths(commit):
 
 
 def hidden(resource):
-    return bool(resource.get("fdl:hidden", resource.get("hidden")))
+    return bool(resource.get("queria:hidden", resource.get("fdl:hidden", resource.get("hidden"))))
 
 
 def is_table(resource):

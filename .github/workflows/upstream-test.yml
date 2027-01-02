@@ -1,0 +1,52 @@
+name: Replay published upstream versions
+on:
+  pull_request:
+    paths:
+      - .github/workflows/upstream-test.yml
+      - scripts/staging_upstream.py
+      - tests/check_upstream_build.py
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repository: deflator
+            sha: 453531aef2a5adc67128f30758985bc6829e1ecf
+          - repository: dataset-area-classification
+            sha: 8d00d939552e93fbb42f0f37fc491e18144b42c9
+          - repository: dataset-world-area-profile
+            sha: 6fcdad002a243f5126ed3d89d182a78051ba8519
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: queria-io/${{ matrix.repository }}
+          ref: ${{ matrix.sha }}
+          path: source
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - id: version
+        run: python3 policy/scripts/fdl_versions.py --staging
+      - id: wheel
+        env:
+          FDL_VERSION: ${{ steps.version.outputs.version }}
+          FDL_SHA256: ${{ steps.version.outputs.sha256 }}
+          FDL_ARTIFACT: ${{ steps.version.outputs.artifact }}
+        run: bash policy/scripts/install-fdl.sh
+      - name: Build, skip and rebuild into a local store
+        env:
+          FDL_SHA256: ${{ steps.version.outputs.sha256 }}
+          FDL_V2: ${{ steps.wheel.outputs.path }}
+          REPO: queria-io/${{ matrix.repository }}
+        run: |
+          GITHUB_REPOSITORY="$REPO" "$(dirname "$FDL_V2")/python" -I policy/tests/check_upstream_build.py source

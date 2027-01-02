@@ -67,11 +67,11 @@ def unified(binary):
     return "--definitions" not in probe.stdout
 
 
-def for_cli(binary, package, inferred):
+def for_cli(binary, package, inferred, *, detached=False):
     """Only the temporary project needs the syntax of the installed CLI."""
     if not inferred and not {DEPENDENCIES, DEFINITIONS, "dependencies"} & package.keys():
         return package
-    if not unified(binary):
+    if not detached and not unified(binary):
         if "dependencies" in package:
             raise ValueError("This dataset requires an FDL CLI with unified dependencies")
         return package

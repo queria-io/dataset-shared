@@ -72,6 +72,9 @@ def problems(root: Path, schema_of) -> list[str]:
                 package = upstreams.combined_dependencies(project_settings.descriptor(source))
                 if "rdfType" in schemas["table"].get("$defs", {}).get("column", {}).get("properties", {}):
                     package = rdf_metadata.convert(package, [d for _, k, d in documents if k == "table"])
+                for _, category, record in documents[1:]:
+                    if "hidden" not in schemas[category].get("properties", {}):
+                        rdf_metadata.move_hidden(record)
                 documents[0] = path, kind, package
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 return [f"{path}: invalid legacy declaration: {error}"]
@@ -80,6 +83,17 @@ def problems(root: Path, schema_of) -> list[str]:
         if isinstance(document, dict) and "/schemas/v2/" in schemas[kind]["$id"]:
             if isinstance(document.get("$schema"), str):
                 document["$schema"] = manifests.SCHEMA.sub(r"\1v2/\2\3", document["$schema"])
+    # The 0.55 schema predates dependencies. Validate only the pinned subset
+    # consumed by the build, leaving all other keys to the original schema.
+    path, kind, source = documents[0]
+    if isinstance(source, dict) and "dependencies" in source and (root / "scripts/inputs.json").is_file():
+        import pinned_inputs
+        try:
+            pinned_inputs.declarations(root)
+        except (ValueError, AttributeError) as error:
+            return [f"{path}: invalid pinned dependencies: {error}"]
+        if "dependencies" not in schemas["dataset"].get("properties", {}):
+            documents[0] = path, kind, {k: v for k, v in source.items() if k != "dependencies"}
     # The schemas refer to one another by $id, which is not served.
     registry = Registry().with_resources((s["$id"], Resource.from_contents(s)) for s in schemas.values())
     validators = {kind: Draft202012Validator(schema, registry=registry) for kind, schema in schemas.items()}

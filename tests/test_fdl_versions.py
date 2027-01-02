@@ -39,7 +39,7 @@ class VersionTest(unittest.TestCase):
             for bad in ({"FDL_V2_VERSION": result["version"]}, old | {"FDL_V2_SHA256": "0"*64}):
                 with self.assertRaises(ValueError):
                     self.resolve(**env, **bad)
-        self.assertEqual(versions.version_for("queria-io/ontology"), "0.53.0")
+        self.assertEqual(versions.version_for("queria-io/ontology"), "0.55.0")
         self.assertEqual(versions.version_for("queria-io/dataset-insee"), self.policy["default"])
 
     def test_nested_packages_and_staging(self):
@@ -49,13 +49,13 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(versions.resolve(self.policy, {}, [self.root, child])["enabled"], "true")
         env = {"GITHUB_REPOSITORY": "queria-io/ontology", "FDL_V2_VERSION": "ignored"}
         result = versions.resolve(self.policy, env, [], staging=True)
-        self.assertEqual(result["version"], "0.53.0")
+        self.assertEqual(result["version"], "0.55.0")
         # Exercise the override separately even when all live versions match.
         self.policy["staging_check"] = "0.52.0"
         for name in ("dataset-calendar", "ontology", "dataset-insee"):
             repo = "queria-io/" + name
             result = versions.resolve(self.policy, {"GITHUB_REPOSITORY": repo}, [], staging=True)
-            expected = self.policy["staging_check"] if name == "dataset-insee" else "0.53.0"
+            expected = self.policy["staging_check"] if name == "dataset-insee" else "0.55.0"
             self.assertEqual(result["sha256"], self.policy["python_wheels"][expected])
 
     def test_unknown_staging_wheel(self):
@@ -100,8 +100,8 @@ class VersionTest(unittest.TestCase):
             name = "queria-io/" + repo
             self.assertNotIn(name, self.policy["repositories"])
             result = self.resolve(GITHUB_REPOSITORY=name, FDL_V2="true")
-            self.assertEqual((result["version"], result["artifact"]), ("0.53.0", "wheel"))
-            self.assertEqual(result["sha256"], self.policy["python_wheels"]["0.53.0"])
+            self.assertEqual((result["version"], result["artifact"]), ("0.55.0", "wheel"))
+            self.assertEqual(result["sha256"], self.policy["python_wheels"]["0.55.0"])
 
     def test_spatial_upstreams_publish_both_without_changing_readers(self):
         for slug in ("geospatial", "nlftp"):
@@ -111,22 +111,22 @@ class VersionTest(unittest.TestCase):
     def test_gleif_uses_python_release(self):
         result = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-gleif", FDL_V2="true", FDL_V2_READERS="true")
         self.assertEqual((result["version"], result["artifact"], result["enabled"], result["readers"]),
-                         ("0.53.0", "wheel", "true", "true"))
+                         ("0.55.0", "wheel", "true", "true"))
 
     def test_all_configured_publishers_use_python(self):
         self.assertFalse(self.policy["linux_x86_64"])
         for name in (*self.policy["repositories"], "queria-io/ontology"):
             result = self.resolve(GITHUB_REPOSITORY=name)
-            self.assertEqual((result["version"], result["artifact"]), ("0.53.0", "wheel"))
+            self.assertEqual((result["version"], result["artifact"]), ("0.55.0", "wheel"))
         with self.assertRaisesRegex(ValueError, "conflicting"):
             self.resolve(GITHUB_REPOSITORY="queria-io/ontology", FDL_V2_VERSION="0.51.0", FDL_V2_SHA256="a"*64)
 
     def test_former_workflow_pin(self):
         public = self.resolve(GITHUB_REPOSITORY="queria-io/dataset-positive-ryouritsu")
-        self.assertEqual((public["version"], public["enabled"]), ("0.53.0", "true"))
+        self.assertEqual((public["version"], public["enabled"]), ("0.55.0", "true"))
 
     def test_check_active_and_candidate_once(self):
-        for active, count in (("0.53.0", 1), ("0.51.0", 2), ("2.0.0-alpha.8", 2)):
+        for active, count in (("0.55.0", 1), ("0.51.0", 2), ("2.0.0-alpha.8", 2)):
             with patch.object(check_fdl, "tag", return_value="cli-v" + active), patch.object(
                 check_fdl, "problems", return_value=[]
             ) as check:

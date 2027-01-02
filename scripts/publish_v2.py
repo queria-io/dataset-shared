@@ -11,6 +11,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -168,7 +169,11 @@ def storage(auth):
     return read, fetch, media
 
 
-def latest_entry(name, read):
+def version_number(entry):
+    return entry["fdl:version"] if "fdl:version" in entry else entry["name"]
+
+
+def latest_entry(name, read, *, detached=False):
     """The version with the highest number, which readers get. None before the first one."""
     raw = read("datapackage.json")
     if raw is None:
@@ -176,7 +181,10 @@ def latest_entry(name, read):
     listing = json.loads(raw)
     if listing["name"] != name or not listing["resources"]:
         raise ValueError(f"Expected published versions of {name}")
-    entry = max(listing["resources"], key=lambda r: tuple(map(int, r["fdl:version"].split("."))))
+    if detached:
+        from fdl.versions import Listed
+        Listed.read(listing)
+    entry = max(listing["resources"], key=lambda r: tuple(map(int, version_number(r).split("."))))
     if entry.get("fdl:withdrawn"):
         raise ValueError("The latest version is withdrawn")
     if entry.get("fdl:expired"):
@@ -200,12 +208,12 @@ def read_manifest(name, entry, read):
     return manifest, raw
 
 
-def restore_latest(root, name, read):
+def restore_latest(root, name, read, *, detached=False):
     """Make the latest version the last commit here, which is pushed and published
     again if there is nothing to commit.
 
     Returns its entry in the list and its manifest, both None before the first version."""
-    entry = latest_entry(name, read)
+    entry = latest_entry(name, read, detached=detached)
     if entry is None:
         return None, None
     manifest, raw = read_manifest(name, entry, read)
@@ -215,6 +223,13 @@ def restore_latest(root, name, read):
     # FDL checks byte identity before loading the published Iceberg catalog.
     # Do not reserialize the manifest or create a partial local catalog.
     (folder / "datapackage.json").write_bytes(raw)
+    if detached:
+        from fdl import fetch
+        recovery = read(fetch.recovery_key(commit))
+        if recovery is None:
+            raise ValueError("Missing writer recovery record")
+        (folder / "recovery.json").write_bytes(recovery)
+        fetch.attach_local(folder, manifest.copy())
     (root / ".fdl/HEAD").write_text(commit + "\n")
     return entry, manifest
 
@@ -390,6 +405,44 @@ def aws(folder, dataset, auth):
     }
 
 
+def scan_settings(root, *, initial):
+    """Budget DuckDB buffers and stage a complete remote scan only when it fits."""
+    import duckdb
+
+    env = {"FDL_SCAN_MEMORY_MIB": "3072"}
+    catalog = root / "metadata.db"
+    if not initial or not catalog.is_file():
+        return env
+
+    # Count active data and delete objects. Include hidden and local tables for
+    # a conservative estimate. FDL checks complete remote coverage itself.
+    try:
+        with duckdb.connect(str(catalog), read_only=True) as db:
+            size, invalid = db.execute("""
+                SELECT sum(file_size_bytes),
+                       count(*) FILTER (WHERE file_size_bytes IS NULL OR file_size_bytes < 0)
+                FROM (
+                    SELECT file_size_bytes FROM ducklake_data_file WHERE end_snapshot IS NULL
+                    UNION ALL
+                    SELECT file_size_bytes FROM ducklake_delete_file WHERE end_snapshot IS NULL
+                )
+            """).fetchone()
+        if invalid or not size:
+            return env
+        free = shutil.disk_usage(root).free
+    except (duckdb.Error, OSError):
+        print("FDL: cannot estimate staging space, scanning from the store")
+        return env
+
+    # DuckDB spills beside the working directory. Reserve at least 4 GiB
+    # and half the input size on the same filesystem before making a copy.
+    required = size + max(4 * 1024**3, (size + 1) // 2)
+    if free >= required:
+        env["FDL_SCAN_TEMP_DIR"] = str(root.resolve())
+    print(f"FDL: scan staging eligible={free >= required}, free={free}, required={required} bytes")
+    return env
+
+
 def publish(root, binary, remote, dataset, name, version, store, parent, documents, settings, *, previous=None):
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
@@ -423,7 +476,8 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
         package.write_text(json.dumps(upstreams.named(config, used, lock)))
     if lock:
         manifests.name_schemas(root)
-    fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"])
+    fdl("commit", "--to", "remote", "-m", head.message, FDL_AUTHOR_NAME=head.author["name"],
+        **scan_settings(root, initial=not parent))
     commit = (root / ".fdl/HEAD").read_text().strip()
     folder = root / ".fdl/commits" / commit
     manifest = json.loads((folder / "datapackage.json").read_bytes())

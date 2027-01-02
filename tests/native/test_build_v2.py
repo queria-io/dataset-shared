@@ -50,6 +50,7 @@ class Folder(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        self.enterContext(patch.object(build_v2, "DETACHED", False))
         self.top = Path(folder.name).resolve()
         self.source = self.top / "source"
         self.repository = self.top / "repository"
@@ -75,6 +76,18 @@ class Folder(unittest.TestCase):
 
 
 class SourcesTest(Folder):
+    def test_child_packages_have_their_own_descriptions(self):
+        import fdl_files
+        self.write("cities/a/child/datapackage.json", "{}")
+        self.write("cities/a/child/model.fdl.yml", "table: main.child")
+        self.write("cities/a/own.fdl.yml", "table: main.own")
+        build_v2.copy_sources(self.source)
+        self.assertFalse((self.source / "child").exists())
+        self.assertTrue((self.source / "own.fdl.yml").exists())
+        names = [name for name, _ in fdl_files.files(Path("."))]
+        self.assertIn("own.fdl.yml", names)
+        self.assertNotIn("child/model.fdl.yml", names)
+
     def test_linked_folders_are_copied_and_ignored_files_are_not(self):
         self.write(".gitignore", "target/\nshared/\n")
         self.write("cities/a/README.md", "# A\n")
@@ -96,6 +109,29 @@ class SourcesTest(Folder):
         self.assertEqual(done["linked"]["compiled_code"], "SELECT 1")
         self.assertEqual(done["built"]["compiled_code"], "SELECT 2")
         self.assertEqual(done["package"]["original_file_path"], "tests/t.sql")
+
+    def test_local_annotations_preserve_visibility_and_opt_in_sql(self):
+        from fdl_files import files
+        nodes = {
+            "day": {"resource_type": "model", "schema": "a", "name": "day", "compiled_code": " SELECT 1 ",
+                    "depends_on": {"nodes": ["ephemeral"]}},
+            "ephemeral": {"resource_type": "model", "schema": "a", "name": "temp",
+                          "depends_on": {"nodes": ["raw"]}},
+            "raw": {"resource_type": "model", "schema": "a", "name": "raw", "language": "python",
+                    "compiled_code": "not SQL"},
+        }
+        for sql in (False, True):
+            folder = self.source / str(sql)
+            folder.mkdir()
+            (folder / "day.fdl.yml").write_text("table: a.day\n")
+            with patch.dict(os.environ, FDL_HIDE_UNDESCRIBED="1"):
+                build_v2.local_metadata(folder, ["a.day", "a.raw"], {"sql": sql}, {"nodes": nodes})
+            values = {t["table"]: t for p, t in files(folder) if p.startswith("internal/")}
+            self.assertEqual(values["a.raw"], {"table": "a.raw", "queria:hidden": True})
+            expected = {"table": "a.day", "queria:dependsOn": ["a.raw"]}
+            if sql:
+                expected["queria:sql"] = "SELECT 1"
+            self.assertEqual(values["a.day"], expected)
 
     def test_tables_of_the_pipelines_are_hidden_unless_described(self):
         (self.source / "x.fdl.yml").write_text("table: _source.described\n")
@@ -267,6 +303,9 @@ class StoreTest(Folder):
             config = Path(host.settings["AWS_CONFIG_FILE"]).read_text()
         self.assertIn('"credentials" "queria/a"', config)
         lock, pin, *others = [c.kwargs["env"] for c in run.call_args_list]
+        self.assertEqual(others[0]["FDL_SCAN_MEMORY_MIB"], "3072")
+        for env in (lock, pin, others[1]):
+            self.assertNotIn("FDL_SCAN_MEMORY_MIB", env)
         for env in (lock, pin):
             self.assertFalse({"FDL_TOKEN", "AWS_CONFIG_FILE"} & env.keys())
         for env in others:

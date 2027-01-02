@@ -94,15 +94,23 @@ def convert(package, tables):
     return package
 
 
-def stage(root, package):
+def move_hidden(record):
+    _move(record, "hidden")
+    if "queria:hidden" in record and not isinstance(record["queria:hidden"], bool):
+        raise ValueError("queria:hidden must be a boolean")
+
+
+def stage(root, package, *, detached=False):
     """Convert only the modified headers and preserve Markdown bodies."""
     import fdl_files
     import yaml
 
-    files = {root / path: table for path, table in fdl_files.files(root) if "table" in table}
+    files = {root / path: table for path, table in fdl_files.files(root) if detached or "table" in table}
     before = deepcopy(files)
-    result = convert(package, files.values())
+    result = convert(package, [table for table in files.values() if "table" in table])
     for path, table in files.items():
+        if detached:
+            move_hidden(table)
         if table == before[path]:
             continue
         header = yaml.safe_dump(table, allow_unicode=True, sort_keys=False)

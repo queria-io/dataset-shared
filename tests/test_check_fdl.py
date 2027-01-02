@@ -50,6 +50,17 @@ class Files(unittest.TestCase):
 
 
 class CheckFdlTest(Files):
+    def test_pinned_inputs_on_older_schema(self):
+        self.write("scripts/inputs.json", '{"version":1,"git":true,"https":[]}')
+        doc = {"name": "sales", "dependencies": {"cao": "queria/cao@*"}}
+        self.write("datapackage.json", json.dumps(doc))
+        self.assertEqual(self.problems(), [])
+        self.write("datapackage.json", json.dumps(doc | {"typo": 1}))
+        self.assertTrue(self.problems())
+        doc["dependencies"]["cao"] = "queria/other@*"
+        self.write("datapackage.json", json.dumps(doc))
+        self.assertTrue(self.problems())
+
     def problems(self):
         return check_fdl.problems(self.root, SCHEMAS.__getitem__)
 
@@ -89,11 +100,11 @@ class CheckFdlTest(Files):
 
     def test_the_version_is_the_one_that_the_apply_downloads(self):
         with patch.dict(os.environ, GITHUB_REPOSITORY="queria-io/dataset-example"):
-            self.assertEqual(check_fdl.tag(), "cli-v0.53.0")
+            self.assertEqual(check_fdl.tag(), "cli-v0.55.0")
             with patch.object(check_fdl, "urlopen", return_value=io.BytesIO(b"{}")) as get:
                 check_fdl.download("table")
             get.assert_called_once_with(
-                "https://raw.githubusercontent.com/queria-io/fdl/cli-v0.53.0/src/fdl/schemas/v2/table.json",
+                "https://raw.githubusercontent.com/queria-io/fdl/cli-v0.55.0/src/fdl/schemas/v2/table.json",
                 timeout=60,
             )
 

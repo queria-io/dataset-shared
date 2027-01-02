@@ -54,4 +54,6 @@ def files(root: Path) -> Iterator[tuple[str, dict]]:
     """The path and content of each file that describes a schema or a table."""
     found = [p.relative_to(root) for pattern in ("*.fdl.yml", "*.fdl.md") for p in root.rglob(pattern)]
     for path in sorted(p for p in found if not any(_skipped(part) for part in p.parts)):
+        if any((root / p / "datapackage.json").is_file() for p in path.parents if p.parts):
+            continue
         yield path.as_posix(), parse(root / path)

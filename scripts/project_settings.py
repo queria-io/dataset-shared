@@ -47,7 +47,7 @@ def descriptor(package):
     return {k: v for k, v in package.items() if k not in ("fdl:publish", "fdl:ducklake", "fdl:dbt", "fdl:undescribed")}
 
 
-def write(root, binary, package, remote, store, dbt):
+def write(root, binary, package, remote, store, dbt, *, detached=False):
     """Only legacy binaries need build settings embedded in the generated source."""
     hosts = {"remote": {"url": remote, "store": store}}
     lake = {"catalog": "metadata.db", "path": "tables/"}
@@ -59,14 +59,16 @@ def write(root, binary, package, remote, store, dbt):
     # The initial lock command runs before name_schemas updates the copied table descriptions.
     if separate and given.get("$schema") == "https://fdl.queria.io/schemas/dataset/v1.json":
         given["$schema"] = "https://fdl.queria.io/schemas/v2/dataset.json"
-    listing = hide == "1" and separate and supports_config(binary, "listing")
-    if hide == "1" and not listing:
+    listing = not detached and hide == "1" and separate and supports_config(binary, "listing")
+    if hide == "1" and not listing and not detached:
         given["fdl:undescribed"] = "hidden"
     if separate:
         config = {"hosts": hosts, "ducklake": lake}
         if listing:
             config["listing"] = {"hideUndescribed": True}
-        if dbt is not None:
+        if detached and dbt and dbt.get("import_constraints"):
+            raise ValueError("Declare constraints explicitly when using detached writer metadata")
+        if dbt is not None and not detached:
             config["dbt"] = dbt
         path = root / ".fdl/config.json"
         path.parent.mkdir(exist_ok=True)

@@ -69,6 +69,25 @@ with duckdb.connect() as db:
                 self.assertFalse(self.store.exists())
                 self.assertFalse((self.dataset / "uv.lock").exists())
 
+    def test_detached_writer_rejects_remote_and_legacy_stores(self):
+        from fdl import fetch
+        if not hasattr(fetch, "recovery_key"):
+            return
+        run = self.build(3, FDL_V2_STORE="", FDL_REMOTE="file:///invalid/")
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("isolated local FDL_V2_STORE", run.stderr)
+        self.assertFalse(self.store.exists())
+        self.store.mkdir()
+        index = self.store / "datapackage.json"
+        original = json.loads((self.dataset / "datapackage.json").read_bytes())
+        index.write_text(json.dumps(original | {"resources": [{"fdl:version": "1.2.1"}]}))
+        before = index.read_bytes()
+        run = self.build(3)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("unsupported version property fdl:version", run.stderr)
+        self.assertEqual(index.read_bytes(), before)
+        self.assertEqual(list(self.store.iterdir()), [index])
+
     def test_migrated_listing_preserves_id_and_visibility(self):
         package = self.dataset / "datapackage.json"
         original = json.loads(package.read_bytes())
@@ -84,7 +103,7 @@ with duckdb.connect() as db:
             self.assertNotIn("fdl:id", manifest)
             self.assertNotIn("fdl:undescribed", manifest)
             table, = [r for r in manifest["resources"] if r["name"] == "main.numbers"]
-            self.assertTrue(table["fdl:hidden"])
+            self.assertTrue(table["fdl:hidden" if "fdl:version" in entry else "queria:hidden"])
             self.assertEqual(json.loads(package.read_bytes()), source)
 
     def test_local_publish_unchanged_and_update(self):
@@ -111,5 +130,9 @@ with duckdb.connect() as db:
                 self.assertEqual(commit, previous)
             if rows == 5:
                 self.assertNotEqual(commit, previous)
-                self.assertEqual(json.loads(read(entry["path"]))["fdl:parent"], previous)
+                if "fdl:version" in entry:
+                    self.assertEqual(json.loads(read(entry["path"]))["fdl:parent"], previous)
+                else:
+                    self.assertNotIn("fdl:parent", json.loads(read(entry["path"])))
+                    self.assertEqual(json.loads(read(f"commits/{commit}/recovery.json"))["parent"], previous)
             previous = commit

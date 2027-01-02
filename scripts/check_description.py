@@ -92,7 +92,7 @@ def described_in(manifest: dict) -> Described:
             for field in table["schema"]["fields"]
             for language in languages(field)
         },
-        {name for name, table in tables.items() if table.get("fdl:sql")},
+        {name for name, table in tables.items() if table.get("queria:sql") or table.get("fdl:sql")},
     )
 
 

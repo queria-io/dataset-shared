@@ -1,5 +1,6 @@
 """Opt-in input contract for a single native build, before uv is available."""
 
+from concurrent.futures import ThreadPoolExecutor
 from email.parser import BytesParser
 from email.utils import parsedate_to_datetime, format_datetime
 import hashlib
@@ -29,7 +30,7 @@ def unique(pairs):
 
 def sources():
     spec = json.loads(CONFIG.read_bytes(), object_pairs_hook=unique)
-    if (set(spec) != {"version", "git", "https"} or type(spec["version"]) is not int
+    if (set(spec) - {"upstreams"} != {"version", "git", "https"} or type(spec["version"]) is not int
             or spec["version"] != 1 or spec["git"] is not True):
         raise ValueError("expected version 1, git=true and https")
     urls = spec["https"]
@@ -38,7 +39,12 @@ def sources():
         raise ValueError("expected up to 12 distinct URLs")
     for url in urls:
         host(url)
-    return urls
+    datasets = spec.get("upstreams", [])
+    if (not isinstance(datasets, list) or len(datasets) > 16
+            or not all(isinstance(d, str) and re.fullmatch(r"queria/[a-z0-9_]{1,100}", d)
+                       for d in datasets) or len(set(datasets)) != len(datasets)):
+        raise ValueError("expected up to 16 distinct public queria/dataset names")
+    return urls, datasets
 
 
 def host(url):
@@ -157,10 +163,49 @@ def download(url, budget, timeout):
         return digest, file.stat().st_size
 
 
-def external():
+def upstream_commit(dataset, deadline):
+    # The gateway resolves the live release, even if its catalog was reused.
+    # Never inherit runner credentials, curlrc, redirects or a proxy.
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise ValueError("input budget exceeded")
+    url = f"https://data.queria.io/datasets/{dataset}/metadata.db"
+    pin = os.getenv("FDL_STAGE_E_STAT") if os.getenv("FDL_V2_STORE") and dataset == "queria/e_stat" else None
+    if pin:
+        url += "?v=" + str(UUID(pin))
+    response = subprocess.check_output([
+        "curl", "-q", "--silent", "--fail", "--globoff", "--proto", "=https",
+        "--head", "--header", "Cache-Control: no-cache", "--max-time", str(seconds),
+        "--write-out", "%{http_code}", "--",
+        url,
+    ], env={"PATH": os.environ["PATH"]}, timeout=seconds + 1)
+    block = response[:-3].strip().split(b"\r\n\r\n")[-1]
+    versions = BytesParser().parsebytes(block.partition(b"\n")[2]).get_all("FDL-Version", [])
+    if (response[-3:] != b"200" or len(versions) != 1
+            or str(UUID(versions[0])) != versions[0] or not UUID(versions[0]).int):
+        raise ValueError("unverified upstream commit")
+    if pin and versions[0] != pin:
+        raise ValueError("unexpected staging catalog")
+    print(f"Upstream {dataset} verified (HEAD): {versions[0]}")
+    return versions[0]
+
+
+def external(selected=None):
     budget, deadline = LIMIT, time.monotonic() + 30
     hashes = {}
-    for url in sources():
+    urls, datasets = sources()
+    import pinned_inputs
+    if pinned_inputs.declarations():
+        if datasets:
+            raise ValueError("declare dependencies only once")
+        hashes["dependencies"] = pinned_inputs.resolve(deadline)
+        if selected is not None:
+            selected.update(hashes["dependencies"])
+    if datasets:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            checks = {d: pool.submit(upstream_commit, d, deadline) for d in datasets}
+            hashes.update({d: result.result() for d, result in checks.items()})
+    for url in urls:
         seconds = int(deadline - time.monotonic())
         if seconds <= 0 or budget <= 0:
             raise ValueError("input budget exceeded")
@@ -179,6 +224,8 @@ def fingerprint(repo, name, wheel, inputs):
     git("ls-files", "--error-unmatch", str(CONFIG))
     paths = dbt.build_files() | {Path("shared/scripts/declared_inputs.py"),
                                  Path("shared/scripts/install-fdl.sh")}
+    if "dependencies" in json.loads(Path("datapackage.json").read_bytes()):
+        paths.add(Path("shared/scripts/pinned_inputs.py"))
     paths.update(Path("shared").glob("*.py"))
     paths.update(p for p in Path("shared/macros").rglob("*") if p.is_file())
     files = {str(p): dbt.digest(p) for p in sorted(paths)}
@@ -214,8 +261,8 @@ def save():
     tmp.replace(path)
 
 
-def external_digest():
-    return hashlib.sha256(json.dumps(external(), sort_keys=True).encode()).hexdigest()
+def external_digest(selected=None):
+    return hashlib.sha256(json.dumps(external(selected), sort_keys=True).encode()).hexdigest()
 
 
 if __name__ == "__main__":
