@@ -22,13 +22,13 @@ def snapshot(inputs):
     # Raw file hashes cannot detect changes in attached tables. After a miss
     # (including a failed HEAD), never reuse the file-only model selection.
     declaration = Path("scripts/inputs.json")
-    if declaration.is_file():
-        try:
-            if ("upstreams" in json.loads(declaration.read_bytes())
-                    or json.loads(Path("datapackage.json").read_bytes()).get("dependencies")):
-                return None
-        except (ValueError, TypeError, OSError):
+    try:
+        package = json.loads(Path("datapackage.json").read_bytes())
+        if (Path("fdl-lock.json").exists() or package.get("dependencies") or package.get("fdl:dependencies")
+                or (declaration.is_file() and "upstreams" in json.loads(declaration.read_bytes()))):
             return None
+    except (ValueError, TypeError, OSError):
+        return None
     models = sorted(Path("models").rglob("*.sql"))
     names = {path.stem for path in models}
     if len(names) != len(models) or {n for n in names if n.startswith("raw_")} != set(inputs):
@@ -66,7 +66,7 @@ BUILD_FILES = """
 build-fdl.sh build-v2.sh build_v2.py built_from.py check_description.py
 check_entities.py check_models.py check_names.py check_shrink.py check_stats.py
 dbt_select.py describe_v2.py drop_stale.py fdl_files.py fdl-requirements.txt
-manifests.py preflight.py publish_v2.py published_snapshot.py upstreams.py
+manifests.py preflight.py project_settings.py publish_v2.py published_snapshot.py rdf_metadata.py release_index.py upstreams.py
 """.split()
 
 
@@ -111,7 +111,8 @@ def verified_commit(name, read):
     import publish_v2
 
     entry = publish_v2.latest_entry(name, read)
-    if not entry:
+    if not entry or "fdl:version" not in entry:
+        # New releases do not bind a DuckLake HEAD to the public descriptor.
         return None
     manifest, _ = publish_v2.read_manifest(name, entry, read)
     # A metadata-only release keeps the previous DuckLake catalog. HEAD tracks

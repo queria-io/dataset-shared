@@ -190,11 +190,32 @@ def upstream_commit(dataset, deadline):
     return versions[0]
 
 
+def verify_upstreams(datasets, deadline):
+    """Old dbt profiles read metadata.db. Its HEAD can lag a migrated version index."""
+    import pinned_inputs
+
+    def verify(dataset):
+        name = dataset.split("/")[1]
+        raw = pinned_inputs.fetch(name, "datapackage.json", deadline, 2**20)
+        pin = os.getenv("FDL_STAGE_E_STAT") if name == "e_stat" and os.getenv("FDL_V2_STORE") else None
+        item = pinned_inputs.ducklake_input(name, raw, pin) if raw is not None else None
+        commit = upstream_commit(dataset, deadline)
+        if item and item["commit"] != commit:
+            raise ValueError(f"stale metadata.db for {dataset}")
+        return commit
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(datasets, pool.map(verify, datasets)))
+
+
 def external(selected=None):
     budget, deadline = LIMIT, time.monotonic() + 30
     hashes = {}
     urls, datasets = sources()
     import pinned_inputs
+    pinned_inputs.guard_repository_lock()
+    if json.loads(Path("datapackage.json").read_bytes()).get("fdl:dependencies"):
+        raise ValueError("legacy FDL dependencies cannot authorize a skip")
     if pinned_inputs.declarations():
         if datasets:
             raise ValueError("declare dependencies only once")
@@ -202,9 +223,7 @@ def external(selected=None):
         if selected is not None:
             selected.update(hashes["dependencies"])
     if datasets:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            checks = {d: pool.submit(upstream_commit, d, deadline) for d in datasets}
-            hashes.update({d: result.result() for d, result in checks.items()})
+        hashes.update(verify_upstreams(datasets, deadline))
     for url in urls:
         seconds = int(deadline - time.monotonic())
         if seconds <= 0 or budget <= 0:
@@ -224,8 +243,7 @@ def fingerprint(repo, name, wheel, inputs):
     git("ls-files", "--error-unmatch", str(CONFIG))
     paths = dbt.build_files() | {Path("shared/scripts/declared_inputs.py"),
                                  Path("shared/scripts/install-fdl.sh")}
-    if "dependencies" in json.loads(Path("datapackage.json").read_bytes()):
-        paths.add(Path("shared/scripts/pinned_inputs.py"))
+    paths.add(Path("shared/scripts/pinned_inputs.py"))
     paths.update(Path("shared").glob("*.py"))
     paths.update(p for p in Path("shared/macros").rglob("*") if p.is_file())
     files = {str(p): dbt.digest(p) for p in sorted(paths)}

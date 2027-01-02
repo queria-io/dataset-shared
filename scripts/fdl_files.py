@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -13,18 +14,28 @@ SKIPPED = {"shared", "target", "dbt_packages", "node_modules", "tables"}
 
 
 class Loader(yaml.SafeLoader):
-    """Dates stay text, as they are in JSON."""
+    """Keep the same scalar and duplicate-key rules when rewriting FDL headers."""
+
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep=deep)
+        if len(result) != len(node.value) or not all(isinstance(k, str) for k in result):
+            raise ValueError(f"Duplicate or non-string key at {node.start_mark}")
+        return result
 
 
 Loader.yaml_implicit_resolvers = {
-    first: [(tag, pattern) for tag, pattern in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    first: [(tag, pattern) for tag, pattern in resolvers if tag not in {"tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:bool"}]
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 
+Loader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
 
 def parse(path: Path) -> dict:
     """What the file describes, without the guide that follows the front matter of a *.fdl.md."""
-    text = path.read_text(encoding="utf-8")
+    return parse_text(path, path.read_text(encoding="utf-8"))
+
+
+def parse_text(path: Path, text: str) -> dict:
     if path.suffix == ".md":
         _, front, _ = text.split("---\n", 2)
         text = front

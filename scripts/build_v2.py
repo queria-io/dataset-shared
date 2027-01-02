@@ -24,6 +24,7 @@ Environment:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -34,16 +35,20 @@ import tempfile
 from functools import cache
 from pathlib import Path
 
-from fdl import build
+from fdl import build, fetch
 
 import check_description
 import check_entities
+import rdf_metadata
 import manifests
+import release_index
+import project_settings
 import publish_v2
 import queria_token
 import upstreams
 import pinned_inputs
 
+DETACHED = hasattr(fetch, "recovery_key")
 STATE = Path(".fdl")
 #: The dataset directory that fdl commits.
 SOURCE = Path(os.environ.get("FDL_SOURCE", "."))
@@ -103,7 +108,7 @@ class Host:
         if os.environ.get("FDL_AUTHOR"):
             env["FDL_AUTHOR_NAME"] = os.environ["FDL_AUTHOR"]
         # What these read is public and on other hosts, so they need no credentials.
-        if self.dataset and args[0] not in ("lock", "pin"):
+        if self.dataset and args[0] not in ("lock", "pin", "install"):
             env |= self.settings
         if self.dataset and args[0] == "commit" and "--meta-only" not in args:
             env |= publish_v2.scan_settings(SOURCE, initial=not PARENT.exists())
@@ -127,32 +132,81 @@ def binary():
     return str(Path(path).resolve())
 
 
-def package(host):
-    """The repository's datapackage.json, with where the build and the host are."""
-    given = pinned_inputs.for_build(json.loads(Path("datapackage.json").read_bytes()))
-    return given | {
-        "fdl:ducklake": {"catalog": "metadata.db", "path": "tables/"},
-        "fdl:publish": {HOST: {"url": host.url, "store": host.store}},
-    }
-
-
 def write_package(host):
-    given = package(host)
-    (SOURCE / "datapackage.json").write_text(json.dumps(given, ensure_ascii=False))
-    return given
+    package = pinned_inputs.for_build(json.loads(Path("datapackage.json").read_bytes()))
+    dbt = project_settings.dbt_input(package)
+    return project_settings.write(SOURCE, binary(), package, host.url, host.store, dbt, detached=DETACHED), dbt
+
+
+def lock_dependencies(host):
+    host.fdl(upstreams.install_command(binary()) if DETACHED else "lock")
+
+
+def writer_id():
+    return os.environ.get("FDL_MIGRATED_ID", "")
+
+
+def preparing():
+    return bool(os.environ.get("FDL_MIGRATION_SHA256"))
+
+
+def migration_args():
+    return ["host", "migrate", "--to", HOST, "--id", writer_id(),
+            "--index-sha256", os.environ["FDL_MIGRATION_SHA256"]]
+
+
+def review(commit):
+    manifest = SOURCE / ".fdl/commits" / commit / "datapackage.json"
+    return {"commit": commit, "args": migration_args(), "manifest": hashlib.sha256(manifest.read_bytes()).hexdigest()}
+
+
+def migration_source(host, name):
+    """Validate the legacy host, but never restore a legacy parent into the new project."""
+    if not preparing():
+        return None
+    registered = writer_id()
+    expected = os.environ["FDL_MIGRATION_SHA256"]
+    from fdl import migration, versions
+    from fdl.store import Store
+
+    if manifests.dataset_id(json.loads(Path("datapackage.json").read_bytes())) != registered:
+        raise ValueError("Migration ID differs from the dataset declaration")
+    raw = host.read("datapackage.json")
+    if not raw or hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("Migration index SHA-256 mismatch")
+    listing = versions.parse_list(raw)
+    release_index.validate_history(listing)
+    store = Store.open(SOURCE, host.store)
+    listed = migration.verify(store, listing, {"name": name, "id": registered})
+    current = versions.Listed.latest(listed)
+    return current.verified(host.read(current.path))
+
+
+def attached(host):
+    profiles = Path(os.environ.get("DBT_PROFILES_DIR") or ".") / "profiles.yml"
+    return upstreams.attached(profiles, host.url)
 
 
 def start():
+    pinned_inputs.guard_repository_lock()
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     host = Host(name)
     tables = (SOURCE / "tables").resolve()
     tables.mkdir(parents=True)
     STATE.mkdir(exist_ok=True)
-    write_package(host)
+    package, _ = write_package(host)
     # Before the build, which reads the versions of now.
-    candidates = upstreams.attached("profiles.yml", host.url)
-    upstreams.pin(lambda: host.fdl("lock"), SOURCE / "datapackage.json", candidates, lock=True)
-    entry, parent = publish_v2.restore_latest(SOURCE, name, host.read)
+    if DETACHED or rdf_metadata.supported(binary()):
+        package = rdf_metadata.convert(package, None)
+    candidates = attached(host)
+    path = SOURCE / "datapackage.json"
+    path.write_text(json.dumps(upstreams.for_cli(binary(), package, candidates, detached=DETACHED)))
+    upstreams.pin(lambda: lock_dependencies(host), path, candidates, lock=True)
+    if migration_source(host, name) is not None:
+        build.start(WORKING, data=tables, published=host.data + "tables/", source=None)
+        print("rebuilding the full snapshot for an explicit local migration")
+        return
+    entry, parent = publish_v2.restore_latest(SOURCE, name, host.read, detached=DETACHED, migrated_id=writer_id())
     fetched = None
     if entry is not None:
         host.fdl("ducklake", "fetch", "--to", HOST, entry["fdl:commit"])
@@ -163,7 +217,7 @@ def start():
         return
     fetched.unlink()
     PARENT.write_text(json.dumps(parent))
-    print(f"starting from {entry['fdl:version']}")
+    print(f"starting from {release_index.version_number(entry)}")
 
 
 def copy_sources(root):
@@ -227,6 +281,48 @@ def tables_of(manifest):
     return [r for r in manifest["resources"] if manifests.is_table(r)]
 
 
+def local_metadata(root, names, options, manifest):
+    """Write Queria annotations separately from source descriptions and CLI settings."""
+    import fdl_files
+
+    hidden = os.environ.get("FDL_HIDE_UNDESCRIBED")
+    if hidden is None:
+        hidden = "1" if "fdl:undescribed" in fdl_files.package(Path(".")) else "0"
+    described = {item["table"].lower() for _, item in fdl_files.files(root) if "table" in item}
+    nodes = manifest.get("nodes", {})
+    tables = {name.lower(): name for name in names}
+    models = {key: tables.get(f"{node.get('schema')}.{node.get('alias') or node.get('name')}".lower())
+              for key, node in nodes.items() if node.get("resource_type") == "model"}
+    metadata = {name: {} for name in names}
+    for key, table in models.items():
+        if not table:
+            continue
+        node = nodes[key]
+        if options.get("sql") is True and node.get("language") != "python" and node.get("compiled_code"):
+            metadata[table]["queria:sql"] = node["compiled_code"].strip()
+        seen, inputs = {key}, set()
+        pending = list(node.get("depends_on", {}).get("nodes", []))
+        while pending:
+            current = pending.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            if models.get(current):
+                inputs.add(models[current])
+            else:
+                pending.extend(nodes.get(current, {}).get("depends_on", {}).get("nodes", []))
+        if inputs:
+            metadata[table]["queria:dependsOn"] = sorted(inputs)
+    for index, (name, values) in enumerate(sorted(metadata.items())):
+        if name.lower() not in described and (hidden == "1" or name.startswith("_")):
+            values["queria:hidden"] = True
+        if values:
+            path = root / "internal" / f"build-{index}.fdl.yml"
+            path.parent.mkdir(exist_ok=True)
+            with path.open("x") as output:
+                json.dump({"table": name, **values}, output, ensure_ascii=False)
+
+
 def hide_internal(root, names):
     """Hide the tables that the pipelines keep for themselves (a schema that starts with _)
     and that nothing describes."""
@@ -269,6 +365,8 @@ def check(folder, parent, meta_only, python=frozenset(), read=None, base=None, *
     check_entities.check(manifest, declared, parent)
     if "id" in manifest:
         check_entities.check_resolved(manifest)
+    if DETACHED and "fdl:ducklakeCatalog" not in manifest and (folder / "recovery.json").is_file():
+        fetch.attach_local(folder, manifest)
     if "fdl:ducklakeCatalog" not in manifest:
         raise RuntimeError("The DuckLake catalog is not kept, so the next build could not start from this version")
     restored = parent and parent.get("fdl:commit") == folder.name
@@ -297,8 +395,22 @@ def check(folder, parent, meta_only, python=frozenset(), read=None, base=None, *
 
 
 def publish(message, since, meta_only):
-    host = Host(json.loads(Path("datapackage.json").read_bytes())["name"])
+    name = json.loads(Path("datapackage.json").read_bytes())["name"]
+    host = Host(name)
     parent = json.loads(PARENT.read_bytes()) if PARENT.exists() else None
+
+    legacy = migration_source(host, name)
+    if legacy is not None and (parent or meta_only):
+        raise ValueError("Migration requires a fresh full snapshot")
+
+    def check_base():
+        if legacy is not None:
+            return  # host migrate checks the exact index digest under the write lock.
+        entry = publish_v2.latest_entry(name, host.read, detached=DETACHED, writing=True, base=SOURCE, migrated_id=writer_id())
+        if (entry or {}).get("fdl:commit") != (parent or {}).get("fdl:commit"):
+            raise RuntimeError("Published versions changed during build")
+
+    check_base()
     if not meta_only and same_rows(host, since):
         print("the tables hold the same rows as the latest version: keeping its data files")
         meta_only = True
@@ -306,40 +418,92 @@ def publish(message, since, meta_only):
         names = [r["name"] for r in tables_of(parent)]
     else:
         tables = build.freeze(WORKING, SOURCE / "metadata.db", published=host.data + "tables/")
-        move_mixed(host, tables)
+        if legacy is not None:
+            missing = {table["name"] for table in tables_of(legacy)} - set(tables)
+            if missing:
+                raise ValueError(f"Incomplete migration snapshot, missing tables: {sorted(missing)}")
+            if any(not (SOURCE / "tables" / path).is_file() for files in tables.values() for path in files):
+                raise ValueError("Migration requires local files for every table")
+        else:
+            move_mixed(host, tables)
         names = list(tables)
 
     copy_sources(SOURCE)
-    given = write_package(host)
+    given, options = write_package(host)
     python, used = set(), {}
-    if dbt := (given.get("fdl:dbt") or {}).get("manifest"):
-        published = {r["name"]: r["fdl:sql"] for r in tables_of(parent or {"resources": []}) if r.get("fdl:sql")}
+    if options:
+        dbt = options["manifest"]
+        published = {r["name"]: sql for r in tables_of(parent or {"resources": []})
+                     if (sql := r.get("queria:sql") or r.get("fdl:sql"))}
         manifest = complete(json.loads(Path(dbt).read_bytes()), published)
         others = upstreams.pinned(SOURCE)
+        # A vocabulary pin does not imply a database connection or a table read.
+        aliases = attached(host)
+        others = {name: url for name, url in others.items() if name in aliases}
         upstreams.add_reads(manifest, others)
         used = upstreams.declare(manifest, others)
         python = python_models(manifest)
         (SOURCE / dbt).parent.mkdir(parents=True, exist_ok=True)
         (SOURCE / dbt).write_text(json.dumps(manifest))
-    given = check_entities.with_definitions(SOURCE, given)
+    given = upstreams.for_cli(binary(), check_entities.with_definitions(SOURCE, given), used, detached=DETACHED)
+    if DETACHED or rdf_metadata.supported(binary()):
+        given = rdf_metadata.stage(SOURCE, given, detached=DETACHED)
     (SOURCE / "datapackage.json").write_text(json.dumps(upstreams.named(given, used, lock=True), ensure_ascii=False))
     manifests.name_schemas(SOURCE)
-    if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS):
+    if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS) or given.get("dependencies"):
         # Without the datasets that the build turned out not to read.
-        host.fdl("lock")
-    hide_internal(SOURCE, names)
+        lock_dependencies(host)
+    if DETACHED:
+        local_metadata(SOURCE, names, options or {}, manifest if options else {})
+    else:
+        hide_internal(SOURCE, names)
     assets = Path(os.environ.get("FDL_ASSETS") or "data/assets")
     if assets.is_dir():
         (SOURCE / "data").mkdir(exist_ok=True)
         (SOURCE / "data/assets").symlink_to(assets.resolve())
 
     if (pinned_inputs.folder() / "selection.json").is_file():
-        pinned_inputs.check_lock(SOURCE)
-    host.fdl("commit", "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
+        pinned_inputs.check_lock(SOURCE, materialized=True)
+    # --to makes the CLI load the latest remote snapshot as a parent. A migration
+    # starts a complete, independent snapshot from local files instead.
+    destination = [] if legacy is not None else ["--to", HOST]
+    host.fdl("commit", *(["--profile"] if DETACHED else []), *destination, "-m", message,
+             *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
-    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read, host.url, declared=given)
+    check(SOURCE / ".fdl/commits" / commit, legacy or parent, meta_only, python, host.read, host.url, declared=given)
+    if legacy is not None:
+        host.fdl(*migration_args())
+        (SOURCE / ".fdl/migration-check.json").write_text(json.dumps(review(commit)))
+        print(f"Prepared migration commit {commit}")
+        return
+    check_base()
     host.fdl("push", "--to", HOST, commit)
+    check_base()
     host.fdl("publish", "--to", HOST, commit)
+    if host.dataset:
+        publish_v2.show(host.dataset, commit)
+
+
+def apply_migration(commit):
+    """Publish only a reviewed snapshot. A retry must not move Queria back to an older release."""
+    name = json.loads(Path("datapackage.json").read_bytes())["name"]
+    host = Host(name)
+    if not preparing() or manifests.dataset_id(json.loads(Path("datapackage.json").read_bytes())) != writer_id() or not DETACHED:
+        raise ValueError("Expected a migration digest, registered ID and migration-capable CLI")
+    if not os.environ.get("FDL_SOURCE") or (SOURCE / ".fdl/HEAD").read_text().strip() != commit:
+        raise ValueError("Review the prepared HEAD first")
+    config = json.loads((SOURCE / ".fdl/config.json").read_bytes())
+    if config["hosts"] != {HOST: {"url": host.url, "store": host.store}}:
+        raise ValueError("Migration target changed")
+    package = json.loads((SOURCE / "datapackage.json").read_bytes())
+    if package["name"] != name or package["id"] != writer_id():
+        raise ValueError("Migration identity changed")
+    if json.loads((SOURCE / ".fdl/migration-check.json").read_bytes()) != review(commit):
+        raise ValueError("Migration parameters changed since inspection")
+    host.fdl(*migration_args(), "--yes")
+    latest = publish_v2.latest_entry(name, host.read, detached=True, writing=True, migrated_id=writer_id())
+    if latest["fdl:commit"] != commit:
+        raise RuntimeError("Migration commit is no longer the latest version")
     if host.dataset:
         publish_v2.show(host.dataset, commit)
 
@@ -353,9 +517,21 @@ def main():
     data = made.add_mutually_exclusive_group(required=True)
     data.add_argument("--since", type=int)
     data.add_argument("--meta-only", action="store_true")
+    migrate = commands.add_parser("migrate")
+    migrate.add_argument("--commit", required=True)
+    migrate.add_argument("--yes", action="store_true", required=True)
     args = parser.parse_args()
+    if writer_id() or preparing():
+        if not DETACHED or not writer_id() or os.environ.get("FDL_CREATE"):
+            parser.error("Migration requires the new CLI, FDL_MIGRATED_ID and no FDL_CREATE")
+        if manifests.dataset_id(json.loads(Path("datapackage.json").read_bytes())) != writer_id():
+            parser.error("Migration ID differs from the dataset declaration")
+    if DETACHED and not os.environ.get("FDL_V2_STORE"):
+        parser.error("This CLI requires an isolated local FDL_V2_STORE")
     os.environ["FDL_NATIVE_BUILD"] = "1"
-    if args.command == "start":
+    if args.command == "migrate":
+        apply_migration(args.commit)
+    elif args.command == "start":
         start()
     else:
         publish(args.message, args.since, args.meta_only)

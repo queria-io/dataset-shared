@@ -1,4 +1,5 @@
 """Exercise the actual wheel, a dataset with no FDL dependency and a local store."""
+import hashlib
 import json
 import os
 import subprocess
@@ -69,9 +70,166 @@ with duckdb.connect() as db:
                 self.assertFalse(self.store.exists())
                 self.assertFalse((self.dataset / "uv.lock").exists())
 
+    def test_detached_writer_rejects_remote_and_legacy_stores(self):
+        from fdl import fetch
+        if not hasattr(fetch, "recovery_key"):
+            return
+        run = self.build(3, FDL_V2_STORE="", FDL_REMOTE="file:///invalid/")
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("isolated local FDL_V2_STORE", run.stderr)
+        self.assertFalse(self.store.exists())
+        self.store.mkdir()
+        index = self.store / "datapackage.json"
+        original = json.loads((self.dataset / "datapackage.json").read_bytes())
+        commit = "01912345-6789-7890-aaaa-012345678901"
+        old = {"fdl:version": "1.2.1", "fdl:commit": commit, "path": f"commits/{commit}.json",
+               "hash": "sha256:" + "a" * 64}
+        index.write_text(json.dumps(original | {"resources": [old]}))
+        before = index.read_bytes()
+        run = self.build(3)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Cannot write legacy history", run.stderr)
+        self.assertEqual(index.read_bytes(), before)
+        self.assertEqual(list(self.store.iterdir()), [index])
+
+    def test_explicit_local_migration(self):
+        from importlib.util import find_spec
+        if not find_spec("fdl.migration"):
+            self.skipTest("requires host migrate")
+        package = self.dataset / "datapackage.json"
+        identity = json.loads(package.read_bytes())
+        identifier = identity["id"]
+        model = self.dataset / "sales.ossie.yaml"
+        model.write_text("name: sales\n")
+        package.write_text(json.dumps(identity | {"resources": [{"name": "metrics", "path": model.name}]}))
+        commit = "01912345-6789-7890-aaaa-012345678901"
+        (self.store / "commits").mkdir(parents=True)
+        (self.store / "releases").mkdir()
+        path = f"commits/{commit}.json"
+        manifest = {"name": "demo", "fdl:id": identifier, "fdl:commit": commit,
+                    "resources": [{"type": "table", "name": "main.numbers", "fdl:files": [],
+                                   "schema": {"fields": [{"name": "i", "type": "integer"}]}}]}
+        raw = json.dumps(manifest).encode()
+        (self.store / path).write_bytes(raw)
+        row = {"name": "1.2.1", "fdl:version": "1.2.1", "fdl:commit": commit, "path": path,
+               "hash": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        index = self.store / "datapackage.json"
+        index.write_text(json.dumps({"name": "demo", "profile": "data-package-catalog", "resources": [row]}))
+        options = {"FDL_MIGRATED_ID": identifier, "FDL_MIGRATION_SHA256": hashlib.sha256(index.read_bytes()).hexdigest()}
+
+        def files():
+            return {p: p.read_bytes() for p in self.store.rglob("*") if p.is_file()}
+
+        for changes, error in [({"FDL_MIGRATED_ID": commit}, "Migration ID"),
+                               ({"FDL_MIGRATION_SHA256": "0" * 64}, "SHA-256 mismatch"),
+                               ({}, "missing releases/")]:
+            before = files()
+            run = self.build(3, **(options | changes))
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(error, run.stderr)
+            self.assertEqual(files(), before)
+        (self.store / "releases/1.2.1.json").write_text(json.dumps(row))
+        before = files()
+        loader = self.dataset / "load.py"
+        original = loader.read_text()
+        loader.write_text(original.replace("lake.numbers", "lake.different"))
+        run = self.build(3, **options)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("Incomplete migration snapshot", run.stderr)
+        self.assertEqual(files(), before)
+        loader.write_text(original)
+        run = self.build(3, **options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(files(), before)
+        source = Path(run.stdout.split("FDL_SOURCE=")[-1].splitlines()[0])
+        head = (source / ".fdl/HEAD").read_text().strip()
+
+        def apply(ref, **changes):
+            return subprocess.run([sys.executable, "-Es", SCRIPTS / "build_v2.py", "migrate", "--yes", "--commit", ref],
+                                  cwd=self.dataset, env=self.env | options | {"FDL_SOURCE": str(source)} | changes,
+                                  capture_output=True, text=True, timeout=90)
+
+        self.assertIn("prepared HEAD", apply(commit).stderr)
+        self.assertIn("parameters changed", apply(head, FDL_MIGRATION_SHA256="0" * 64).stderr)
+        self.assertEqual(files(), before)
+        for _ in range(2):
+            run = apply(head)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        first = json.loads(index.read_bytes())["resources"]
+        manifest = json.loads((self.store / first[-1]["path"]).read_bytes())
+        self.assertIn("metrics", [r["name"] for r in manifest["resources"]])
+        checkpoint = self.store / "commits/legacy.json"
+        saved = checkpoint.read_bytes()
+        checkpoint.unlink()
+        self.assertNotEqual(self.build(4, FDL_MIGRATED_ID=identifier).returncode, 0)
+        checkpoint.write_bytes(saved)
+        self.assertIn("FDL_MIGRATED_ID", self.build(3).stderr)
+        for rows, expected in [(3, ["2.0.0"]), (5, ["2.0.0", "2.0.1"])]:
+            run = self.build(rows, FDL_MIGRATED_ID=identifier)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            listing = json.loads(index.read_bytes())
+            self.assertEqual(listing["id"], identifier)
+            self.assertEqual(listing["resources"][0], row)
+            self.assertEqual(listing["resources"][:2], first)
+            self.assertEqual([r["name"] for r in listing["resources"][1:]], expected)
+            for p, content in before.items():
+                if p != index:
+                    self.assertEqual(p.read_bytes(), content)
+        current = files()
+        self.assertIn("no longer the latest", apply(head).stderr)
+        run = self.build(5, FDL_MIGRATED_ID=identifier, FDL_MIGRATION_SHA256=hashlib.sha256(index.read_bytes()).hexdigest())
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(files(), current)
+
+    def test_untracked_input_in_repository_lock_stops_before_resolution(self):
+        lock = self.dataset / "fdl-lock.json"
+        original = json.dumps({"lockfileVersion": 1, "dependencies": {"demo": {"version": "1.0.0"}}})
+        lock.write_text(original)
+        run = self.build(3)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("repository lock requires matching verified inputs", run.stderr)
+        self.assertEqual(lock.read_text(), original)
+        self.assertFalse(self.store.exists())
+
+    def test_dependency_lock_uses_the_selected_wheel(self):
+        from fdl import fetch
+        if not hasattr(fetch, "recovery_key"):
+            return
+        run = self.build(3)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        dependency = latest_entry("demo", lambda key: (self.store / key).read_bytes())
+        package = {"name": "consumer", "id": "01912345-6789-7890-aaaa-0123456789cd",
+                   "dependencies": {"demo": {"url": self.env["FDL_REMOTE"], "version": "*"}}}
+        (self.dataset / "datapackage.json").write_text(json.dumps(package))
+        target = self.store.parent / "consumer"
+        run = self.build(4, FDL_V2_STORE=str(target), FDL_REMOTE=target.as_uri() + "/")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        entry = latest_entry("consumer", lambda key: (target / key).read_bytes())
+        pin, = json.loads((target / entry["path"]).read_bytes())["dependencies"]
+        self.assertEqual(pin["commit"], dependency["fdl:commit"])
+        self.assertEqual(pin["hash"], dependency["hash"])
+
+    def test_migrated_listing_preserves_id_and_visibility(self):
+        package = self.dataset / "datapackage.json"
+        original = json.loads(package.read_bytes())
+        old = {"name": "demo", "fdl:id": original["id"], "fdl:undescribed": "hidden"}
+        (self.dataset / "numbers.fdl.yml").unlink()
+        for source, options, rows in [(old, {}, 3), (original, {"FDL_HIDE_UNDESCRIBED": "1"}, 4)]:
+            package.write_text(json.dumps(source))
+            run = self.build(rows, **options)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            entry = latest_entry("demo", lambda key: (self.store / key).read_bytes())
+            manifest = json.loads((self.store / entry["path"]).read_bytes())
+            self.assertEqual(manifest["id"], original["id"])
+            self.assertNotIn("fdl:id", manifest)
+            self.assertNotIn("fdl:undescribed", manifest)
+            table, = [r for r in manifest["resources"] if r["name"] == "main.numbers"]
+            self.assertTrue(table["fdl:hidden" if "fdl:version" in entry else "queria:hidden"])
+            self.assertEqual(json.loads(package.read_bytes()), source)
+
     def test_local_publish_unchanged_and_update(self):
         policy = json.loads((SCRIPTS / "fdl_versions.json").read_bytes())
-        self.assertEqual(version("fdl-cli"), policy["default"])
+        self.assertEqual(version("fdl-cli"), os.getenv("FDL_TEST_CLI_VERSION", policy["default"]))
 
         def read(key):
             return (self.store / key).read_bytes()
@@ -93,5 +251,9 @@ with duckdb.connect() as db:
                 self.assertEqual(commit, previous)
             if rows == 5:
                 self.assertNotEqual(commit, previous)
-                self.assertEqual(json.loads(read(entry["path"]))["fdl:parent"], previous)
+                if "fdl:version" in entry:
+                    self.assertEqual(json.loads(read(entry["path"]))["fdl:parent"], previous)
+                else:
+                    self.assertNotIn("fdl:parent", json.loads(read(entry["path"])))
+                    self.assertEqual(json.loads(read(f"commits/{commit}/recovery.json"))["parent"], previous)
             previous = commit

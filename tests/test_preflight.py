@@ -32,6 +32,12 @@ class PreflightTest(unittest.TestCase):
             latest.return_value = "newer"
             self.assertFalse(probe.matches("calendar", "same", latest))
 
+    def test_migration_cannot_skip_a_full_rebuild(self):
+        for key in ("FDL_MIGRATED_ID", "FDL_MIGRATION_SHA256"):
+            with patch.dict(os.environ, {key: "requested"}), patch.object(probe, "fingerprint") as fingerprint:
+                probe.main()
+                fingerprint.assert_not_called()
+
     def test_calendar_encoding(self):
         raw = "祝日\r\n".encode("cp932")
         with patch.object(probe, "urlopen", return_value=io.BytesIO(raw)):

@@ -69,6 +69,16 @@ class CheckFdlTest(Files):
         self.write("models/orders.fdl.yml", "table: main.orders\ndescription: 2026-01-01\n")
         self.assertEqual(self.problems(), [])
 
+    def test_candidate_checks_normalized_descriptor_without_rewriting_it(self):
+        candidate = SCHEMAS | {"dataset": schema("dataset", {"id": {}, "dependencies": {"type": "object"}})}
+        source = {"fdl:id": "shop", "fdl:dbt": {"manifest": "target/manifest.json"},
+                  "fdl:definitions": {"vocab": "https://example.org/"}}
+        self.write("datapackage.json", json.dumps(source))
+        self.assertEqual(check_fdl.problems(self.root, candidate.__getitem__), [])
+        self.assertEqual(fdl_files.package(self.root), source)
+        self.write("datapackage.json", json.dumps(source | {"dependencies": {"vocab": "other/v@1"}}))
+        self.assertIn("Conflicting", check_fdl.problems(self.root, candidate.__getitem__)[0])
+
     def test_says_which_file_is_wrong(self):
         self.write("schemas/main.fdl.yml", "schema: main\ntitle: Sales\n")
         self.write("models/orders.fdl.md", "---\ntable: main.orders\ncolums: []\n---\n# Guide\n")

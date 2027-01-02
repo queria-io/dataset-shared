@@ -50,7 +50,7 @@ REMOVE = {"calendar.day": "date = DATE '2027-12-31'", "terms.data_elements": "na
 def prepare(root, source, name):
     package = root / "datapackage.json"
     identity = str(uuid5(UUID(manifests.dataset_id(source)), name))
-    package.write_text(json.dumps(source | {"name": name, "fdl:id": identity}, ensure_ascii=False))
+    package.write_text(json.dumps(manifests.canonical_id(source) | {"name": name, "id": identity}, ensure_ascii=False))
     # dbt must use the same catalog name for drop_stale and column checks.
     for filename, keys in [("profiles.yml", ("database", "alias")), ("dbt_project.yml", ("+database",))]:
         path = root / filename

@@ -55,6 +55,14 @@ class SelectionTests(unittest.TestCase):
         Path("models/mart.sql").unlink()
         self.assertIsNone(dbt.selection(self.inputs))
 
+    def test_file_cache_never_skips_external_dependencies(self):
+        for key in ("dependencies", "fdl:dependencies"):
+            Path("datapackage.json").write_text(json.dumps({"name": "fixture", key: {"demo": "*"}}))
+            self.assertIsNone(dbt.selection(self.inputs))
+        Path("datapackage.json").write_text('{"name":"fixture"}')
+        Path("fdl-lock.json").write_text('{"lockfileVersion":1}')
+        self.assertIsNone(dbt.selection(self.inputs))
+
     def test_unsafe_state_runs_all(self):
         for flag in ({"FDL_DBT_STATE_DIR": ""}, {"FDL_NATIVE_BUILD": ""}, {"FDL_ALLOW_EMPTY": "1"}):
             with patch.dict(os.environ, flag):

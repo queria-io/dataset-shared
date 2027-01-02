@@ -76,14 +76,33 @@ v2 に切り替えた後で v1 に戻すときは、`FDL_V2_READERS` を `v1` �
 
 `scripts/build-fdl.sh` が `scripts/publish_v2.py` を呼びます。説明は公開済みの v1 のカタログ（`_tabledoc`）から `scripts/describe_v2.py` が作るので、リポジトリのファイルを v2 の形に書き換える必要はありません。v2 の最新のコミットを検証して親に使い、v2 がまだ無ければ 1.0.0 から始めます。変更がなければ同じコミットを再公開します。親の目録は取得したバイト列のまま保存し、`commit`、`push`、`publish` に同じ `--to remote` を指定します。表の `fdl:files` と `path` を省く形式には、公開済みの目録との一致を確かめてから親の Iceberg カタログを読み込める fdl が必要です。データファイルは R2 に置いたまま、最新のコミットから変わったテーブルだけを `fdl commit --to` が R2 から読み、ハッシュとプロファイルを作ります。ダウンロードするのは、説明（`_tabledoc`）、README などの文書、v2 にまだ無い `asset: true` の列が指すファイルです。DuckLake のカタログの写しを v2 のコミットに残せないときと、読めないテーブルがあってプロファイルか主キーの検査が欠けたときは、公開せずに失敗します。
 
-SQL が読んだほかのデータセットのテーブルは、v2 の目録の `fdl:dependencies`（2.0.0-alpha.9 までの fdl では `fdl:upstreams`）に入ります。`scripts/upstreams.py` が、`profiles.yml` で ATTACH した data.queria.io のデータセットと、dbt がコンパイルした SQL から求めます。設定は要りません。v2 だけを公開するビルドは、始めたときのバージョンを記録します。v2 で公開していないデータセットと非公開のデータセットは、警告を出して記録から外します。Python のモデルが直接読むテーブルは記録しません。
+### データと語彙の依存先
 
-番号の定義（`entities`）と列の関係（`relations`）は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`entities` と、ほかのデータセットの定義を使うときの参照先（`fdl:definitions`）だけです。参照先は、公開のたびに `fdl lock`（2.0.0-alpha.9 までの fdl では `fdl pin`）でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
+`dependencies` に対応する CLI では、データの入力と列の識別子を定義する語彙を同じ欄に書きます。次は、日付と識別子の定義を別のデータセットから取り込むときの宣言例です。
+
+```json
+{
+  "dependencies": {
+    "dates": "queria/calendar@^1.2.1",
+    "vocabulary": "queria/vocabulary@1.2.0"
+  }
+}
+```
+
+共通ビルドは旧 `fdl:dependencies` と `fdl:definitions` を作業用の目録で統合します。同じ別名で異なる指定があると停止します。旧 CLI で新しい宣言を読む場合も停止するため、先に CLI を切り替えてください。ビルドで解決したバージョンとハッシュは一時プロジェクトの `fdl-lock.json` に固定します。説明だけを更新するときは親の依存先を維持します。
+
+`dependencies` を明記するときは語彙も指定してください。従来の宣言に定義元がなく、説明ファイルの列に未定義の識別子があるときは、共通ビルドが `queria/vocabulary` の 1.2.0 を補います。語彙のために dbt の接続は追加しません。旧形式の読み取りに対応する開発版 CLI では、移行後も `queria/vocabulary` の 1.2.0 を固定できます。
+
+公開前に、データセット内で定義されていない識別子を使う列があれば、直接の依存先の固定目録だけを読みます。ハッシュ・データセット ID・コミット ID を照合し、旧名も含めて定義を探します。識別子の定義が見つからないか複数のバージョンや提供元にまたがる場合は停止します。表の所在だけを示す `register` は定義として数えません。
+
+SQL が読んだほかのデータセットのテーブル名は、各表の `dependencies` に文字列の配列で記録します。旧版では `fdl:dependencies`、2.0.0-alpha.9 までは `fdl:upstreams` です。`scripts/upstreams.py` が、`profiles.yml` で ATTACH した data.queria.io のデータセットと、dbt がコンパイルした SQL から求めます。設定は要りません。v2 だけを公開するビルドは、始めたときのバージョンを記録します。v2 で公開していないデータセットと非公開のデータセットは、警告を出して記録から外します。Python のモデルが直接読むテーブルは記録しません。
+
+番号の定義と列の関係は v1 の説明には書けないので、データセットの `v2/` フォルダに置きます。`v2/datapackage.json` に書けるのは、`queria:entities`（旧CLIでは `entities`）と、ほかのデータセットの定義を使うときの参照先（`dependencies`、旧 CLI では `fdl:definitions`）です。参照先は、公開のたびに `fdl lock`（2.0.0-alpha.9 までの fdl では `fdl pin`）でその時点の最新バージョンに固定します。`v2/` の下の `*.fdl.yml` と `*.fdl.md` には、変換した説明に無い項目だけを書きます。同じテーブルの同じ項目を両方に書くと、`fdl commit` が失敗します。書式は [FDL v2 の README](https://github.com/queria-io/fdl/blob/v2/crates/fdl/README.md) にあります。
 
 ```yaml
 # v2/sales.fdl.yml
 table: main.sales
-relations:
+queria:relations:
   - { subject: order_id, property: customer, object: customer_id }
 ```
 
@@ -128,7 +147,52 @@ v2 の失敗は Apply の失敗として通知します。公開済みの v1 は
 | `models/**/<テーブル>.fdl.md` | 上と同じ。後ろにテーブルのガイドを書く |
 | `semantics/<モデル名>.ossie.yaml` | Apache Ossie のセマンティックモデル（任意） |
 
-公開先（`fdl:publish`）とカタログの場所（`fdl:ducklake`）は、ビルドが足すので書きません。説明の無いテーブルを隠すときは、環境変数 `FDL_UNDESCRIBED` の代わりに `datapackage.json` に `"fdl:undescribed": "hidden"` と書きます。
+公開先と DuckLake カタログの場所は共通ビルドが設定します。リポジトリの `datapackage.json` に書く必要はありません。データセットの UUID は `id` に書きます。従来の `fdl:id` は同じ UUID のまま `id` に移してください。一時目録を作る際も共通ビルドが変換し、両方に異なる値があれば停止します。
+
+説明のないテーブルを一覧に載せない場合は、`scripts/build.sh` で共通ビルドの呼び出し前に `export FDL_HIDE_UNDESCRIBED=1` を指定します。テーブルやスキーマの `hidden` が優先されます。一覧に載せない表もクエリできます。既定値は `0` です。変数を指定しない場合は従来の `"fdl:undescribed": "hidden"` を引き継ぎます。共通ビルドを更新してから同じ変更で変数を指定し、元の設定を削除してください。`fdl config listing` が使える場合は、共通ビルドが作業用の `.fdl/config.json` に設定を渡します。
+
+dbt モデルの説明を取り込む場合は、データセットの `scripts/build.sh` で共通ビルドの呼び出し前に指定します。
+
+```bash
+export FDL_DBT_MANIFEST=target/manifest.json
+```
+
+コンパイル済み SQL も公開する場合は、変数の値などが含まれないか確認し、`FDL_DBT_SQL=1` を追加で export します。制約を取り込む場合は `FDL_DBT_IMPORT_CONSTRAINTS=1` を export します。環境変数で manifest を指定すると、両方とも既定で無効です。
+
+公開用の wheel は 0.55.0 のままです。復元情報を `commits/<commit>/recovery.json` に分ける開発中の CLI では、`FDL_V2_STORE` に空のローカルフォルダを指定して検証します。リモートへの公開は無効です。開発中の CLI はリリース前のため、バージョン番号だけでは機能を区別できません。依存先の固定には、`install --help` が `--frozen` に対応していれば `install`、従来の CLI なら `lock` を使います。
+
+同じ URL で公開履歴を引き継ぐ場合、読み取り側は `fdl:version` を持つ旧形式の行をそのまま残し、末尾に `name` でバージョンを表す新形式の行が続く一覧を受け付けます。最初の新形式の行は、失効分を含む旧形式の最大メジャー番号に 1 を足し、マイナーとパッチを 0 にします。たとえば 1.2.1 までの一覧に 2.0.0 が続きます。以降は新形式の昇順に限ります。既存のコミットを指定した場合は元のパスとハッシュで照合します。`scripts/compare_v2.py` は、旧形式では `/rest/v1/config` が指すコミットも照合し、新形式では `/rest/<commit>` だけを使って表を検証します。失効処理中の旧行があれば移行を停止します。
+
+### ローカルで既存の履歴を移行する
+
+既定版以外の仮想環境で試験するときは、例として `FDL_TEST_CLI_VERSION=0.56.0 python -m unittest discover -s tests/native` を実行します。この変数はテストが期待する版だけを変更します。
+
+`host migrate` 対応の開発版 CLI を使います。旧形式の一覧、公開記録（取下げや失効の記録を含む）、有効な目録などを同じローカルフォルダに保存してください。一覧から公開記録を作り直すことはできません。データセットの登録 ID を確認し、移行前の一覧そのものの SHA-256（小文字64桁）と合わせて、初回だけ次のように指定します。
+
+```bash
+export FDL_V2=/absolute/path/to/venv/bin/fdl
+export FDL_V2_STORE=/absolute/path/to/local-copy
+export FDL_REMOTE="file://$FDL_V2_STORE/"
+export FDL_MIGRATED_ID="$REGISTERED_ID"
+export FDL_MIGRATION_SHA256="$INDEX_SHA256"
+scripts/build.sh
+```
+
+この段階では保存先を更新しません。既存の表をすべて再構築し、旧版を親コミットに使いません。旧版にあった表の欠落、登録 ID や一覧の不一致、旧記録の欠落があれば停止します。初回の指定がない通常ビルドが旧形式の一覧を自動移行することはありません。
+
+表示された FDL_SOURCE の内容と HEAD を確認し、反映するときだけ次を実行します。作業ディレクトリはデータセットのルートです。
+
+```bash
+export FDL_SOURCE=/absolute/path/to/prepared-project
+"$(dirname "$FDL_V2")/python" -Es shared/scripts/build_v2.py migrate --commit "$REVIEWED_HEAD" --yes
+unset FDL_SOURCE FDL_MIGRATION_SHA256
+```
+
+次のビルドでは登録 ID だけを移行の指定として残し、同じ `FDL_V2_STORE` で `scripts/build.sh` を実行します。復旧情報・履歴・有効な目録を照合して最新版から再開します。入力や説明が変わらなければ版番号を維持します。途中で中断した場合は失敗時に表示される一時プロジェクトを保存し、同じ HEAD と初回の ID・SHA-256 で上記の `migrate` を再実行してください。すでに版を予約している場合は `host repair` で復旧できます。別の書き手と同時に実行しないでください。
+
+この CLI では共通ビルドが表の表示設定を `queria:hidden`、同じデータセット内の依存先を `queria:dependsOn` に記録します。SQL は明示した場合だけ `queria:sql` に記録します。プロファイルは `--profile` で生成します。dbt からの制約の自動取り込みには対応していないため、指定がある場合は停止します。ステージングへの転送には従来の形式を使ってください。
+
+従来の dbt 設定に対応した CLI で `fdl config` が使える場合は、ビルド用の一時ディレクトリ内で `.fdl/config.json` に公開先・DuckLake・dbt の設定を渡します。旧 CLI では一時ディレクトリの目録に限り従来の設定を渡します。既存のリポジトリに `fdl:dbt` があり、環境変数で manifest を指定していない場合はその設定を引き継ぎます。共通ビルドを更新してから、上記の環境変数に移してください。ビルドはリポジトリの宣言を書き換えません。
 
 main の通常の Apply は `datapackage.json` があり `tabledoc.yml` がない対象に v2 を自動で用意します。ビルドは最新の v2 のバージョンから始まり、変わったテーブルのデータファイルだけを送ります。行が最新のバージョンと同じときは、説明だけの新しいバージョンになります。main への push で説明か `.github/` だけが変わったときは、ビルドを実行せずに説明を公開します。
 
@@ -148,7 +212,28 @@ Queria ではデータセットのルートから見て `semantics/<モデル名
 
 ### 実体の定義を公開前に検査する
 
-共通の Check は PR のマージ結果とベースを比較します。独自の CI では、PR のマージコミットを親まで取得し、`python3 shared/scripts/check_entities.py --base "$BASE_SHA" dataset/datapackage.json` のように対象ファイルを渡してください。
+新しい CLI では `datapackage.json` にパッケージ全体の定義だけを置きます。表と列の宣言は `*.fdl.yml` または `*.fdl.md` の先頭に書きます。
+
+```yaml
+table: main.countries
+primary_key: [country_code]
+queria:register:
+  column: country_code
+  label: country_name
+columns:
+  - name: country_code
+    rdfType: https://schema.org/Country
+  - name: country_name
+    title: 国名
+```
+
+`rdfType` は列の値が指す対象のクラス URI です。国と地域を含む従来の `country` は `https://queria.io/ns#country` に移します。例のように国だけを含む場合は `https://schema.org/Country` を明示できます。市区町村は `https://queria.io/ns#jp.city` を使います。同じクラスでもコードの桁や有効な時期が違う場合があります。単純に値を結合できるとは限りません。名称列に型を付ける場合は `queria:form: name` を併記してください。名称列は識別子として扱いません。
+
+`queria:register` はコードから名前を引くための表を示します。外部キーや一意性は保証しません。年度ごとに名前が変わる場合は利用側で年度も指定します。`queria:relations` の両端と台帳のコードには識別子列を指定してください。共通ビルドは公開前に列を検査し、外部のクラス URI を直接取得しません。
+
+旧 `entities`、`register`、`entity`、`form`、`relations` は対応する CLI の作業用コピーでのみ変換します。旧 CLI に新しい列宣言を渡すことはできません。
+
+共通の Check は PR のマージ結果とベースを比較します。独自の CI では、PR のマージコミットを親まで取得し、`uv run --no-project --with pyyaml python shared/scripts/check_entities.py --base "$BASE_SHA" dataset/datapackage.json` のように対象ファイルを渡してください。
 
 v2 の公開処理では、コミット後、push 前に、今回の宣言と直前の公開バージョンの両方を生成した目録と比べます。初回は宣言だけを使います。実体名、言語別の題・説明・別名、旧名、パターン、登録簿の有無を検査します。文章の変更は許容します。別名の一部だけの削除や意味の違いは判定しません。意図的に定義を廃止する場合も止まるため、参照元の移行を確認し、検査の変更を別途レビューしてください。並行公開では v1 はこの検査より先に公開されます。
 
@@ -263,16 +348,31 @@ URL に秘密情報を含めないでください。応答内容が利用者や�
 
 scripts/inputs.json は入力を列挙したという宣言です。Git 以外の入力が上流だけなら
 `{"version":1,"git":true,"https":[]}` とします。旧 upstreams との併記はできません。
-高速判定の対象は同名の公開 queria/NAME@* を最大16件です。セットアップ前に最大4件ずつ
+対象は公開データセットと同名の別名で、最大16件です。最新版は `queria/NAME@*`、固定版は `queria/NAME@2.0.0` または `queria/NAME@=2.0.0` と書きます。セットアップ前に最大4件ずつ
 公開一覧を確認します。ビルド時は選んだバージョンを一時プロジェクトで固定し、
-FDL のロックとコミット ID・ハッシュを照合します。dbt の接続先は必ず
-`UPSTREAM_CATALOGS/<名前>/metadata.db` に切り替えてください。ここには目録が指定した
-検証済みのカタログを保存します。v2 の上流の説明を SQL で読むときは
+FDL のロックとコミット ID・ハッシュを照合します。dbt の `profiles.yml` には、入力ごとに次のような読み取り専用の接続を置きます。
+
+```yaml
+- path: "ducklake:{{ env_var('UPSTREAM_CATALOGS', 'https://data.queria.io/datasets/queria') }}/calendar/metadata.db"
+  alias: calendar
+  is_ducklake: true
+  read_only: true
+```
+
+開発版 CLI のローカルビルドで新形式を選ぶと、共通ビルドは作業用プロファイルにだけ `rest/<commit>` の Iceberg 接続を書き、`DBT_PROFILES_DIR` をそこに向けます。元のプロファイルと出力先の DuckLake は維持します。旧形式の入力は通常、検証したカタログを `UPSTREAM_CATALOGS/<名前>/metadata.db` に保存します。旧形式でも固定 REST を検証するときは `FDL_ICEBERG_INPUTS=all` を指定します。全入力に固定カタログが必要です。
+
+未掲載・失効・取下げ、接続設定やロックの不一致は停止条件です。最新版や別の .db には切り替えません。開発版での固定 Iceberg 入力は公開・読み取り専用の dbt 接続に限ります。独自スクリプトで .db を直接開く場合は、その処理も別途変更してください。
+
+v2 の上流の説明を SQL で読むときは
 `FDL_INPUT_MANIFESTS/<名前>/datapackage.json` にある同じコミットの目録を使います。
 ビルド中に上流の最新版を再解決すると、表と説明が異なるコミットになる場合があります。
 Overture Maps の一覧が404の場合だけ従来の
 FDL-Version でコミットを固定し、取得時のヘッダーも照合します。この場合はロック対象外です。
-判定後に上流が変わればビルドを止めます。公開後に再確認して一致した場合だけ判定値を保存します。
+判定時とビルド開始時で選択結果が変われば停止します。固定後に新版が追加されても選んだ版を維持し、新形式ではコミット前にも同じ版が有効か確認します。公開後に再確認して一致した場合だけ判定値を保存します。
+旧 `upstreams` では公開一覧と `metadata.db` の FDL-Version が一致することを判定時とビルド開始前に確認します。新形式のバージョンが選ばれた場合は DuckLake 入力として使えないため、古い `.db` への切り替えやビルドの省略をせず停止します。
+
+リポジトリに `fdl-lock.json` がある場合、固定入力と一致しない依存や未対応の定義を検出すると停止します。ロックの自動更新はしません。バージョン 1 のロックは目録パスも、バージョン 2 は一覧から取得した目録のハッシュと ID を照合します。説明だけの更新で前の `.db` を再利用する場合も、目録の指定先・サイズ・ハッシュを確認し、コミット前に目録と `.db` のハッシュを再確認します。
+
 上流が変わっても自動でジョブは起動しません。次回実行時に判定します。
 
 #### 判定と再実行

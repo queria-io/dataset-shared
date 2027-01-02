@@ -1,3 +1,5 @@
+import hashlib
+import json
 import sys
 import unittest
 import tempfile
@@ -64,7 +66,11 @@ class EntityTest(unittest.TestCase):
         (root / "city.fdl.yml").write_text("table: main.city\ncolumns: [{name: code, entity: jp.city}]\n")
         source = with_definitions(root, {})
         self.assertEqual(source["fdl:definitions"]["vocabulary"]["version"], "=1.2.0")
-        for own in ({"name": "vocabulary"}, {"fdl:definitions": {"own": "url"}}, self.source):
+        data = {"dates": "queria/calendar@^1"}
+        legacy = {"fdl:dependencies": data}
+        self.assertEqual(with_definitions(root, legacy), source | legacy)
+        for own in ({"name": "vocabulary"}, {"fdl:definitions": {"own": "url"}}, self.source,
+                    {"dependencies": data}, {"dependencies": {}}, {"dependencies": {"terms": "other/v@1"}}):
             self.assertEqual(with_definitions(root, own), own)
         field = {"name": "code", "fdl:entity": "jp.city"}
         table = {"name": "main.city", "schema": {"fields": [field]}}
@@ -73,3 +79,43 @@ class EntityTest(unittest.TestCase):
             check_resolved(manifest)
         check_resolved(manifest | {"fdl:definitions": [{"entities": ["jp.city"]}]})
         check_resolved(manifest | {"fdl:entities": [{"name": "jp.city"}]})
+
+
+class PinnedTermsTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.commit = "01912345-6789-7890-aaaa-0123456789ab"
+        self.table = {"name": "main.t", "schema": {"fields": [{"name": "code", "fdl:entity": "jp.city"}]}}
+
+    def dependency(self, name, term, legacy=False):
+        directory = self.root / name
+        path = directory / (f"commits/{self.commit}.json" if legacy else f"datapackage-{self.commit}.json")
+        path.parent.mkdir(parents=True)
+        manifest = {"fdl:commit": self.commit, "fdl:id" if legacy else "id": name,
+                    "entities" if legacy else "fdl:entities": [term]}
+        raw = json.dumps(manifest).encode()
+        path.write_bytes(raw)
+        return {"name": name, "url": directory.as_uri() + "/", "commit": self.commit,
+                "version": "1.2.0", "hash": "sha256:" + hashlib.sha256(raw).hexdigest(), "id": name}
+
+    def test_defs_from_pinned_inputs_and_local_precedence(self):
+        first = self.dependency("first", {"name": "jp.place", "fdl:formerNames": ["jp.city"]})
+        second = self.dependency("second", {"name": "jp.city"}, legacy=True)
+        one = {"resources": [self.table], "dependencies": [first, first | {"name": "same"}]}
+        check_resolved(one)
+        both = one | {"dependencies": [first, second]}
+        with self.assertRaisesRegex(RuntimeError, "Conflicting entity jp.city"):
+            check_resolved(both)
+        check_resolved(both | {"fdl:entities": [{"name": "jp.city", "title": "City"}]})
+        with self.assertRaisesRegex(RuntimeError, "Conflicting entity"):
+            check_resolved(both | {"fdl:entities": [{"name": "jp.city", "register": "main.t"}]})
+
+    def test_verify_pin_before_using_terms(self):
+        entry = self.dependency("input", {"name": "jp.city", "register": "main.city"})
+        for changes, error in [({"hash": None}, "hash"), ({"hash": "tampered"}, "hash"), ({"id": "other"}, "identity"),
+                               ({"url": "data:text/plain,abc"}, "location")]:
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
+                check_resolved({"resources": [self.table], "dependencies": [entry | changes]})
+        with self.assertRaisesRegex(RuntimeError, "Unresolved"):
+            check_resolved({"resources": [self.table], "dependencies": [entry]})
+        check_resolved({"resources": [], "dependencies": [entry | {"hash": "not fetched"}]})

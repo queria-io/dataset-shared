@@ -104,7 +104,7 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(nodes["main.sales"]["depends_on"], {"nodes": ["main.staged", "other.main.x"]})
         self.assertEqual(nodes["main.sales"]["config"], {"materialized": "table"})
         self.assertEqual(nodes["main.sales"]["compiled_code"], "SELECT 1")
-        self.assertTrue(package["fdl:dbt"]["sql"])
+        self.assertNotIn("fdl:dbt", package)
         # The view is not distributed, but what it reads is known.
         self.assertEqual(nodes["main.staged"]["depends_on"], {"nodes": ["main.listed"]})
         self.assertEqual(nodes["main.staged"]["config"], {"materialized": "ephemeral"})

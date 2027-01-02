@@ -54,6 +54,7 @@ class StagingTest(unittest.TestCase):
                 target = stage.staging_source(source)
                 self.assertEqual(target["name"], name + "_staging")
                 self.assertRegex(target["name"], r"^[a-z][a-z0-9_]{1,62}$")
+                self.assertNotIn("fdl:id", target)
                 self.assertNotEqual(stage.manifests.dataset_id(target), ID)
                 self.assertEqual(target, stage.staging_source(source))
             with patch.object(stage, "sample_rows", return_value=[("1", "一")]):

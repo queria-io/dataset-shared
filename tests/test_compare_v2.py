@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -19,15 +20,19 @@ class LatestManifestTest(unittest.TestCase):
         self.commit = "01912345-6789-7890-aaaa-0123456789ab"
         self.doc = {"name": "demo", "fdl:commit": self.commit, "resources": []}
 
-    def load(self, old=False, inactive=False, tamper=False):
+    def load(self, old=False, inactive=False, tamper=False, named=False):
         raw = json.dumps(self.doc | {"fdl:id" if old else "id": "abc"}).encode()
         path = compare_v2.paths(self.commit)[old]
         active = {"fdl:commit": self.commit, "path": path, "fdl:version": "1.10.0",
                   "hash": "sha256:" + hashlib.sha256(raw).hexdigest()}
-        entries = [{"fdl:version": "2.0.0", "fdl:expired": "2026-01-01"},
-                   {"fdl:version": "3.0.0", "fdl:withdrawn": True}]
+        entries = [{"fdl:version": "2.0.0", "fdl:expired": "2026-01-01T00:00:00Z"},
+                   {"fdl:version": "3.0.0", "fdl:withdrawn": "cancelled"}]
         if not inactive:
             entries.extend([{"fdl:version": "1.9.0"}, active])
+        if named:
+            entries = [entry for entry in entries if "fdl:withdrawn" not in entry]
+            for entry in entries:
+                entry["name"] = entry.pop("fdl:version")
         index = {"name": "demo", "resources": entries}
         if not old:
             index["id"] = "abc"
@@ -40,6 +45,31 @@ class LatestManifestTest(unittest.TestCase):
             self.assertEqual(self.load(old)[0]["fdl:version"], "1.10.0")
             with self.assertRaisesRegex(ValueError, "hash"):
                 self.load(old, tamper=True)
+
+    def test_named_resources(self):
+        self.assertEqual(self.load(named=True)[0]["name"], "1.10.0")
+
+    def test_pinned_rest_does_not_require_the_legacy_alias(self):
+        entry, manifest = self.load(named=True)
+        with (
+            patch.object(compare_v2, "latest_manifest", return_value=(entry, manifest)),
+            patch.object(compare_v2, "get", side_effect=AssertionError("unexpected alias lookup")),
+            patch.object(compare_v2, "connect") as connect,
+            patch.object(compare_v2, "tables", return_value={}),
+        ):
+            self.assertEqual(compare_v2.v2(self.root), (f"1.10.0 {self.commit}", {}))
+            query = connect.return_value.__enter__.return_value.execute.call_args.args[0]
+            self.assertIn(f"ENDPOINT '{self.root}/rest/{self.commit}'", query)
+
+    def test_legacy_rest_alias_must_match_the_selected_release(self):
+        entry, manifest = self.load()
+        with (
+            patch.object(compare_v2, "latest_manifest", return_value=(entry, manifest)),
+            patch.object(compare_v2, "get", return_value=b'{"overrides":{"prefix":"stale"}}') as get,
+            self.assertRaisesRegex(ValueError, "/rest serves stale"),
+        ):
+            compare_v2.v2(self.root)
+        get.assert_called_once_with(self.root + "/rest/v1/config")
 
     def test_no_active_version(self):
         with self.assertRaisesRegex(ValueError, "No active"):

@@ -11,7 +11,7 @@
 #   FDL_V2         the path of the fdl v2 binary
 #   FDL_V2_STORE   a folder to publish to instead of Queria, to try a build
 # Not used here: FDL_CHANGED_ONLY, FDL_PUSH_VERSION and FDL_UNDESCRIBED
-# ("fdl:undescribed" of datapackage.json).
+# Use FDL_HIDE_UNDESCRIBED=1 to hide undescribed tables from listings.
 #
 # Exit code 75: a newer run builds this commit's successor, so nothing was built.
 set -euo pipefail
@@ -23,7 +23,7 @@ if [ -n "${FDL_PUSH_VERSION:-}" ]; then
     exit 2
 fi
 if [ -f v2/datapackage.json ]; then
-    echo "fdl does not read v2/datapackage.json: move its entities and fdl:definitions to datapackage.json" >&2
+    echo "fdl does not read v2/datapackage.json: move its entities and dependencies to datapackage.json" >&2
     exit 2
 fi
 name="$(python3 -c 'import json; print(json.load(open("datapackage.json"))["name"])')"
@@ -55,6 +55,16 @@ stop_if_superseded() {
 }
 
 unset FDL_DBT_PREPARED FDL_DBT_PENDING
+if [[ -n "${FDL_MIGRATED_ID:-}${FDL_MIGRATION_SHA256+x}" ]]; then
+    if [[ -z "${FDL_V2_STORE:-}" || -z "${FDL_MIGRATED_ID:-}" || -n "${FDL_CREATE:-}" ||
+          ( -n "${FDL_MIGRATION_SHA256+x}" && ! "$FDL_MIGRATION_SHA256" =~ ^[0-9a-f]{64}$ ) ]]; then
+        echo "Expected local FDL_V2_STORE, FDL_MIGRATED_ID, optional SHA-256 and no FDL_CREATE" >&2
+        exit 2
+    fi
+    "$FDL_V2" host migrate --help >/dev/null
+    # Migration needs all tables, even when ordinary runs would skip dbt.
+    unset FDL_DBT_STATE_DIR FDL_INPUT_KEY FDL_INPUT_STATE FDL_SELECT
+fi
 if [[ -n "${FDL_DBT_STATE_DIR:-}" && "${FDL_DBT_PREPARE:-}" == 1 && "$#" == 2 &&
       "$1" == python && "$2" == main.py ]]; then
     pending_dir="$(mktemp -d)"
@@ -70,6 +80,21 @@ fi
 if ! "$build_python" -I -c 'from fdl.build import start, same_contents, freeze'; then
     echo "FDL_V2 requires fdl.build (fdl-cli 0.53.0 or later)" >&2
     exit 2
+fi
+detached="$("$build_python" -I -c 'from fdl import fetch; print(hasattr(fetch, "recovery_key"))')"
+if [[ -z "${FDL_V2_STORE:-}" && "$detached" == True ]]; then
+    echo "This CLI requires an isolated local FDL_V2_STORE. Remote publishing is disabled." >&2
+    exit 2
+fi
+if [[ "${FDL_ICEBERG_INPUTS:-}" == all ]]; then
+    if [[ "$detached" != True || ! -f scripts/inputs.json ]]; then
+        echo "FDL_ICEBERG_INPUTS=all requires the new CLI and scripts/inputs.json" >&2
+        exit 2
+    fi
+elif [[ "$detached" == True ]]; then
+    export FDL_ICEBERG_INPUTS=1
+else
+    unset FDL_ICEBERG_INPUTS
 fi
 version="$("$FDL_V2" --version)"
 stop_if_superseded building
@@ -97,9 +122,12 @@ if [[ -f scripts/inputs.json ]]; then
 fi
 v2 start
 if [[ -f .fdl/input-catalogs/selection.json ]]; then
-    python3 -S "$here/pinned_inputs.py" materialize
+    "$build_python" -Es "$here/pinned_inputs.py" materialize
     export UPSTREAM_CATALOGS="$PWD/.fdl/input-catalogs"
     export FDL_INPUT_MANIFESTS="$UPSTREAM_CATALOGS"
+    if [[ -f "$UPSTREAM_CATALOGS/dbt/profiles.yml" ]]; then
+        export DBT_PROFILES_DIR="$UPSTREAM_CATALOGS/dbt"
+    fi
 fi
 export FDL_WORKING="$PWD/.fdl/work.sqlite"
 export FDL_DATA_PATH="$FDL_SOURCE/tables/"
@@ -173,7 +201,7 @@ commit_message() {
 
 # A push that changed only the description or .github/ since the last build publishes the
 # new description on the data of the latest version (scripts/built_from.py).
-if [ ! -f .fdl/input-catalogs/selection.json ] && [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
+if [ -z "${FDL_MIGRATED_ID:-}" ] && [ ! -f .fdl/input-catalogs/selection.json ] && [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
     echo "only the description or .github/ changed since the last build: not running the build"
     rm -f target/manifest.json
     if { [ ! -f dbt_project.yml ] || { uv run dbt deps --quiet && uv run dbt parse --quiet; }; } &&
@@ -185,6 +213,11 @@ if [ ! -f .fdl/input-catalogs/selection.json ] && [ -z "${FDL_DBT_PREPARED:-}" ]
 fi
 build "$@"
 v2 publish --since "$before" -m "$(commit_message build "$(shared built_from.py trailer)")"
+if [[ -n "${FDL_MIGRATION_SHA256:-}" ]]; then
+    trap - EXIT
+    echo "FDL_SOURCE=$FDL_SOURCE"
+    exit 0
+fi
 if [ -n "${FDL_DBT_STATE_DIR:-}" ]; then
     python3 "$here/dbt_select.py" || echo "::warning::could not cache dbt inputs"
 fi

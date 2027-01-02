@@ -22,6 +22,7 @@ from uuid import UUID
 import duckdb
 
 from manifests import dataset_id, is_table, paths
+from release_index import inactive, number, validate_history, version_number
 from published_files import data_files, qualified
 
 ROOT = "https://data.queria.io/datasets/queria"
@@ -132,19 +133,14 @@ def v1(root):
 
 def latest_manifest(root, read):
     listing = json.loads(read(f"{root}/datapackage.json"))
-    active = [r for r in listing["resources"] if "fdl:expired" not in r and "fdl:withdrawn" not in r]
+    validate_history(listing)
+    active = [r for r in listing["resources"] if not inactive(r)]
     if not active:
         raise ValueError("No active version")
 
-    def number(entry):
-        version = entry["fdl:version"]
-        if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
-            raise ValueError("Unsupported version")
-        return tuple(map(int, version.split(".")))
-
     latest = max(active, key=number)
     commit = str(UUID(latest["fdl:commit"]))
-    if latest["path"] not in paths(commit):
+    if latest["path"] not in (paths(commit) if "fdl:version" in latest else paths(commit)[:1]):
         raise ValueError("Unexpected commit path")
     raw = read(f"{root}/{latest['path']}")
     if latest.get("hash") != "sha256:" + hashlib.sha256(raw).hexdigest():
@@ -161,9 +157,12 @@ def latest_manifest(root, read):
 def v2(root):
     latest, manifest = latest_manifest(root, get)
     commit = latest["fdl:commit"]
-    served = json.loads(get(f"{root}/rest/v1/config"))["overrides"]["prefix"]
-    if served != latest["fdl:commit"]:
-        raise ValueError(f"/rest serves {served}, not the latest version {latest['fdl:commit']}")
+    # Only legacy publications update the unversioned REST alias. New releases
+    # expose the catalog at the exact commit selected from the verified index.
+    if "fdl:version" in latest:
+        served = json.loads(get(f"{root}/rest/v1/config"))["overrides"]["prefix"]
+        if served != commit:
+            raise ValueError(f"/rest serves {served}, not the latest version {commit}")
     with connect() as con:
         con.execute(f"ATTACH '' AS i (TYPE iceberg, ENDPOINT '{root}/rest/{commit}', AUTHORIZATION_TYPE 'none', READ_ONLY)")
         found = tables(con, "i")
@@ -173,7 +172,7 @@ def v2(root):
     for name, table in found.items():
         files = data_files(resources[name], commit, root + "/", lambda path: get(f"{root}/{path}"))
         table["files"] = sorted((f["path"].rsplit("/", 1)[-1], f["bytes"]) for f in files)
-    return f"{latest['fdl:version']} {latest['fdl:commit']}", found
+    return f"{version_number(latest)} {latest['fdl:commit']}", found
 
 
 def differences(old, new):

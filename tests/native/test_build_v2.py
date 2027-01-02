@@ -50,6 +50,7 @@ class Folder(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        self.enterContext(patch.object(build_v2, "DETACHED", False))
         self.top = Path(folder.name).resolve()
         self.source = self.top / "source"
         self.repository = self.top / "repository"
@@ -109,6 +110,29 @@ class SourcesTest(Folder):
         self.assertEqual(done["built"]["compiled_code"], "SELECT 2")
         self.assertEqual(done["package"]["original_file_path"], "tests/t.sql")
 
+    def test_local_annotations_preserve_visibility_and_opt_in_sql(self):
+        from fdl_files import files
+        nodes = {
+            "day": {"resource_type": "model", "schema": "a", "name": "day", "compiled_code": " SELECT 1 ",
+                    "depends_on": {"nodes": ["ephemeral"]}},
+            "ephemeral": {"resource_type": "model", "schema": "a", "name": "temp",
+                          "depends_on": {"nodes": ["raw"]}},
+            "raw": {"resource_type": "model", "schema": "a", "name": "raw", "language": "python",
+                    "compiled_code": "not SQL"},
+        }
+        for sql in (False, True):
+            folder = self.source / str(sql)
+            folder.mkdir()
+            (folder / "day.fdl.yml").write_text("table: a.day\n")
+            with patch.dict(os.environ, FDL_HIDE_UNDESCRIBED="1"):
+                build_v2.local_metadata(folder, ["a.day", "a.raw"], {"sql": sql}, {"nodes": nodes})
+            values = {t["table"]: t for p, t in files(folder) if p.startswith("internal/")}
+            self.assertEqual(values["a.raw"], {"table": "a.raw", "queria:hidden": True})
+            expected = {"table": "a.day", "queria:dependsOn": ["a.raw"]}
+            if sql:
+                expected["queria:sql"] = "SELECT 1"
+            self.assertEqual(values["a.day"], expected)
+
     def test_tables_of_the_pipelines_are_hidden_unless_described(self):
         (self.source / "x.fdl.yml").write_text("table: _source.described\n")
         build_v2.hide_internal(self.source, ["_source.log", "_source.described", "main.x"])
@@ -149,13 +173,106 @@ class StoreTest(Folder):
         with patch.dict(os.environ, {"FDL_V2_STORE": str(self.top / "store")}):
             return build_v2.Host("a")
 
-    def test_the_place_of_the_dataset_is_added_to_the_package(self):
-        Path("datapackage.json").write_text('{"name": "a"}')
+    def test_listing_and_dataset_identity_follow_the_selected_cli(self):
+        original = {"name": "a", "fdl:id": "stable", "fdl:undescribed": "hidden",
+                    "$schema": "https://fdl.queria.io/schemas/dataset/v1.json",
+                    "resources": [{"fdl:id": 4}]}
+        new = {"name": "a", "id": "stable", "$schema": "https://fdl.queria.io/schemas/v2/dataset.json",
+               "resources": [{"fdl:id": 4}]}
         host = self.host()
-        given = build_v2.write_package(host)
-        self.assertEqual(json.loads((self.source / "datapackage.json").read_text()), given)
-        self.assertEqual(given["fdl:publish"]["remote"]["store"], f"{self.top}/store/")
-        self.assertEqual(Path("datapackage.json").read_text(), '{"name": "a"}')
+        for codes in ([2], [0, 2], [0, 0]):
+            for source, env in [(original, {}), (new, {"FDL_HIDE_UNDESCRIBED": "1"})]:
+                Path("datapackage.json").write_text(json.dumps(source))
+                with (
+                    self.subTest(codes=codes, env=env),
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(build_v2, "binary", return_value="fdl"),
+                    patch.object(build_v2.subprocess, "run",
+                                 side_effect=[subprocess.CompletedProcess([], code) for code in codes]) as run,
+                ):
+                    given, _ = build_v2.write_package(host)
+                    self.assertEqual(given["id"], "stable")
+                    self.assertNotIn("fdl:id", given)
+                    self.assertEqual(given["$schema"], source["$schema"] if codes == [2] else new["$schema"])
+                    self.assertEqual(given["resources"], new["resources"])
+                    if len(codes) == 2:
+                        run.assert_called_with(["fdl", "config", "listing", "--help"], capture_output=True)
+                        config = json.loads((self.source / ".fdl/config.json").read_bytes())
+                        self.assertEqual(config.get("listing"), {"hideUndescribed": True} if codes[-1] == 0 else None)
+                    if codes[-1] == 0:
+                        self.assertEqual(given, new)
+                    else:
+                        self.assertEqual(given["fdl:undescribed"], "hidden")
+                    self.assertEqual(json.loads(Path("datapackage.json").read_bytes()), source)
+
+        Path("datapackage.json").write_text(json.dumps(original | {"id": "stable"}))
+        with patch.dict(os.environ, {"FDL_HIDE_UNDESCRIBED": "0"}), patch.object(build_v2, "binary", return_value="fdl"), \
+                patch.object(build_v2.project_settings, "supports_config", return_value=True):
+            given, _ = build_v2.write_package(host)
+            self.assertEqual(given, new)
+            self.assertNotIn("listing", json.loads((self.source / ".fdl/config.json").read_bytes()))
+
+    def test_bad_id_and_visibility_fail_before_writing(self):
+        host = self.host()
+        for values, env in [
+            ({"id": "a", "fdl:id": "b"}, {}),
+            ({"fdl:undescribed": "show"}, {}),
+            ({}, {"FDL_HIDE_UNDESCRIBED": "yes"}),
+        ]:
+            Path("datapackage.json").write_text(json.dumps(values))
+            with patch.dict(os.environ, env), patch.object(build_v2, "binary", return_value="fdl"), self.assertRaises(ValueError):
+                build_v2.write_package(host)
+            self.assertFalse((self.source / "datapackage.json").exists())
+            self.assertFalse((self.source / ".fdl/config.json").exists())
+
+    def test_selected_binary_controls_the_location_of_build_settings(self):
+        old = {"name": "a", "fdl:dbt": {"manifest": "target/manifest.json", "sql": True},
+               "fdl:publish": {"wrong": {}}, "fdl:ducklake": {"catalog": "wrong.db"}}
+        Path("datapackage.json").write_text(json.dumps(old))
+        host = self.host()
+        for code in (2, 0):
+            with (
+                self.subTest(code),
+                patch.object(build_v2, "binary", return_value="fdl"),
+                patch.object(build_v2.subprocess, "run", return_value=subprocess.CompletedProcess([], code)) as run,
+            ):
+                given, dbt = build_v2.write_package(host)
+                run.assert_called_once_with(["fdl", "config", "--help"], capture_output=True)
+                self.assertEqual(json.loads((self.source / "datapackage.json").read_text()), given)
+                self.assertEqual(dbt, old["fdl:dbt"])
+                settings = self.source / ".fdl/config.json"
+                if code == 2:
+                    self.assertFalse(settings.exists())
+                    self.assertEqual(given["fdl:publish"]["remote"]["store"], f"{self.top}/store/")
+                    self.assertEqual(given["fdl:dbt"], dbt)
+                    self.assertEqual(given["fdl:ducklake"]["catalog"], "metadata.db")
+                else:
+                    self.assertEqual(given, {"name": "a"})
+                    local = json.loads(settings.read_bytes())
+                    self.assertEqual(local["hosts"], {"remote": {"url": host.url, "store": host.store}})
+                    self.assertEqual(local["ducklake"], {"catalog": "metadata.db", "path": "tables/"})
+                    self.assertEqual(local["dbt"], dbt)
+                self.assertEqual(json.loads(Path("datapackage.json").read_text()), old)
+
+    def test_dbt_requires_explicit_inputs_and_sql_is_opt_in(self):
+        options = build_v2.project_settings.dbt_input
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(options({}))
+            os.environ["FDL_DBT_MANIFEST"] = "target/manifest.json"
+            self.assertEqual(options({}), {"manifest": "target/manifest.json"})
+            os.environ.update(FDL_DBT_SQL="1", FDL_DBT_IMPORT_CONSTRAINTS="1")
+            self.assertEqual(options({}), {"manifest": "target/manifest.json", "sql": True, "import_constraints": True})
+            os.environ["FDL_DBT_MANIFEST"] = "../outside.json"
+            with self.assertRaises(ValueError):
+                options({})
+            del os.environ["FDL_DBT_MANIFEST"]
+            with self.assertRaises(ValueError):
+                options({})
+
+    def test_probe_failure_does_not_downgrade(self):
+        with patch.object(build_v2.subprocess, "run", return_value=subprocess.CompletedProcess(["fdl"], 1)):
+            with self.assertRaises(subprocess.CalledProcessError):
+                build_v2.project_settings.supports_config("fdl")
 
     def test_new_files_beside_published_ones_go_to_the_store(self):
         for name in ("new", "added", "deletes"):
@@ -181,15 +298,15 @@ class StoreTest(Folder):
             patch.object(build_v2.subprocess, "run") as run,
         ):
             host = build_v2.Host("a")
-            for command in ("lock", "pin", "commit", "push"):
+            for command in ("lock", "pin", "install", "commit", "push"):
                 host.fdl(command)
             config = Path(host.settings["AWS_CONFIG_FILE"]).read_text()
         self.assertIn('"credentials" "queria/a"', config)
-        lock, pin, *others = [c.kwargs["env"] for c in run.call_args_list]
+        lock, pin, install, *others = [c.kwargs["env"] for c in run.call_args_list]
         self.assertEqual(others[0]["FDL_SCAN_MEMORY_MIB"], "3072")
-        for env in (lock, pin, others[1]):
+        for env in (lock, pin, install, others[1]):
             self.assertNotIn("FDL_SCAN_MEMORY_MIB", env)
-        for env in (lock, pin):
+        for env in (lock, pin, install):
             self.assertFalse({"FDL_TOKEN", "AWS_CONFIG_FILE"} & env.keys())
         for env in others:
             self.assertEqual(env["FDL_TOKEN"], "login")
@@ -225,6 +342,8 @@ class CommandsTest(Folder):
         self.write("models/main/x.fdl.yml", "$schema: https://fdl.queria.io/schemas/table/v1.json\ntable: main.x\n")
         self.enterContext(patch.dict(os.environ, {"FDL_V2_STORE": str(self.top / "store")}))
         self.enterContext(patch.object(build_v2, "binary", return_value="fdl"))
+        self.enterContext(patch.object(build_v2.project_settings, "supports_config", return_value=True))
+        self.enterContext(patch.object(build_v2.rdf_metadata, "supported", return_value=False))
         self.enterContext(patch("builtins.print"))
         self.commands = []
 
@@ -258,6 +377,22 @@ class CommandsTest(Folder):
         self.assertEqual(self.commands, [("lock",), *self.END])
         self.assertEqual(json.loads((self.source / "fdl-lock.json").read_text()), noted)
         self.assertNotIn("fdl:dependencies", json.loads((self.source / "datapackage.json").read_text()))
+
+    def test_index_change_during_build_stops_before_upload(self):
+        changed = {"fdl:commit": self.COMMIT}
+        for reads in ([changed], [None, changed], [None, None, changed]):
+            self.commands.clear()
+            with self.subTest(reads=reads), patch.object(build_v2.publish_v2, "latest_entry", side_effect=reads):
+                with self.assertRaisesRegex(RuntimeError, "changed during build"):
+                    self.publish()
+                self.assertNotIn("publish", [args[0] for args in self.commands])
+                if len(reads) < 3:
+                    self.assertNotIn("push", [args[0] for args in self.commands])
+            for path in (self.source / ".fdl/HEAD", self.source / ".fdl/commits" / self.COMMIT / "datapackage.json"):
+                path.unlink(missing_ok=True)
+            folder = self.source / ".fdl/commits" / self.COMMIT
+            if folder.exists():
+                folder.rmdir()
 
     def test_fetch_parent_catalog(self):
         with (

@@ -26,7 +26,10 @@ from uuid import UUID
 
 import describe_v2
 import check_entities
+import rdf_metadata
 import manifests
+import release_index
+import project_settings
 import queria_token
 import upstreams
 
@@ -167,17 +170,87 @@ def storage(auth):
     return read, fetch, media
 
 
-def latest_entry(name, read):
+BASE_INDEX = ".fdl/base-index.sha256"
+
+
+def verify_migration(read, raw, listing):
+    """Use the writer's release ledger, not only the public projection, to resume a migration."""
+    try:
+        from fdl import migration, releases, versions
+        from fdl.errors import FdlError
+        from fdl.store import Object
+    except ImportError as error:
+        raise ValueError("Cannot write mixed history without migration support") from error
+
+    class ReadOnlyStore:
+        def read(self, key):
+            data = read(key)
+            return Object(data) if data is not None else None
+
+        def exists(self, key):
+            return read(key) is not None
+
+    store = ReadOnlyStore()
+    try:
+        versions.reservation(store, listing["id"], listing["name"])
+        # current() checks the legacy checkpoint, predecessors, expiration markers
+        # and any release already reserved beyond the public list.
+        current = releases.current(store)
+        if current is None or current.bytes != raw:
+            raise ValueError("Published versions changed during verification")
+        old = migration.original(json.loads(read(migration.KEY)))
+        if old.get("id", listing["id"]) != listing["id"]:
+            raise ValueError("Legacy dataset ID mismatch")
+        for version in versions.Listed.read(listing):
+            if not version.is_active():
+                continue
+            data = read(version.path)
+            if data is None:
+                raise ValueError(f"Missing published manifest {version.path}")
+            version.verified(data)
+    except (KeyError, FdlError) as error:
+        raise ValueError(f"Cannot write mixed history: {error}") from error
+
+
+def latest_entry(name, read, *, detached=False, writing=False, base=None, migrated_id=None):
     """The version with the highest number, which readers get. None before the first one."""
     raw = read("datapackage.json")
+    if writing and detached and base is not None:
+        marker = base / BASE_INDEX
+        if marker.exists() and (raw is None or marker.read_text().strip() != hashlib.sha256(raw).hexdigest()):
+            raise RuntimeError("Published versions changed during build")
+    return index_entry(name, read, raw, detached=detached, writing=writing, base=base, migrated_id=migrated_id)
+
+
+def index_entry(name, read, raw, *, detached, writing, base=None, migrated_id=None):
+    if raw is None and migrated_id:
+        raise ValueError("Missing migrated history")
     if raw is None:
         return None
     listing = json.loads(raw)
     if listing["name"] != name or not listing["resources"]:
         raise ValueError(f"Expected published versions of {name}")
-    entry = max(listing["resources"], key=lambda r: tuple(map(int, r["fdl:version"].split("."))))
+    mixed = release_index.validate_history(listing)
+    if writing and migrated_id is not None and (bool(migrated_id) != mixed or (mixed and listing.get("id") != migrated_id)):
+        raise ValueError("Expected mixed history matching FDL_MIGRATED_ID")
+    if writing and mixed:
+        if not detached:
+            raise ValueError("Cannot write mixed history with a legacy writer")
+        if base is not None and not (base / BASE_INDEX).is_file():
+            raise ValueError("Missing base version index checksum")
+        verify_migration(read, raw, listing)
+    elif writing and detached and "fdl:version" in listing["resources"][0]:
+        raise ValueError("Cannot write legacy history without an explicit migration")
+    if detached:
+        from fdl.versions import Listed
+        Listed.read(listing)
+    entry = max(listing["resources"], key=release_index.number)
+    if writing and not detached and "fdl:version" not in entry:
+        raise ValueError("The selected writer cannot resume a named version index")
     if entry.get("fdl:withdrawn"):
         raise ValueError("The latest version is withdrawn")
+    if entry.get("fdl:expiring"):
+        raise ValueError("The latest version is expiring")
     if entry.get("fdl:expired"):
         raise ValueError("The latest version is expired")
     return entry
@@ -186,7 +259,8 @@ def latest_entry(name, read):
 def read_manifest(name, entry, read):
     """Read and verify the manifest against its published index entry."""
     commit = str(UUID(entry["fdl:commit"]))
-    if entry["path"] not in manifests.paths(commit):
+    allowed = manifests.paths(commit)
+    if entry["path"] not in (allowed if "fdl:version" in entry else allowed[:1]):
         raise ValueError("Unexpected commit path")
     raw = read(entry["path"])
     if raw is None:
@@ -199,21 +273,43 @@ def read_manifest(name, entry, read):
     return manifest, raw
 
 
-def restore_latest(root, name, read):
+def restore_latest(root, name, read, *, detached=False, migrated_id=None):
     """Make the latest version the last commit here, which is pushed and published
     again if there is nothing to commit.
 
     Returns its entry in the list and its manifest, both None before the first version."""
-    entry = latest_entry(name, read)
+    index = read("datapackage.json")
+    entry = index_entry(name, read, index, detached=detached, writing=True, migrated_id=migrated_id)
     if entry is None:
         return None, None
     manifest, raw = read_manifest(name, entry, read)
     commit = manifest["fdl:commit"]
     folder = root / ".fdl/commits" / commit
-    folder.mkdir(parents=True)
+    mixed = detached and release_index.validate_history(json.loads(index))
+    if mixed:
+        package = json.loads((root / "datapackage.json").read_bytes())
+        if package.get("id") != manifest.get("id"):
+            raise ValueError("The local dataset ID differs from the migrated history")
+    # Validate the recovery record before leaving any local parent behind.
+    if detached:
+        from fdl import fetch
+        recovery = read(fetch.recovery_key(commit))
+        if recovery is None:
+            raise ValueError("Missing writer recovery record")
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            (Path(tmp) / "recovery.json").write_bytes(recovery)
+            restored = json.loads(raw)
+            fetch.attach_local(Path(tmp), restored)
+            if mixed and "fdl:ducklakeCatalog" not in restored:
+                raise ValueError("Missing DuckLake catalog in writer recovery record")
     # FDL checks byte identity before loading the published Iceberg catalog.
     # Do not reserialize the manifest or create a partial local catalog.
+    folder.mkdir(parents=True)
     (folder / "datapackage.json").write_bytes(raw)
+    if detached:
+        (folder / "recovery.json").write_bytes(recovery)
+    if mixed:
+        (root / BASE_INDEX).write_text(hashlib.sha256(index).hexdigest() + "\n")
     (root / ".fdl/HEAD").write_text(commit + "\n")
     return entry, manifest
 
@@ -308,7 +404,7 @@ def download_assets(root, con, catalog, data, columns, known, fetch, media):
         list(pool.map(place, sorted(names - known - {None})))
 
 
-OWN = ("entities", "fdl:definitions")
+OWN = ("entities", "queria:entities", "fdl:definitions", "dependencies")
 
 
 def add_own(root, package, repository):
@@ -320,7 +416,7 @@ def add_own(root, package, repository):
     given = json.loads(path.read_bytes()) if path.is_file() else {}
     if other := given.keys() - {"$schema", *OWN}:
         raise ValueError(f"{path} can only have {' and '.join(OWN)}, not {', '.join(sorted(other))}")
-    for file in own.rglob("*.fdl.yml"):
+    for file in (*own.rglob("*.fdl.yml"), *own.rglob("*.fdl.md")):
         target = root / file.relative_to(repository)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(file.read_bytes())
@@ -345,8 +441,7 @@ def prepare(root, remote, name, version, auth, parent, fetch, media):
     package, files = describe_v2.convert(found, views)
     if package["name"] != name:
         raise ValueError(f"The description names {package['name']}, not {name}")
-    package["fdl:id"] = manifests.dataset_id(parent) if parent else new_id()
-    package["fdl:ducklake"] = {"catalog": frozen.name, "path": "tables/"}
+    package["id"] = manifests.dataset_id(parent) if parent else new_id()
     describe_v2.write(root, add_own(root, package, Path.cwd()), files)
     download_documents(root, found["files"], fetch)
 
@@ -432,9 +527,10 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     """Commit, push and publish what `prepare` wrote. Returns the commit."""
     _, head = current_v1(remote, version)
     package = root / "datapackage.json"
-    config = json.loads(package.read_bytes())
-    config["fdl:publish"] = {"remote": {"url": remote, "store": store}}
-    package.write_text(json.dumps(config))
+    dbt = root / "target/manifest.json"
+    # The only SQL in this generated manifest was already published in v1.
+    options = {"manifest": "target/manifest.json", "sql": True} if dbt.is_file() else None
+    config = project_settings.write(root, binary, json.loads(package.read_bytes()), remote, store, options)
     plain = {k: os.environ[k] for k in ("HOME", "PATH", "TMPDIR") if k in os.environ}
 
     def fdl(*args, **extra):
@@ -442,15 +538,18 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
 
     # What it reads of the others is public, so it needs no credentials.
     built_from = upstreams.attached("profiles.yml", remote)
-    dbt = root / "target/manifest.json"
     manifest = json.loads(dbt.read_bytes()) if dbt.is_file() else {"nodes": {}}
     used = upstreams.declare(manifest, built_from)
     lock = upstreams.locks(binary)
     if lock:
-        config = check_entities.with_definitions(root, config)
+        config = upstreams.for_cli(binary, check_entities.with_definitions(root, config), used)
+        if rdf_metadata.supported(binary):
+            config = rdf_metadata.stage(root, config)
         package.write_text(json.dumps(config))
-    if used or config.get(upstreams.DEFINITIONS):
-        note = [binary, "lock" if lock else "pin"]
+    elif "dependencies" in config:
+        raise ValueError("This dataset requires an FDL CLI with unified dependencies")
+    if used or config.get(upstreams.DEFINITIONS) or config.get("dependencies"):
+        note = [binary, upstreams.install_command(binary) if lock else "pin"]
         upstreams.pin(lambda: subprocess.run(note, cwd=root, env=plain, check=True), package, used, lock)
         if used := {k: v for k, v in used.items() if k in upstreams.pinned(root)}:
             dbt.write_text(json.dumps(manifest))
@@ -485,7 +584,7 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     # The first ones can have expired by now.
     read, *_ = storage(credentials(dataset))
     current_v1(remote, version)
-    if latest_entry(name, read) != parent:
+    if latest_entry(name, read, writing=True) != parent:
         raise RuntimeError("The v2 versions changed during push")
     # Also run on an unchanged HEAD to repair an interrupted REST config update.
     fdl("publish", "--to", "remote", commit)

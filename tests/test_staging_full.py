@@ -17,6 +17,17 @@ class FullBuildTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
+    def test_disposable_source_replaces_legacy_and_current_ids(self):
+        for key in ("fdl:id", "id"):
+            root = self.root / key
+            root.mkdir()
+            (root / "profiles.yml").write_text("database: calendar\nalias: calendar\n")
+            (root / "dbt_project.yml").write_text("+database: calendar\n")
+            original = {key: "01912345-6789-7890-aaaa-0123456789ab", "name": "calendar"}
+            identity = full.prepare(root, original, "sample")
+            self.assertNotEqual(identity, original[key])
+            self.assertEqual(json.loads((root / "datapackage.json").read_bytes()), {"name": "sample", "id": identity})
+
     def test_version_must_match_staging_policy(self):
         policy = full.fdl_versions.load()
         policy["staging_versions"]["queria-io/dataset-calendar"] = "0.54.0"

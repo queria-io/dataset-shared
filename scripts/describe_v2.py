@@ -238,7 +238,6 @@ def convert(found, views):
             "depends_on": {"nodes": sorted(name.lower() for name in views.get(at, reads.get(at, [])))},
         }
     if models:
-        package["fdl:dbt"] = {"manifest": "target/manifest.json", "sql": True}
         files["target/manifest.json"] = {"nodes": models}
     return package, files
 

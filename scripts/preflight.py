@@ -25,6 +25,8 @@ def git(*args):
 
 
 def fingerprint(repo, name, wheel):
+    if Path("fdl-lock.json").exists():
+        return None
     expected = GENERATORS.get((repo, name))
     if not expected or not wheel or git("hash-object", "main.py") != expected:
         return None
@@ -82,6 +84,9 @@ def matches(name, key, latest):
 
 
 def main(*, latest=None):
+    # An explicit migration always needs a complete local snapshot.
+    if os.getenv("FDL_MIGRATED_ID") or os.getenv("FDL_MIGRATION_SHA256"):
+        return
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     if declared_inputs.CONFIG.is_file():
         selected = {}

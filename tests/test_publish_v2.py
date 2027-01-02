@@ -57,6 +57,9 @@ class PublishTest(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "datapackage.json").write_text('{"name":"shop"}')
         self.enterContext(patch.object(publish_v2.upstreams, "locks", return_value=False))
+        self.enterContext(patch.object(publish_v2.upstreams, "install_command", return_value="lock"))
+        self.enterContext(patch.object(publish_v2.upstreams, "unified", return_value=False))
+        self.enterContext(patch.object(publish_v2.project_settings, "supports_config", return_value=True))
         self.raw = json.dumps({"name": "shop", "fdl:id": DATASET_ID, "fdl:commit": PARENT}).encode()
         self.entry = {
             "path": f"commits/{PARENT}.json",
@@ -208,6 +211,12 @@ class PublishTest(unittest.TestCase):
         asked.assert_called_once_with("queria/shop")
         return commit
 
+    def test_legacy_writer_stops_before_resuming_a_named_version(self):
+        self.entry["name"] = self.entry.pop("fdl:version")
+        with self.assertRaisesRegex(ValueError, "cannot resume"):
+            publish_v2.restore_latest(self.root, "shop", self.read)
+        self.assertFalse((self.root / ".fdl").exists())
+
     def test_a_dataset_without_v2_starts_a_new_history(self):
         self.assertEqual(publish_v2.restore_latest(self.root, "shop", lambda _key: None), (None, None))
         self.assertFalse((self.root / ".fdl").exists())
@@ -266,6 +275,20 @@ class PublishTest(unittest.TestCase):
             self.publish(run, COMMITTED, DOCUMENTS)
         self.assertNotIn("push", [c.args[0][1] for c in run.call_args_list])
 
+    def test_synthetic_dbt_config_is_outside_the_package(self):
+        (self.root / "target").mkdir()
+        (self.root / "target/manifest.json").write_text('{"nodes": {}}')
+        with (
+            patch.object(publish_v2.subprocess, "run") as run,
+            patch.object(publish_v2, "current_v1", return_value=(None, HEAD)),
+        ):
+            self.publish(run, COMMITTED, DOCUMENTS)
+        self.assertEqual(json.loads((self.root / "datapackage.json").read_bytes()), {"name": "shop"})
+        config = json.loads((self.root / ".fdl/config.json").read_bytes())
+        self.assertEqual(config["dbt"], {"manifest": "target/manifest.json", "sql": True})
+        self.assertEqual(config["ducklake"]["catalog"], "metadata.db")
+        self.assertEqual(config["hosts"]["remote"], {"url": REMOTE, "store": AUTH["store"]})
+
     def test_commits_on_the_latest_version_with_the_settings_for_credentials(self):
         with (
             patch.object(publish_v2.subprocess, "run") as run,
@@ -300,7 +323,10 @@ class PublishTest(unittest.TestCase):
             shutil.rmtree(self.root / ".fdl", ignore_errors=True)
             given = {"$schema": SCHEMA % "dataset/v1", "fdl:definitions": {"acme": "https://example.com/acme"}}
             source.write_text(json.dumps(package | given))
-            with patch.object(publish_v2.upstreams, "locks", return_value=lock):
+            with (
+                patch.object(publish_v2.upstreams, "locks", return_value=lock),
+                patch.object(publish_v2.project_settings, "supports_config", return_value=lock),
+            ):
                 self.publish(run, COMMITTED, DOCUMENTS)
             pin, commit, *_ = run.call_args_list
             self.assertEqual((pin.args[0], commit.args[0][1]), (["fdl", command], "commit"))
@@ -318,7 +344,7 @@ class PublishTest(unittest.TestCase):
             "    return keys | {'session_token': until.isoformat(), 'expires_at': until.isoformat()}\n"
         )
         scripts = Path(publish_v2.__file__).parent
-        for name in ("publish_v2.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py"):
+        for name in ("publish_v2.py", "project_settings.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py", "rdf_metadata.py", "release_index.py"):
             (self.root / name).write_bytes((scripts / name).read_bytes())
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a b")))
         with patch.object(publish_v2, "__file__", str(self.root / "publish_v2.py")):
@@ -524,7 +550,8 @@ class PublishTest(unittest.TestCase):
                 self.assertEqual(download.call_args.args[3], "s3://test/prefix/tables/")
                 self.assertEqual(download.call_args.args[5], known)
             if parent:
-                self.assertEqual(package["fdl:id"], DATASET_ID)
+                self.assertEqual(package["id"], DATASET_ID)
+                self.assertNotIn("fdl:id", package)
 
     def test_concurrent_change_stops_before_publish(self):
         def move(_remote, _version):
@@ -539,6 +566,118 @@ class PublishTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "changed during push"):
                 self.publish(run, COMMITTED)
             self.assertEqual(run.call_count, 2)
+
+
+class MigratedWriterTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from fdl import migration
+        except ImportError:
+            raise unittest.SkipTest("requires the FDL migration API") from None
+        if not hasattr(migration, "check_prefix"):
+            raise unittest.SkipTest("requires the FDL migration API")
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.identity = {"name": "shop", "id": DATASET_ID}
+        (self.root / "datapackage.json").write_text(json.dumps(self.identity))
+        self.commit = "01912345-6789-7890-aaaa-0123456789ac"
+        self.recovery = f"commits/{self.commit}/recovery.json"
+        self.legacy = json.dumps({"name": "shop", "fdl:id": DATASET_ID, "fdl:commit": PARENT, "resources": []}).encode()
+        self.new = json.dumps(self.identity | {"fdl:commit": self.commit, "resources": []}, indent=2).encode()
+        old = {"fdl:version": "1.2.1", "fdl:commit": PARENT, "path": f"commits/{PARENT}.json",
+               "hash": "sha256:" + hashlib.sha256(self.legacy).hexdigest()}
+        self.latest = {"name": "2.0.0", "fdl:commit": self.commit, "path": f"datapackage-{self.commit}.json",
+                       "hash": "sha256:" + hashlib.sha256(self.new).hexdigest()}
+        before = json.dumps(self.identity | {"resources": [old]})
+        listing = self.identity | {"profile": "data-package-catalog",
+                                   "$schema": "https://fdl.queria.io/schemas/v2/catalog.json",
+                                   "resources": [old, self.latest]}
+        checkpoint = {"index": before, "id": DATASET_ID, "sha256": hashlib.sha256(before.encode()).hexdigest(),
+                      "first": self.commit, "manifest": hashlib.sha256(self.new).hexdigest()}
+        catalog = {"path": f"commits/{self.commit}.db", "hash": "sha256:" + "a" * 64, "bytes": 12}
+        self.files = {
+            "datapackage.json": json.dumps(listing).encode(),
+            "commits/ID": json.dumps(self.identity).encode(),
+            "commits/legacy.json": json.dumps(checkpoint).encode(),
+            "releases/1.2.1.json": json.dumps(old).encode(),
+            "releases/2.0.0.json": json.dumps(self.latest | {"previous": "1.2.1"}).encode(),
+            self.recovery: json.dumps({"commit": self.commit, "catalog": catalog}).encode(),
+            old["path"]: self.legacy,
+            self.latest["path"]: self.new,
+        }
+
+    def restore(self):
+        return publish_v2.restore_latest(self.root, "shop", self.files.get, detached=True)
+
+    def check_base(self):
+        return publish_v2.latest_entry("shop", self.files.get, detached=True, writing=True, base=self.root)
+
+    def test_restore_latest_preserves_manifest_and_checks_the_entire_index(self):
+        before = self.files.copy()
+        self.assertEqual(self.restore(), (self.latest, json.loads(self.new)))
+        folder = self.root / ".fdl/commits" / self.commit
+        self.assertEqual((folder / "datapackage.json").read_bytes(), self.new)
+        self.assertEqual((folder / "recovery.json").read_bytes(), self.files[self.recovery])
+        self.assertEqual((self.root / ".fdl/HEAD").read_text().strip(), self.commit)
+        self.assertEqual(self.check_base(), self.latest)
+        self.assertEqual(before, self.files)
+        self.files["datapackage.json"] += b" "
+        with self.assertRaisesRegex(RuntimeError, "changed during build"):
+            self.check_base()
+        del self.files["datapackage.json"]
+        with self.assertRaisesRegex(RuntimeError, "changed during build"):
+            self.check_base()
+
+    def test_unverified_history_never_installs_a_parent(self):
+        from fdl.errors import FdlError
+
+        for key, change in [
+            ("commits/ID", {"id": PARENT}),
+            ("commits/legacy.json", {"sha256": "a" * 64}),
+            ("commits/legacy.json", {"first": PARENT}),
+            ("releases/1.2.1.json", {"hash": "sha256:" + "0" * 64}),
+            ("releases/2.0.0.json", {"previous": "1.0.0"}),
+            (self.recovery, {"commit": PARENT}),
+            (self.recovery, {"commit": self.commit}),
+        ]:
+            value = json.loads(self.files[key]) | change
+            if change == {"commit": self.commit}:
+                value.pop("catalog")
+            with self.subTest(key=key, change=change), patch.dict(self.files, {key: json.dumps(value).encode()}):
+                with self.assertRaises((ValueError, FdlError)):
+                    self.restore()
+                self.assertFalse((self.root / ".fdl").exists())
+        for key in list(self.files):
+            if key == "datapackage.json":
+                continue
+            with self.subTest(missing=key), patch.dict(self.files):
+                del self.files[key]
+                with self.assertRaises(ValueError):
+                    self.restore()
+                self.assertFalse((self.root / ".fdl").exists())
+        for key in [f"commits/{PARENT}.json", self.latest["path"]]:
+            with self.subTest(modified=key), patch.dict(self.files, {key: self.files[key] + b" "}):
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    self.restore()
+                self.assertFalse((self.root / ".fdl").exists())
+
+    def test_build_cannot_resume_another_dataset_or_bypass_the_base(self):
+        with self.assertRaisesRegex(ValueError, "Missing base"):
+            self.check_base()
+        (self.root / "datapackage.json").write_text(json.dumps(self.identity | {"id": PARENT}))
+        with self.assertRaisesRegex(ValueError, "local dataset ID"):
+            self.restore()
+        self.assertFalse((self.root / ".fdl").exists())
+
+    def test_no_implicit_migration_or_legacy_writer(self):
+        with self.assertRaisesRegex(ValueError, "Cannot write mixed history"):
+            publish_v2.restore_latest(self.root, "shop", self.files.get)
+        self.files["datapackage.json"] = json.loads(self.files["commits/legacy.json"])["index"].encode()
+        with self.assertRaisesRegex(ValueError, "explicit migration"):
+            self.restore()
+        self.assertFalse((self.root / ".fdl").exists())
 
 
 class ScanSettingsTest(unittest.TestCase):

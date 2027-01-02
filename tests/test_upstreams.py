@@ -102,6 +102,46 @@ class UpstreamsTest(unittest.TestCase):
         (self.root / "fdl-lock.json").write_text(json.dumps(new))
         self.assertEqual(upstreams.pinned(self.root), {"b": "y"})
 
+    def test_unified_declarations(self):
+        doc = {"fdl:definitions": {"terms": "https://example.org/v/"},
+               "fdl:dependencies": {"data": "queria/calendar@^1"}}
+        with patch.object(upstreams, "unified", return_value=True):
+            new = upstreams.for_cli("fdl", doc, {})
+            self.assertEqual(new, {"dependencies": {"terms": {"url": "https://example.org/v/", "version": "*"},
+                                                      "data": "queria/calendar@^1"}})
+            self.assertEqual(upstreams.for_cli("fdl", doc | new, {}), new)
+            with self.assertRaisesRegex(ValueError, "Conflicting"):
+                upstreams.for_cli("fdl", doc | {"dependencies": {"terms": "other/v@1"}}, {})
+            self.package.write_text(json.dumps(new))
+            noted = []
+            upstreams.pin(lambda: noted.append(json.loads(self.package.read_text())), self.package,
+                          {"data": "ignored", "extra": "url"}, True)
+            self.assertEqual(noted, [{"dependencies": new["dependencies"] | {"extra": {"url": "url", "version": "*"}}}])
+            self.assertEqual(json.loads(self.package.read_text()), new)
+        with patch.object(upstreams, "unified", return_value=False):
+            self.assertEqual(upstreams.for_cli("fdl", doc, {}), doc)
+            with self.assertRaisesRegex(ValueError, "unified"):
+                upstreams.for_cli("fdl", new, {})
+
+    def test_capability(self):
+        for binary, helps, expected in (("old", "fdl add --definitions", False), ("new", "fdl add", True)):
+            with patch.object(upstreams.project_settings, "supports_config", return_value=True), \
+                    patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, helps)):
+                self.assertEqual(upstreams.unified(binary), expected)
+        with patch.object(upstreams.project_settings, "supports_config", return_value=False):
+            self.assertFalse(upstreams.unified("alpha"))
+
+    def test_install_is_detected_by_frozen_support(self):
+        for binary, code, help_text, expected in (
+            ("legacy", 2, "", "lock"), ("other", 0, "install", "lock"),
+            ("current", 0, "install --frozen", "install"),
+        ):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, help_text)):
+                self.assertEqual(upstreams.install_command(binary), expected)
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                upstreams.install_command("broken")
+
     def test_the_alphas_have_no_lock(self):
         for version, lock in (("2.0.0-alpha.8", False), ("2.0.0-alpha.10", True), ("2.0.0-rc.1", True), ("2.1.0", True)):
             path = self.root / version

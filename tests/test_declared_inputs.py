@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import declared_inputs as inputs
 import preflight
+import pinned_inputs
 
 COMMIT = "00000000-0000-0000-0000-000000000001"
 URL = "https://example.org/source.csv"
@@ -32,10 +33,15 @@ class DeclaredInputsTest(unittest.TestCase):
         self.declare()
         self.enterContext(patch.object(inputs, "git", side_effect=lambda arg, *a: "tree" if arg == "rev-parse" else ""))
         self.enterContext(patch.object(inputs.dbt, "build_files", return_value=set()))
-        for name in ("declared_inputs.py", "install-fdl.sh"):
+        for name in ("declared_inputs.py", "install-fdl.sh", "pinned_inputs.py"):
             path = Path("shared/scripts") / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("code")
+        def version(name, *_):
+            item = {"fdl:version": "1.0.0", "fdl:commit": COMMIT, "path": f"commits/{COMMIT}.json",
+                    "hash": "sha256:" + "a" * 64}
+            return json.dumps({"name": name, "resources": [item]}).encode()
+        self.index = self.enterContext(patch.object(pinned_inputs, "fetch", side_effect=version))
         self.download = self.enterContext(patch.object(inputs, "download", return_value=("a", 1)))
         self.latest = self.enterContext(patch.object(preflight, "remote_commit", return_value=COMMIT))
 
@@ -71,6 +77,9 @@ class DeclaredInputsTest(unittest.TestCase):
             self.assertFalse(self.check())
             inputs.save()
             self.assertTrue(self.check())
+            original = self.index.side_effect
+            self.index.side_effect = lambda name, *_: original(name).replace(
+                COMMIT.encode(), (COMMIT[:-1] + "2").encode()) if name == "e_stat" else original(name)
             head.side_effect = lambda d, _: COMMIT if d == "queria/cao" else COMMIT[:-1] + "2"
             with self.assertRaises(ValueError):
                 inputs.save()
@@ -78,6 +87,38 @@ class DeclaredInputsTest(unittest.TestCase):
             head.side_effect = TimeoutError
             with self.assertRaises(TimeoutError):
                 self.check()
+            self.assertNotIn("skip=true", Path("output").read_text())
+
+    def test_stale_head_blocks_both_skip_and_normal_build(self):
+        self.declare(https=[], upstreams=["queria/cao"])
+        with patch.object(inputs, "upstream_commit", return_value=COMMIT[:-1] + "2"):
+            for action in (self.check, pinned_inputs.prepare):
+                with self.assertRaisesRegex(ValueError, "stale metadata.db"):
+                    action()
+        self.assertNotIn("skip=true", Path("output").read_text())
+
+    def test_new_release_blocks_legacy_skip_and_build_even_when_head_is_cached(self):
+        self.declare(https=[], upstreams=["queria/cao"])
+        old = "01912345-6789-7890-aaaa-012345678901"
+        new = "01912345-6789-7890-aaaa-012345678902"
+        listing = {"name": "cao", "id": COMMIT, "profile": "data-package-catalog",
+                   "$schema": "https://fdl.queria.io/schemas/v2/catalog.json", "resources": [
+                       {"fdl:version": "1.0.0", "fdl:commit": old, "path": f"commits/{old}.json",
+                        "hash": "sha256:" + "a" * 64}]}
+        self.index.side_effect = None
+        self.index.return_value = json.dumps(listing)
+        with patch.object(inputs, "upstream_commit", return_value=old) as head:
+            self.assertFalse(self.check())
+            inputs.save()
+            self.assertTrue(self.check())
+            listing["resources"].append({"name": "2.0.0", "fdl:commit": new,
+                                         "path": f"datapackage-{new}.json", "hash": "sha256:" + "b" * 64})
+            self.index.return_value = json.dumps(listing)
+            head.reset_mock()
+            for action in (self.check, pinned_inputs.prepare):
+                with self.assertRaisesRegex(ValueError, "pinned Iceberg"):
+                    action()
+            head.assert_not_called()
             self.assertNotIn("skip=true", Path("output").read_text())
 
     def test_public_head(self):

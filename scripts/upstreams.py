@@ -4,7 +4,8 @@ dbt does not know them: the SQL names a table of another dataset by the alias th
 profiles.yml attaches it under, as `<alias>.<schema>.<table>`. FDL v2 takes them from
 datapackage.json and from the sources in dbt's manifest.
 
-FDL 2.0.0 names them in `fdl:dependencies`, with a range of versions, and notes the versions
+Current projects pin every input under dependencies. Earlier CLIs use
+`fdl:dependencies` for version ranges and record versions
 with `fdl lock` in fdl-lock.json. The alphas up to 2.0.0-alpha.9 name them in `fdl:upstreams`
 and note the versions with `fdl pin` in .fdl/upstreams.json.
 """
@@ -17,6 +18,7 @@ from functools import cache
 from pathlib import Path
 
 import describe_v2
+import project_settings
 
 UPSTREAMS = "fdl:upstreams"
 DEPENDENCIES = "fdl:dependencies"
@@ -43,7 +45,10 @@ def attached(profiles, own):
         outputs = profile.get("outputs") if isinstance(profile, dict) else None
         for target in (outputs or {}).values():
             for attach in target.get("attach") or []:
-                url = DATASET.search(rendered(str(attach.get("path"))))
+                location = attach.get("path")
+                if attach.get("type") == "iceberg":
+                    location = (attach.get("options") or {}).get("URI")
+                url = DATASET.search(rendered(str(location)))
                 if url and url[0] != own and attach.get("alias"):
                     found[attach["alias"]] = url[0]
     return found
@@ -56,10 +61,61 @@ def locks(binary):
     return not OLD.search(version)
 
 
+@cache
+def install_command(binary):
+    """A development CLI changed lock to install without changing the version."""
+    probe = subprocess.run([binary, "install", "--help"], capture_output=True, text=True)
+    if probe.returncode not in (0, 2):
+        probe.check_returncode()
+    return "install" if probe.returncode == 0 and "--frozen" in probe.stdout else "lock"
+
+
+@cache
+def unified(binary):
+    """Feature detection for prerelease builds with unchanged version numbers."""
+    if not project_settings.supports_config(binary, "listing"):
+        return False
+    probe = subprocess.run([binary, "add", "--help"], capture_output=True, text=True, check=True)
+    return "--definitions" not in probe.stdout
+
+
+def for_cli(binary, package, inferred, *, detached=False):
+    """Only the temporary project needs the syntax of the installed CLI."""
+    if not inferred and not {DEPENDENCIES, DEFINITIONS, "dependencies"} & package.keys():
+        return package
+    if not detached and not unified(binary):
+        if "dependencies" in package:
+            raise ValueError("This dataset requires an FDL CLI with unified dependencies")
+        return package
+    return combined_dependencies(package)
+
+
+def combined_dependencies(package):
+    """Merge old declarations without silently replacing a version or alias."""
+    source = package.copy()
+    combined = {}
+    for key in ("dependencies", DEPENDENCIES, DEFINITIONS):
+        entries = source.pop(key, {})
+        if not isinstance(entries, dict):
+            raise ValueError(f"{key} must be a dependency map")
+        for name, request in entries.items():
+            if key == DEFINITIONS and isinstance(request, str) and "://" in request:
+                request = {"url": request, "version": "*"}
+            if combined.setdefault(name, request) != request:
+                raise ValueError(f"Conflicting dependency {name}")
+    return source | {"dependencies": combined}
+
+
+def dependency_key(package, lock):
+    if not lock:
+        return UPSTREAMS
+    return "dependencies" if "dependencies" in package else DEPENDENCIES
+
+
 def named(package, upstreams, lock):
     """`package`, a datapackage.json, with these upstreams, as {name: URL}, beside those that
     it names, in the form that fdl reads."""
-    given = package.get(DEPENDENCIES if lock else UPSTREAMS) or {}
+    given = package.get(dependency_key(package, lock)) or {}
     definitions = package.get(DEFINITIONS) or {}
     if lock:
         # The latest version, as the builds read it.
@@ -67,7 +123,7 @@ def named(package, upstreams, lock):
             return {name: {"url": u, "version": "*"} if isinstance(u, str) else u for name, u in urls.items()}
 
         upstreams, definitions = ranged(upstreams), ranged(definitions)
-    found = {DEPENDENCIES if lock else UPSTREAMS: upstreams | given, DEFINITIONS: definitions}
+    found = {dependency_key(package, lock): upstreams | given, DEFINITIONS: definitions}
     return package | {key: names for key, names in found.items() if names}
 
 
@@ -77,7 +133,7 @@ def pin(run, path, candidates, lock):
     read as FDL v2 is left out. The file is as it was afterwards."""
     source = path.read_bytes()
     package = json.loads(source)
-    given = package.get(DEPENDENCIES if lock else UPSTREAMS) or {}
+    given = package.get(dependency_key(package, lock)) or {}
     candidates = {name: url for name, url in candidates.items() if name not in given}
 
     def tried(upstreams):

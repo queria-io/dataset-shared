@@ -63,16 +63,16 @@ jobs:
           path: shared
           persist-credentials: false
 
-      - name: Keep entity definitions
-        if: github.event_name == 'pull_request' && hashFiles('shared/scripts/check_entities.py') != ''
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 shared/scripts/check_entities.py --base "$BASE" datapackage.json v2/datapackage.json
-
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
       - run: uv python install 3.13
+
+      - name: Keep entity definitions
+        if: github.event_name == 'pull_request' && hashFiles('shared/scripts/check_entities.py') != ''
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: uv run --no-project --with pyyaml python shared/scripts/check_entities.py --base "$BASE" datapackage.json v2/datapackage.json
 
       - name: Models follow the layers
         run: python3 shared/scripts/check_models.py models

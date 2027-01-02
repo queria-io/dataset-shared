@@ -22,7 +22,20 @@ def name_schemas(root):
 
 
 def dataset_id(manifest):
-    return manifest.get("id") or manifest["fdl:id"]
+    if "id" in manifest:
+        if "fdl:id" in manifest and manifest["fdl:id"] != manifest["id"]:
+            raise ValueError("Conflicting id and fdl:id in dataset descriptor")
+        return manifest["id"]
+    return manifest["fdl:id"]
+
+
+def canonical_id(source):
+    """Return a build descriptor without the legacy root alias. Preserve column IDs."""
+    if "fdl:id" not in source:
+        return source
+    package = source | {"id": dataset_id(source)}
+    del package["fdl:id"]
+    return package
 
 
 def paths(commit):
@@ -31,7 +44,7 @@ def paths(commit):
 
 
 def hidden(resource):
-    return bool(resource.get("fdl:hidden", resource.get("hidden")))
+    return bool(resource.get("queria:hidden", resource.get("fdl:hidden", resource.get("hidden"))))
 
 
 def is_table(resource):
