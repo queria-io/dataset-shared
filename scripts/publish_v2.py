@@ -181,6 +181,8 @@ def latest_entry(name, read, *, detached=False, writing=False):
     mixed = release_index.validate_history(listing)
     if writing and mixed:
         raise ValueError("Cannot write mixed history until the writer supports migration")
+    if writing and detached and "fdl:version" in listing["resources"][0]:
+        raise ValueError("Cannot write legacy history without an explicit migration")
     if detached:
         from fdl.versions import Listed
         Listed.read(listing)

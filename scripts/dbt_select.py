@@ -22,13 +22,13 @@ def snapshot(inputs):
     # Raw file hashes cannot detect changes in attached tables. After a miss
     # (including a failed HEAD), never reuse the file-only model selection.
     declaration = Path("scripts/inputs.json")
-    if declaration.is_file():
-        try:
-            if ("upstreams" in json.loads(declaration.read_bytes())
-                    or json.loads(Path("datapackage.json").read_bytes()).get("dependencies")):
-                return None
-        except (ValueError, TypeError, OSError):
+    try:
+        package = json.loads(Path("datapackage.json").read_bytes())
+        if (Path("fdl-lock.json").exists() or package.get("dependencies") or package.get("fdl:dependencies")
+                or (declaration.is_file() and "upstreams" in json.loads(declaration.read_bytes()))):
             return None
+    except (ValueError, TypeError, OSError):
+        return None
     models = sorted(Path("models").rglob("*.sql"))
     names = {path.stem for path in models}
     if len(names) != len(models) or {n for n in names if n.startswith("raw_")} != set(inputs):

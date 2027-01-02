@@ -22,7 +22,8 @@ class PinTest(unittest.TestCase):
         Path("scripts/inputs.json").write_text('{"version":1,"git":true,"https":[]}')
         self.package = {"dependencies": {"e_stat": "queria/e_stat@*"}}
         Path("datapackage.json").write_text(json.dumps(self.package))
-        self.manifest = json.dumps({"name": "e_stat", "fdl:commit": B, "fdl:ducklakeCatalog": {
+        self.manifest = json.dumps({"name": "e_stat", "fdl:id": A, "fdl:commit": B, "fdl:ducklakeCatalog": {
+            "dataPath": pins.BASE + "e_stat/tables/",
             "path": f"commits/{A}.db", "hash": pins.digest(b"db"), "bytes": 2}}).encode()
         self.item = {"fdl:version": "1.11.0", "fdl:commit": B, "path": f"commits/{B}.json",
                      "hash": pins.digest(self.manifest)}
@@ -37,7 +38,7 @@ class PinTest(unittest.TestCase):
 
     def prepare(self):
         pins.prepare()
-        self.entry = self.selected["e_stat"] | {"url": pins.BASE + "e_stat/"}
+        self.entry = self.selected["e_stat"] | {"id": A, "url": pins.BASE + "e_stat/"}
         Path("fdl-lock.json").write_text(json.dumps({"dependencies": {"e_stat": self.entry}}))
 
     def test_lock_and_reused_catalog(self):
@@ -49,24 +50,61 @@ class PinTest(unittest.TestCase):
         self.assertEqual(self.read.call_args.args[1], f"commits/{A}.db")
         self.assertEqual((pins.folder() / "e_stat/datapackage.json").read_bytes(), self.manifest)
         self.assertEqual((pins.folder() / "e_stat/metadata.db").read_bytes(), b"db")
+        (pins.folder() / "e_stat/metadata.db").write_bytes(b"xx")
+        with self.assertRaisesRegex(ValueError, "materialized catalog mismatch"):
+            pins.check_lock(Path("."), materialized=True)
 
     def test_named_versions_do_not_trust_unpinned_writer_records(self):
         manifest = json.dumps({"name": "e_stat", "fdl:commit": B, "id": A}).encode()
         entry = {"name": "1.11.0", "fdl:commit": B, "path": f"datapackage-{B}.json", "hash": pins.digest(manifest)}
         index = {"name": "e_stat", "id": A, "resources": [entry]}
         self.read.return_value = json.dumps(index).encode()
-        self.selected = pins.resolve(1)
-        self.assertEqual(self.selected["e_stat"]["version"], "1.11.0")
-        self.prepare()
-        self.read.reset_mock()
-        self.read.return_value = manifest
-        with self.assertRaisesRegex(ValueError, "pinned Iceberg"):
-            pins.materialize()
-        self.assertEqual(self.read.call_count, 1)
-        self.assertEqual(self.read.call_args.args[1], entry["path"])
+        self.assertEqual(pins.choose("e_stat", self.read.return_value)["version"], "1.11.0")
+        for action in (lambda: pins.resolve(1), pins.prepare):
+            with self.assertRaisesRegex(ValueError, "pinned Iceberg"):
+                action()
+        self.assertFalse(pins.folder().exists())
         index["resources"].append(self.item)
         with self.assertRaisesRegex(ValueError, "mixed"):
             pins.choose("e_stat", json.dumps(index))
+
+    def test_repository_lock_is_never_advanced_or_rewritten(self):
+        lock = Path("fdl-lock.json")
+        entry = self.selected["e_stat"] | {"id": A, "url": pins.BASE + "e_stat/"}
+        for key, value in (("commit", A), ("path", f"commits/{A}.json"), ("version", "1.0.0"),
+                           ("catalog", pins.BASE + "e_stat/rest/" + A)):
+            original = json.dumps({"lockfileVersion": 1, "dependencies": {"e_stat": entry | {key: value}}})
+            lock.write_text(original)
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "lock mismatch"):
+                pins.prepare()
+            self.assertEqual(lock.read_text(), original)
+        self.assertFalse(pins.folder().exists())
+
+    def test_pathless_lock_and_legacy_manifest_identity(self):
+        self.prepare()
+        del self.entry["path"]
+        path = Path("fdl-lock.json")
+        path.write_text(json.dumps({"lockfileVersion": 2, "dependencies": {"e_stat": self.entry}}))
+        self.read.side_effect = [self.manifest, b"db"]
+        pins.materialize()
+        pins.check_lock(Path("."), materialized=True)
+        self.entry["id"] = B
+        path.write_text(json.dumps({"lockfileVersion": 2, "dependencies": {"e_stat": self.entry}}))
+        with self.assertRaisesRegex(ValueError, "materialized input mismatch"):
+            pins.check_lock(Path("."), materialized=True)
+
+    def test_catalog_location_checked_before_download(self):
+        self.prepare()
+        for change in ({"path": "commits/" + "-" * 36 + ".db"}, {"dataPath": pins.BASE + "other/tables/"},
+                       {"bytes": True}):
+            manifest = json.loads(self.manifest)
+            manifest["fdl:ducklakeCatalog"].update(change)
+            self.read.return_value = json.dumps(manifest).encode()
+            self.entry["hash"] = pins.digest(self.read.return_value)
+            with patch.object(pins, "check_lock", return_value={"e_stat": self.entry}):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "invalid catalog"):
+                    pins.materialize()
+            self.assertEqual(self.read.call_args.args[1], self.item["path"])
 
     def test_race(self):
         os.environ["FDL_SELECTED_INPUTS"] = json.dumps({"e_stat": {"commit": A}})

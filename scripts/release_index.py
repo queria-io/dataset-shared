@@ -26,10 +26,12 @@ def inactive(entry):
 
 
 def check_status(entry):
-    if "fdl:expired" in entry:
-        value = entry["fdl:expired"]
+    for key in ("fdl:expired", "fdl:published"):
+        if key not in entry:
+            continue
+        value = entry[key]
         if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value):
-            raise ValueError("Invalid expiration timestamp")
+            raise ValueError(f"Invalid {key} timestamp")
         datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
     if "fdl:withdrawn" in entry:
         reason = entry["fdl:withdrawn"]
@@ -52,8 +54,13 @@ def validate_history(listing):
     commits = set()
     mixed = any("fdl:version" in row for row in rows) and any("fdl:version" not in row for row in rows)
     identity = listing.get("id")
-    if mixed and (not isinstance(identity, str) or str(UUID(identity)) != identity):
-        raise ValueError("Missing or invalid dataset ID in mixed version index")
+    if mixed and (
+        listing.get("profile") != "data-package-catalog"
+        or listing.get("$schema") != "https://fdl.queria.io/schemas/v2/catalog.json"
+        or not isinstance(listing.get("name"), str) or not listing["name"]
+        or not isinstance(identity, str) or str(UUID(identity)) != identity
+    ):
+        raise ValueError("Invalid mixed version index identity or schema")
     highest_old = previous = None
     for row in rows:
         check_status(row)
@@ -86,6 +93,8 @@ def validate_history(listing):
             if commit in commits:
                 raise ValueError("Duplicate commit")
             commits.add(commit)
+            if "fdl:catalog" in row and (not legacy or row["fdl:catalog"] != f"catalog/{commit}/"):
+                raise ValueError("Invalid fdl:catalog")
             if row.get("path") != f"datapackage-{commit}.json" and not (
                 legacy and row.get("path") == f"commits/{commit}.json"
             ):

@@ -142,6 +142,7 @@ def lock_dependencies(host):
 
 
 def start():
+    pinned_inputs.guard_repository_lock()
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     host = Host(name)
     tables = (SOURCE / "tables").resolve()
@@ -399,7 +400,7 @@ def publish(message, since, meta_only):
         (SOURCE / "data/assets").symlink_to(assets.resolve())
 
     if (pinned_inputs.folder() / "selection.json").is_file():
-        pinned_inputs.check_lock(SOURCE)
+        pinned_inputs.check_lock(SOURCE, materialized=True)
     host.fdl("commit", *(["--profile"] if DETACHED else []), "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
     check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read, host.url, declared=given)

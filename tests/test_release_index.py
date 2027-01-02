@@ -36,7 +36,8 @@ class HistoryTest(unittest.TestCase):
         self.old, self.old_raw = release(2, "1.2.1", True)
         self.current, self.raw = release(3, "2.0.0")
         self.rows = [self.first, self.old, self.current]
-        self.listing = {"name": "demo", "id": ID, "resources": self.rows}
+        self.listing = {"name": "demo", "id": ID, "resources": self.rows,
+                        "profile": "data-package-catalog", "$schema": "https://fdl.queria.io/schemas/v2/catalog.json"}
 
     def test_same_url_retains_pins_and_selects_the_new_major(self):
         raw = json.dumps(self.listing).encode()
@@ -84,6 +85,20 @@ class HistoryTest(unittest.TestCase):
                 pinned_inputs.choose("demo", json.dumps(history), self.old["fdl:commit"])
             self.assertEqual(pinned_inputs.choose("demo", json.dumps(history))["version"], "2.0.0")
 
+    def test_mixed_index_contract_even_for_old_pins(self):
+        for key in ("profile", "$schema", "name"):
+            missing = self.listing.copy()
+            del missing[key]
+            for invalid in (missing, self.listing | {key: ""}):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    release_index.validate_history(invalid)
+        self.current["fdl:published"] = "2027-02-28T00:00:00Z"
+        self.assertTrue(release_index.validate_history(self.listing))
+        for value in (None, False, "2027-02-29T00:00:00Z", "2027-01-01", "2027-01-01T25:00:00Z"):
+            self.current["fdl:published"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                pinned_inputs.choose("demo", json.dumps(self.listing), self.old["fdl:commit"])
+
     def test_invalid_transition_not_hidden_by_pin(self):
         later, _ = release(4, "2.1.1")
         previous, _ = release(5, "2.0.1")
@@ -97,6 +112,9 @@ class HistoryTest(unittest.TestCase):
             [self.old, self.current | {"path": "commits/" + self.current["fdl:commit"] + ".json"}],
             [self.old, self.current | {"fdl:commit": self.old["fdl:commit"]}],
             [self.old, self.current | {"fdl:withdrawn": True}],
+            [self.old, self.current | {"fdl:catalog": "catalog/"}],
+            [self.old | {"fdl:catalog": "catalog/"}, self.current],
+            [self.old | {"fdl:published": False}, self.current],
             [self.old | {"fdl:expiring": True}, self.current],
             [self.old, self.current | {"hash": "bad"}],
             [self.old | {"name": "1.2.2"}, self.current],

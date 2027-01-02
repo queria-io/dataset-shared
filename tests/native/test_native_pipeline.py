@@ -80,13 +80,26 @@ with duckdb.connect() as db:
         self.store.mkdir()
         index = self.store / "datapackage.json"
         original = json.loads((self.dataset / "datapackage.json").read_bytes())
-        index.write_text(json.dumps(original | {"resources": [{"fdl:version": "1.2.1"}]}))
+        commit = "01912345-6789-7890-aaaa-012345678901"
+        old = {"fdl:version": "1.2.1", "fdl:commit": commit, "path": f"commits/{commit}.json",
+               "hash": "sha256:" + "a" * 64}
+        index.write_text(json.dumps(original | {"resources": [old]}))
         before = index.read_bytes()
         run = self.build(3)
         self.assertNotEqual(run.returncode, 0)
-        self.assertIn("unsupported version property fdl:version", run.stderr)
+        self.assertIn("Cannot write legacy history", run.stderr)
         self.assertEqual(index.read_bytes(), before)
         self.assertEqual(list(self.store.iterdir()), [index])
+
+    def test_untracked_input_in_repository_lock_stops_before_resolution(self):
+        lock = self.dataset / "fdl-lock.json"
+        original = json.dumps({"lockfileVersion": 1, "dependencies": {"demo": {"version": "1.0.0"}}})
+        lock.write_text(original)
+        run = self.build(3)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("repository lock requires matching verified inputs", run.stderr)
+        self.assertEqual(lock.read_text(), original)
+        self.assertFalse(self.store.exists())
 
     def test_dependency_lock_uses_the_selected_wheel(self):
         from fdl import fetch

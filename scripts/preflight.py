@@ -25,6 +25,8 @@ def git(*args):
 
 
 def fingerprint(repo, name, wheel):
+    if Path("fdl-lock.json").exists():
+        return None
     expected = GENERATORS.get((repo, name))
     if not expected or not wheel or git("hash-object", "main.py") != expected:
         return None
