@@ -2,6 +2,7 @@
 # Install the release selected by fdl_versions.py without changing the build CLI.
 set -euo pipefail
 dir="$RUNNER_TEMP/fdl-v2"
+if [[ "${FDL_MIGRATION_INSTALL:-}" == 1 ]]; then dir="$RUNNER_TEMP/fdl-migrated"; fi
 mkdir "$dir"
 case "${FDL_ARTIFACT:-tar}" in
   tar) name=fdl-x86_64-unknown-linux-gnu.tar.gz ;;

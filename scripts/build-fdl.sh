@@ -72,6 +72,15 @@ if [ "$#" -eq 0 ]; then
     set -- python main.py
 fi
 
+# Each directory runs in its own process. Never change another target's writer.
+if [[ "${FDL_MIGRATION_MAP:-}" == 1 ]]; then
+    registered="$(python3 -S "$(dirname "$0")/migrated_targets.py" select)"
+    if [[ -n "$registered" ]]; then
+        export FDL_MIGRATED_ID="$registered" FDL_V2="${FDL_MIGRATION_CLI:?Missing migrated writer}"
+        unset FDL_CREATE
+    fi
+fi
+
 # A dataset described by datapackage.json and *.fdl.yml is published as FDL v2 only.
 if [ ! -f tabledoc.yml ] && [ -f datapackage.json ]; then
     status=0

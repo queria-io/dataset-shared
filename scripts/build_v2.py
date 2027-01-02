@@ -76,7 +76,13 @@ class Host:
         if not found:
             raise ValueError(f"Not a dataset on Queria: {self.url}")
         self.dataset = found[1]
+        if writer_id() and self.dataset != f"queria/{name}":
+            raise ValueError("Migration target differs from the registered dataset")
         auth = publish_v2.credentials(self.dataset)
+        if writer_id():
+            if auth.get("fdl_id") and auth["fdl_id"] != writer_id():
+                raise ValueError("Migration ID differs from host credentials")
+            self.read_remote = publish_v2.storage(auth)[0]
         self.store = auth["store"]
         self.config = tempfile.TemporaryDirectory()
         self.settings = publish_v2.aws(Path(self.config.name), self.dataset, auth)
@@ -87,6 +93,8 @@ class Host:
         if self.folder:
             path = self.folder / key
             return path.read_bytes() if path.is_file() else None
+        if writer_id():
+            return self.read_remote(key)
         read, *_ = publish_v2.storage(publish_v2.credentials(self.dataset))
         return read(key)
 
@@ -172,7 +180,6 @@ def migration_source(host, name):
     registered = writer_id()
     expected = os.environ["FDL_MIGRATION_SHA256"]
     from fdl import migration, versions
-    from fdl.store import Store
 
     if manifests.dataset_id(json.loads(Path("datapackage.json").read_bytes())) != registered:
         raise ValueError("Migration ID differs from the dataset declaration")
@@ -181,7 +188,7 @@ def migration_source(host, name):
         raise ValueError("Migration index SHA-256 mismatch")
     listing = versions.parse_list(raw)
     release_index.validate_history(listing)
-    store = Store.open(SOURCE, host.store)
+    store = publish_v2.ReadOnlyStore(host.read)
     listed = migration.verify(store, listing, {"name": name, "id": registered})
     current = versions.Listed.latest(listed)
     return current.verified(host.read(current.path))
@@ -209,7 +216,7 @@ def start():
     upstreams.pin(lambda: lock_dependencies(host), path, candidates, lock=True)
     if migration_source(host, name) is not None:
         build.start(WORKING, data=tables, published=host.data + "tables/", source=None)
-        print("rebuilding the full snapshot for an explicit local migration")
+        print("rebuilding the full snapshot for an explicit migration")
         return
     entry, parent = publish_v2.restore_latest(SOURCE, name, host.read, detached=DETACHED, migrated_id=writer_id())
     fetched = None
@@ -531,7 +538,7 @@ def main():
             parser.error("Migration requires the new CLI, FDL_MIGRATED_ID and no FDL_CREATE")
         if manifests.dataset_id(json.loads(Path("datapackage.json").read_bytes())) != writer_id():
             parser.error("Migration ID differs from the dataset declaration")
-    if DETACHED and not os.environ.get("FDL_V2_STORE"):
+    if DETACHED and not os.environ.get("FDL_V2_STORE") and not writer_id():
         parser.error("This CLI requires an isolated local FDL_V2_STORE")
     os.environ["FDL_NATIVE_BUILD"] = "1"
     if args.command == "migrate":

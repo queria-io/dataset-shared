@@ -3,8 +3,10 @@
   "python_wheels": {
     "0.52.0": "2c8d827d9eda911a6e3a3088ab4ae33333e3f6f3f9c5cb1d5e1a35f844afa74e",
     "0.53.0": "ff380ab67c24c841745cf2010649de9aa70624ce70c6b96f142a541cf391c7af",
-    "0.55.0": "375418e967ea80dea451e3d9a8e5dd39d29f3636ccd8590e1a81f96caeee309c"
+    "0.55.0": "375418e967ea80dea451e3d9a8e5dd39d29f3636ccd8590e1a81f96caeee309c",
+    "0.56.0": "0de22b8bbdcbed5676ae91bc37b3ee223549208b70aeb1f3fa234b242de2a0c5"
   },
+  "migration": "0.56.0",
   "linux_x86_64": {},
   "default": "0.55.0",
   "candidate": "0.55.0",

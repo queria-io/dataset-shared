@@ -56,9 +56,9 @@ stop_if_superseded() {
 
 unset FDL_DBT_PREPARED FDL_DBT_PENDING
 if [[ -n "${FDL_MIGRATED_ID:-}${FDL_MIGRATION_SHA256+x}" ]]; then
-    if [[ -z "${FDL_V2_STORE:-}" || -z "${FDL_MIGRATED_ID:-}" || -n "${FDL_CREATE:-}" ||
+    if [[ -z "${FDL_MIGRATED_ID:-}" || -n "${FDL_CREATE:-}" ||
           ( -n "${FDL_MIGRATION_SHA256+x}" && ! "$FDL_MIGRATION_SHA256" =~ ^[0-9a-f]{64}$ ) ]]; then
-        echo "Expected local FDL_V2_STORE, FDL_MIGRATED_ID, optional SHA-256 and no FDL_CREATE" >&2
+        echo "Expected FDL_MIGRATED_ID, optional SHA-256 and no FDL_CREATE" >&2
         exit 2
     fi
     "$FDL_V2" host migrate --help >/dev/null
@@ -82,8 +82,8 @@ if ! "$build_python" -I -c 'from fdl.build import start, same_contents, freeze';
     exit 2
 fi
 detached="$("$build_python" -I -c 'from fdl import fetch; print(hasattr(fetch, "recovery_key"))')"
-if [[ -z "${FDL_V2_STORE:-}" && "$detached" == True ]]; then
-    echo "This CLI requires an isolated local FDL_V2_STORE. Remote publishing is disabled." >&2
+if [[ -z "${FDL_V2_STORE:-}" && -z "${FDL_MIGRATED_ID:-}" && "$detached" == True ]]; then
+    echo "This CLI requires an isolated local FDL_V2_STORE. Remote publishing requires FDL_MIGRATED_ID." >&2
     exit 2
 fi
 if [[ "${FDL_ICEBERG_INPUTS:-}" == all ]]; then
