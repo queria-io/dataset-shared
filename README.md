@@ -170,12 +170,22 @@ export FDL_DBT_MANIFEST=target/manifest.json
 export FDL_V2=/absolute/path/to/venv/bin/fdl
 export FDL_V2_STORE=/absolute/path/to/local-copy
 export FDL_REMOTE="file://$FDL_V2_STORE/"
-FDL_MIGRATE_ID="$REGISTERED_ID" FDL_MIGRATE_SHA256="$INDEX_SHA256" scripts/build.sh
+export FDL_MIGRATED_ID="$REGISTERED_ID"
+export FDL_MIGRATION_SHA256="$INDEX_SHA256"
+scripts/build.sh
 ```
 
-このコマンドは検査後にローカルの写しを更新します。既存の表をすべて再構築し、旧版を親コミットに使いません。旧版にあった表の欠落、登録 ID や一覧の不一致、旧記録の欠落があれば停止します。初回の指定がない通常ビルドが旧形式の一覧を自動移行することはありません。
+この段階では保存先を更新しません。既存の表をすべて再構築し、旧版を親コミットに使いません。旧版にあった表の欠落、登録 ID や一覧の不一致、旧記録の欠落があれば停止します。初回の指定がない通常ビルドが旧形式の一覧を自動移行することはありません。
 
-次のビルドでは移行用の変数を外し、同じ `FDL_V2_STORE` で `scripts/build.sh` を実行します。復旧情報・履歴・有効な目録を照合して最新版から再開します。入力や説明が変わらなければ版番号を維持します。途中で中断した場合は失敗時に表示される一時プロジェクトを保存し、同じ HEAD と初回の ID・SHA-256 で CLI の `host migrate` を再実行してください。すでに版を予約している場合は `host repair` で復旧できます。別の書き手と同時に実行しないでください。
+表示された FDL_SOURCE の内容と HEAD を確認し、反映するときだけ次を実行します。作業ディレクトリはデータセットのルートです。
+
+```bash
+export FDL_SOURCE=/absolute/path/to/prepared-project
+"$(dirname "$FDL_V2")/python" -Es shared/scripts/build_v2.py migrate --commit "$REVIEWED_HEAD" --yes
+unset FDL_SOURCE FDL_MIGRATION_SHA256
+```
+
+次のビルドでは登録 ID だけを移行の指定として残し、同じ `FDL_V2_STORE` で `scripts/build.sh` を実行します。復旧情報・履歴・有効な目録を照合して最新版から再開します。入力や説明が変わらなければ版番号を維持します。途中で中断した場合は失敗時に表示される一時プロジェクトを保存し、同じ HEAD と初回の ID・SHA-256 で 上記の `migrate` を再実行してください。すでに版を予約している場合は `host repair` で復旧できます。別の書き手と同時に実行しないでください。
 
 この CLI では共通ビルドが表の表示設定を `queria:hidden`、同じデータセット内の依存先を `queria:dependsOn` に記録します。SQL は明示した場合だけ `queria:sql` に記録します。プロファイルは `--profile` で生成します。dbt からの制約の自動取り込みには対応していないため、指定がある場合は停止します。ステージングへの転送には従来の形式を使ってください。
 

@@ -85,7 +85,7 @@ def matches(name, key, latest):
 
 def main(*, latest=None):
     # An explicit migration always needs a complete local snapshot.
-    if "FDL_MIGRATE_ID" in os.environ or "FDL_MIGRATE_SHA256" in os.environ:
+    if os.getenv("FDL_MIGRATED_ID") or os.getenv("FDL_MIGRATION_SHA256"):
         return
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     if declared_inputs.CONFIG.is_file():

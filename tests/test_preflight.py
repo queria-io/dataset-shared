@@ -33,7 +33,7 @@ class PreflightTest(unittest.TestCase):
             self.assertFalse(probe.matches("calendar", "same", latest))
 
     def test_migration_cannot_skip_a_full_rebuild(self):
-        for key in ("FDL_MIGRATE_ID", "FDL_MIGRATE_SHA256"):
+        for key in ("FDL_MIGRATED_ID", "FDL_MIGRATION_SHA256"):
             with patch.dict(os.environ, {key: "requested"}), patch.object(probe, "fingerprint") as fingerprint:
                 probe.main()
                 fingerprint.assert_not_called()

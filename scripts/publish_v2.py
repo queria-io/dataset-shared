@@ -212,23 +212,27 @@ def verify_migration(read, raw, listing):
         raise ValueError(f"Cannot write mixed history: {error}") from error
 
 
-def latest_entry(name, read, *, detached=False, writing=False, base=None):
+def latest_entry(name, read, *, detached=False, writing=False, base=None, migrated_id=None):
     """The version with the highest number, which readers get. None before the first one."""
     raw = read("datapackage.json")
     if writing and detached and base is not None:
         marker = base / BASE_INDEX
         if marker.exists() and (raw is None or marker.read_text().strip() != hashlib.sha256(raw).hexdigest()):
             raise RuntimeError("Published versions changed during build")
-    return index_entry(name, read, raw, detached=detached, writing=writing, base=base)
+    return index_entry(name, read, raw, detached=detached, writing=writing, base=base, migrated_id=migrated_id)
 
 
-def index_entry(name, read, raw, *, detached, writing, base=None):
+def index_entry(name, read, raw, *, detached, writing, base=None, migrated_id=None):
+    if raw is None and migrated_id:
+        raise ValueError("Missing migrated history")
     if raw is None:
         return None
     listing = json.loads(raw)
     if listing["name"] != name or not listing["resources"]:
         raise ValueError(f"Expected published versions of {name}")
     mixed = release_index.validate_history(listing)
+    if writing and migrated_id is not None and (bool(migrated_id) != mixed or (mixed and listing.get("id") != migrated_id)):
+        raise ValueError("Expected mixed history matching FDL_MIGRATED_ID")
     if writing and mixed:
         if not detached:
             raise ValueError("Cannot write mixed history with a legacy writer")
@@ -269,13 +273,13 @@ def read_manifest(name, entry, read):
     return manifest, raw
 
 
-def restore_latest(root, name, read, *, detached=False):
+def restore_latest(root, name, read, *, detached=False, migrated_id=None):
     """Make the latest version the last commit here, which is pushed and published
     again if there is nothing to commit.
 
     Returns its entry in the list and its manifest, both None before the first version."""
     index = read("datapackage.json")
-    entry = index_entry(name, read, index, detached=detached, writing=True)
+    entry = index_entry(name, read, index, detached=detached, writing=True, migrated_id=migrated_id)
     if entry is None:
         return None, None
     manifest, raw = read_manifest(name, entry, read)

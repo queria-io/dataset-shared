@@ -82,7 +82,7 @@ if [ ! -f tabledoc.yml ] && [ -f datapackage.json ]; then
     exit "$status"
 fi
 
-if [[ -n "${FDL_MIGRATE_ID+x}${FDL_MIGRATE_SHA256+x}" ]]; then
+if [[ -n "${FDL_MIGRATED_ID:-}${FDL_MIGRATION_SHA256:-}" ]]; then
     echo "Migration requires a native datapackage.json build without tabledoc.yml" >&2
     exit 2
 fi

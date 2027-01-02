@@ -96,7 +96,12 @@ with duckdb.connect() as db:
         from importlib.util import find_spec
         if not find_spec("fdl.migration"):
             self.skipTest("requires host migrate")
-        identifier = json.loads((self.dataset / "datapackage.json").read_bytes())["id"]
+        package = self.dataset / "datapackage.json"
+        identity = json.loads(package.read_bytes())
+        identifier = identity["id"]
+        model = self.dataset / "sales.ossie.yaml"
+        model.write_text("name: sales\n")
+        package.write_text(json.dumps(identity | {"resources": [{"name": "metrics", "path": model.name}]}))
         commit = "01912345-6789-7890-aaaa-012345678901"
         (self.store / "commits").mkdir(parents=True)
         (self.store / "releases").mkdir()
@@ -110,13 +115,13 @@ with duckdb.connect() as db:
                "hash": "sha256:" + hashlib.sha256(raw).hexdigest()}
         index = self.store / "datapackage.json"
         index.write_text(json.dumps({"name": "demo", "profile": "data-package-catalog", "resources": [row]}))
-        options = {"FDL_MIGRATE_ID": identifier, "FDL_MIGRATE_SHA256": hashlib.sha256(index.read_bytes()).hexdigest()}
+        options = {"FDL_MIGRATED_ID": identifier, "FDL_MIGRATION_SHA256": hashlib.sha256(index.read_bytes()).hexdigest()}
 
         def files():
             return {p: p.read_bytes() for p in self.store.rglob("*") if p.is_file()}
 
-        for changes, error in [({"FDL_MIGRATE_ID": commit}, "Migration ID"),
-                               ({"FDL_MIGRATE_SHA256": "0" * 64}, "SHA-256 mismatch"),
+        for changes, error in [({"FDL_MIGRATED_ID": commit}, "Migration ID"),
+                               ({"FDL_MIGRATION_SHA256": "0" * 64}, "SHA-256 mismatch"),
                                ({}, "missing releases/")]:
             before = files()
             run = self.build(3, **(options | changes))
@@ -133,19 +138,46 @@ with duckdb.connect() as db:
         self.assertIn("Incomplete migration snapshot", run.stderr)
         self.assertEqual(files(), before)
         loader.write_text(original)
-        for rows, expected in [(3, ["2.0.0"]), (3, ["2.0.0"]), (5, ["2.0.0", "2.0.1"])]:
-            run = self.build(rows, **options)
+        run = self.build(3, **options)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(files(), before)
+        source = Path(run.stdout.split("FDL_SOURCE=")[-1].splitlines()[0])
+        head = (source / ".fdl/HEAD").read_text().strip()
+
+        def apply(ref, **changes):
+            return subprocess.run([sys.executable, "-Es", SCRIPTS / "build_v2.py", "migrate", "--yes", "--commit", ref],
+                                  cwd=self.dataset, env=self.env | options | {"FDL_SOURCE": str(source)} | changes,
+                                  capture_output=True, text=True, timeout=90)
+
+        self.assertIn("prepared HEAD", apply(commit).stderr)
+        self.assertIn("parameters changed", apply(head, FDL_MIGRATION_SHA256="0" * 64).stderr)
+        self.assertEqual(files(), before)
+        for _ in range(2):
+            run = apply(head)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        first = json.loads(index.read_bytes())["resources"]
+        manifest = json.loads((self.store / first[-1]["path"]).read_bytes())
+        self.assertIn("metrics", [r["name"] for r in manifest["resources"]])
+        checkpoint = self.store / "commits/legacy.json"
+        saved = checkpoint.read_bytes()
+        checkpoint.unlink()
+        self.assertNotEqual(self.build(4, FDL_MIGRATED_ID=identifier).returncode, 0)
+        checkpoint.write_bytes(saved)
+        self.assertIn("FDL_MIGRATED_ID", self.build(3).stderr)
+        for rows, expected in [(3, ["2.0.0"]), (5, ["2.0.0", "2.0.1"])]:
+            run = self.build(rows, FDL_MIGRATED_ID=identifier)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             listing = json.loads(index.read_bytes())
             self.assertEqual(listing["id"], identifier)
             self.assertEqual(listing["resources"][0], row)
+            self.assertEqual(listing["resources"][:2], first)
             self.assertEqual([r["name"] for r in listing["resources"][1:]], expected)
             for p, content in before.items():
                 if p != index:
                     self.assertEqual(p.read_bytes(), content)
-            options = {}
         current = files()
-        run = self.build(5, FDL_MIGRATE_ID=identifier, FDL_MIGRATE_SHA256=hashlib.sha256(index.read_bytes()).hexdigest())
+        self.assertIn("no longer the latest", apply(head).stderr)
+        run = self.build(5, FDL_MIGRATED_ID=identifier, FDL_MIGRATION_SHA256=hashlib.sha256(index.read_bytes()).hexdigest())
         self.assertNotEqual(run.returncode, 0)
         self.assertEqual(files(), current)
 

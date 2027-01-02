@@ -142,14 +142,30 @@ def lock_dependencies(host):
     host.fdl(upstreams.install_command(binary()) if DETACHED else "lock")
 
 
+def writer_id():
+    return os.environ.get("FDL_MIGRATED_ID", "")
+
+
+def preparing():
+    return bool(os.environ.get("FDL_MIGRATION_SHA256"))
+
+
+def migration_args():
+    return ["host", "migrate", "--to", HOST, "--id", writer_id(),
+            "--index-sha256", os.environ["FDL_MIGRATION_SHA256"]]
+
+
+def review(commit):
+    manifest = SOURCE / ".fdl/commits" / commit / "datapackage.json"
+    return {"commit": commit, "args": migration_args(), "manifest": hashlib.sha256(manifest.read_bytes()).hexdigest()}
+
+
 def migration_source(host, name):
     """Validate the legacy host, but never restore a legacy parent into the new project."""
-    registered = os.environ.get("FDL_MIGRATE_ID")
-    expected = os.environ.get("FDL_MIGRATE_SHA256")
-    if registered is None and expected is None:
+    if not preparing():
         return None
-    if not DETACHED or not host.folder or not registered or not expected:
-        raise ValueError("Migration requires the new CLI, a local store, FDL_MIGRATE_ID and FDL_MIGRATE_SHA256")
+    registered = writer_id()
+    expected = os.environ["FDL_MIGRATION_SHA256"]
     from fdl import migration, versions
     from fdl.store import Store
 
@@ -190,7 +206,7 @@ def start():
         build.start(WORKING, data=tables, published=host.data + "tables/", source=None)
         print("rebuilding the full snapshot for an explicit local migration")
         return
-    entry, parent = publish_v2.restore_latest(SOURCE, name, host.read, detached=DETACHED)
+    entry, parent = publish_v2.restore_latest(SOURCE, name, host.read, detached=DETACHED, migrated_id=writer_id())
     fetched = None
     if entry is not None:
         host.fdl("ducklake", "fetch", "--to", HOST, entry["fdl:commit"])
@@ -390,7 +406,7 @@ def publish(message, since, meta_only):
     def check_base():
         if legacy is not None:
             return  # host migrate checks the exact index digest under the write lock.
-        entry = publish_v2.latest_entry(name, host.read, detached=DETACHED, writing=True, base=SOURCE)
+        entry = publish_v2.latest_entry(name, host.read, detached=DETACHED, writing=True, base=SOURCE, migrated_id=writer_id())
         if (entry or {}).get("fdl:commit") != (parent or {}).get("fdl:commit"):
             raise RuntimeError("Published versions changed during build")
 
@@ -456,15 +472,38 @@ def publish(message, since, meta_only):
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
     check(SOURCE / ".fdl/commits" / commit, legacy or parent, meta_only, python, host.read, host.url, declared=given)
     if legacy is not None:
-        args = ("host", "migrate", "--to", HOST, "--id", os.environ["FDL_MIGRATE_ID"],
-                "--index-sha256", os.environ["FDL_MIGRATE_SHA256"])
-        host.fdl(*args)
-        host.fdl(*args, "--yes")
+        host.fdl(*migration_args())
+        (SOURCE / ".fdl/migration-check.json").write_text(json.dumps(review(commit)))
+        print(f"Prepared migration commit {commit}")
         return
     check_base()
     host.fdl("push", "--to", HOST, commit)
     check_base()
     host.fdl("publish", "--to", HOST, commit)
+    if host.dataset:
+        publish_v2.show(host.dataset, commit)
+
+
+def apply_migration(commit):
+    """Publish only a reviewed snapshot. A retry must not move Queria back to an older release."""
+    name = json.loads(Path("datapackage.json").read_bytes())["name"]
+    host = Host(name)
+    if not preparing() or manifests.dataset_id(json.loads(Path("datapackage.json").read_bytes())) != writer_id() or not DETACHED:
+        raise ValueError("Expected a migration digest, registered ID and migration-capable CLI")
+    if not os.environ.get("FDL_SOURCE") or (SOURCE / ".fdl/HEAD").read_text().strip() != commit:
+        raise ValueError("Review the prepared HEAD first")
+    config = json.loads((SOURCE / ".fdl/config.json").read_bytes())
+    if config["hosts"] != {HOST: {"url": host.url, "store": host.store}}:
+        raise ValueError("Migration target changed")
+    package = json.loads((SOURCE / "datapackage.json").read_bytes())
+    if package["name"] != name or package["id"] != writer_id():
+        raise ValueError("Migration identity changed")
+    if json.loads((SOURCE / ".fdl/migration-check.json").read_bytes()) != review(commit):
+        raise ValueError("Migration parameters changed since inspection")
+    host.fdl(*migration_args(), "--yes")
+    latest = publish_v2.latest_entry(name, host.read, detached=True, writing=True, migrated_id=writer_id())
+    if latest["fdl:commit"] != commit:
+        raise RuntimeError("Migration commit is no longer the latest version")
     if host.dataset:
         publish_v2.show(host.dataset, commit)
 
@@ -478,11 +517,21 @@ def main():
     data = made.add_mutually_exclusive_group(required=True)
     data.add_argument("--since", type=int)
     data.add_argument("--meta-only", action="store_true")
+    migrate = commands.add_parser("migrate")
+    migrate.add_argument("--commit", required=True)
+    migrate.add_argument("--yes", action="store_true", required=True)
     args = parser.parse_args()
+    if writer_id() or preparing():
+        if not DETACHED or not writer_id() or os.environ.get("FDL_CREATE"):
+            parser.error("Migration requires the new CLI, FDL_MIGRATED_ID and no FDL_CREATE")
+        if manifests.dataset_id(json.loads(Path("datapackage.json").read_bytes())) != writer_id():
+            parser.error("Migration ID differs from the dataset declaration")
     if DETACHED and not os.environ.get("FDL_V2_STORE"):
         parser.error("This CLI requires an isolated local FDL_V2_STORE")
     os.environ["FDL_NATIVE_BUILD"] = "1"
-    if args.command == "start":
+    if args.command == "migrate":
+        apply_migration(args.commit)
+    elif args.command == "start":
         start()
     else:
         publish(args.message, args.since, args.meta_only)

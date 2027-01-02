@@ -55,9 +55,10 @@ stop_if_superseded() {
 }
 
 unset FDL_DBT_PREPARED FDL_DBT_PENDING
-if [[ -n "${FDL_MIGRATE_ID+x}${FDL_MIGRATE_SHA256+x}" ]]; then
-    if [[ -z "${FDL_V2_STORE:-}" || -z "${FDL_MIGRATE_ID:-}" || ! "${FDL_MIGRATE_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
-        echo "Specify a local FDL_V2_STORE, FDL_MIGRATE_ID and FDL_MIGRATE_SHA256 together" >&2
+if [[ -n "${FDL_MIGRATED_ID:-}${FDL_MIGRATION_SHA256+x}" ]]; then
+    if [[ -z "${FDL_V2_STORE:-}" || -z "${FDL_MIGRATED_ID:-}" || -n "${FDL_CREATE:-}" ||
+          ( -n "${FDL_MIGRATION_SHA256+x}" && ! "$FDL_MIGRATION_SHA256" =~ ^[0-9a-f]{64}$ ) ]]; then
+        echo "Expected local FDL_V2_STORE, FDL_MIGRATED_ID, optional SHA-256 and no FDL_CREATE" >&2
         exit 2
     fi
     "$FDL_V2" host migrate --help >/dev/null
@@ -200,7 +201,7 @@ commit_message() {
 
 # A push that changed only the description or .github/ since the last build publishes the
 # new description on the data of the latest version (scripts/built_from.py).
-if [ -z "${FDL_MIGRATE_ID:-}" ] && [ ! -f .fdl/input-catalogs/selection.json ] && [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
+if [ -z "${FDL_MIGRATED_ID:-}" ] && [ ! -f .fdl/input-catalogs/selection.json ] && [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
     echo "only the description or .github/ changed since the last build: not running the build"
     rm -f target/manifest.json
     if { [ ! -f dbt_project.yml ] || { uv run dbt deps --quiet && uv run dbt parse --quiet; }; } &&
@@ -212,6 +213,11 @@ if [ -z "${FDL_MIGRATE_ID:-}" ] && [ ! -f .fdl/input-catalogs/selection.json ] &
 fi
 build "$@"
 v2 publish --since "$before" -m "$(commit_message build "$(shared built_from.py trailer)")"
+if [[ -n "${FDL_MIGRATION_SHA256:-}" ]]; then
+    trap - EXIT
+    echo "FDL_SOURCE=$FDL_SOURCE"
+    exit 0
+fi
 if [ -n "${FDL_DBT_STATE_DIR:-}" ]; then
     python3 "$here/dbt_select.py" || echo "::warning::could not cache dbt inputs"
 fi
