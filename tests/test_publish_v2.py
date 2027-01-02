@@ -160,6 +160,29 @@ class PublishTest(unittest.TestCase):
         sent = json.loads(opened.call_args.args[0].data)
         self.assertEqual(sent, {"version_id": "version", "catalog_format": "ducklake"})
 
+    def test_queria_is_told_again_after_a_server_error(self):
+        def error(code):
+            return publish_v2.HTTPError("", code, "", {}, io.BytesIO(b"error code: 1102"))
+
+        with (
+            patch.object(publish_v2, "in_actions", return_value=False),
+            patch.object(publish_v2, "local_token", return_value="login"),
+            patch.object(publish_v2, "urlopen") as opened,
+            patch.object(publish_v2.time, "sleep") as sleep,
+        ):
+            opened.side_effect = [error(503), io.BytesIO(b"{}")]
+            publish_v2.show("queria/shop", PARENT)
+            self.assertEqual(opened.call_count, 2)
+            opened.side_effect = [error(503) for _ in range(3)]
+            with self.assertRaisesRegex(RuntimeError, "503 error code: 1102"):
+                publish_v2.show("queria/shop", PARENT)
+            self.assertEqual(sleep.call_args_list, [call(10), call(10), call(30)])
+            opened.reset_mock()
+            opened.side_effect = [error(409)]
+            with self.assertRaisesRegex(RuntimeError, "409"):
+                publish_v2.show("queria/shop", PARENT)
+            opened.assert_called_once()
+
     def test_queria_shows_the_commit_or_the_build_fails(self):
         with (
             patch.object(publish_v2.queria_token, "_github_oidc_token", return_value="jwt") as oidc,

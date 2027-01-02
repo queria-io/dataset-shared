@@ -115,12 +115,18 @@ def show(dataset, version, **options):
         json.dumps({"version_id": version, **options}).encode(),
         {**bearer(token), "Content-Type": "application/json", "User-Agent": "dataset-shared"},
     )
-    try:
-        with urlopen(request, timeout=120) as answer:
-            warnings = json.load(answer).get("warnings", [])
-    except HTTPError as error:
-        reason = error.read().decode(errors="replace")
-        raise RuntimeError(f"Queria does not show {version}: {error.code} {reason}") from None
+    for wait in (10, 30, None):
+        try:
+            with urlopen(request, timeout=120) as answer:
+                warnings = json.load(answer).get("warnings", [])
+            break
+        except HTTPError as error:
+            reason = error.read().decode(errors="replace")
+            # The files are published already, and sending the same version again is safe.
+            if error.code < 500 or wait is None:
+                raise RuntimeError(f"Queria does not show {version}: {error.code} {reason}") from None
+            print(f"Queria answered {error.code}, retry in {wait}s: {' '.join(reason.split())}", flush=True)
+            time.sleep(wait)
     for warning in warnings:
         # A line break would end the annotation, and the rest could be read as a command.
         line = " ".join(warning.split())
