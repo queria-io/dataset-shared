@@ -157,9 +157,12 @@ def latest_manifest(root, read):
 def v2(root):
     latest, manifest = latest_manifest(root, get)
     commit = latest["fdl:commit"]
-    served = json.loads(get(f"{root}/rest/v1/config"))["overrides"]["prefix"]
-    if served != latest["fdl:commit"]:
-        raise ValueError(f"/rest serves {served}, not the latest version {latest['fdl:commit']}")
+    # Only legacy publications update the unversioned REST alias. New releases
+    # expose the catalog at the exact commit selected from the verified index.
+    if "fdl:version" in latest:
+        served = json.loads(get(f"{root}/rest/v1/config"))["overrides"]["prefix"]
+        if served != commit:
+            raise ValueError(f"/rest serves {served}, not the latest version {commit}")
     with connect() as con:
         con.execute(f"ATTACH '' AS i (TYPE iceberg, ENDPOINT '{root}/rest/{commit}', AUTHORIZATION_TYPE 'none', READ_ONLY)")
         found = tables(con, "i")

@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -47,6 +48,28 @@ class LatestManifestTest(unittest.TestCase):
 
     def test_named_resources(self):
         self.assertEqual(self.load(named=True)[0]["name"], "1.10.0")
+
+    def test_pinned_rest_does_not_require_the_legacy_alias(self):
+        entry, manifest = self.load(named=True)
+        with (
+            patch.object(compare_v2, "latest_manifest", return_value=(entry, manifest)),
+            patch.object(compare_v2, "get", side_effect=AssertionError("unexpected alias lookup")),
+            patch.object(compare_v2, "connect") as connect,
+            patch.object(compare_v2, "tables", return_value={}),
+        ):
+            self.assertEqual(compare_v2.v2(self.root), (f"1.10.0 {self.commit}", {}))
+            query = connect.return_value.__enter__.return_value.execute.call_args.args[0]
+            self.assertIn(f"ENDPOINT '{self.root}/rest/{self.commit}'", query)
+
+    def test_legacy_rest_alias_must_match_the_selected_release(self):
+        entry, manifest = self.load()
+        with (
+            patch.object(compare_v2, "latest_manifest", return_value=(entry, manifest)),
+            patch.object(compare_v2, "get", return_value=b'{"overrides":{"prefix":"stale"}}') as get,
+            self.assertRaisesRegex(ValueError, "/rest serves stale"),
+        ):
+            compare_v2.v2(self.root)
+        get.assert_called_once_with(self.root + "/rest/v1/config")
 
     def test_no_active_version(self):
         with self.assertRaisesRegex(ValueError, "No active"):
