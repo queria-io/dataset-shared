@@ -105,6 +105,35 @@ class IcebergInputs(unittest.TestCase):
                 action()
         self.assertFalse((pins.folder() / "dbt").exists())
 
+    def test_explicit_iceberg_on_a_legacy_pin_requires_a_catalog(self):
+        raw = json.dumps(self.index)
+        self.assertNotIn("iceberg", pins.build_input("demo", raw, OLD))
+        with patch.dict(os.environ, FDL_ICEBERG_INPUTS="all"):
+            with self.assertRaisesRegex(ValueError, "does not advertise"):
+                pins.build_input("demo", raw, OLD)
+            self.old["fdl:catalog"] = f"catalog/{OLD}/"
+            item = pins.build_input("demo", json.dumps(self.index), OLD)
+            self.assertTrue(item["iceberg"])
+            self.assertEqual(item["path"], f"commits/{OLD}.json")
+            self.assertEqual(item["version"], "1.2.1")
+
+    def test_legacy_declarations_cannot_silently_revert_to_ducklake(self):
+        Path("datapackage.json").write_text("{}")
+        Path("scripts/inputs.json").write_text(json.dumps(
+            {"version": 1, "git": True, "https": [], "upstreams": ["queria/demo"]}))
+        with patch.dict(os.environ, FDL_ICEBERG_INPUTS="all"), self.assertRaisesRegex(ValueError, "dependencies"):
+            pins.prepare()
+
+    def test_newer_release_does_not_change_the_running_build(self):
+        pins.prepare()
+        newer = "01912345-6789-7890-aaaa-012345678905"
+        self.index["resources"].append(self.new | {
+            "name": "2.0.1", "fdl:commit": newer, "path": f"datapackage-{newer}.json"})
+        pins.materialize()
+        selected = pins.check_lock(Path("stage"), materialized=True)
+        self.assertEqual(selected["demo"]["commit"], NEW)
+        self.assertNotIn(newer, (pins.folder() / "dbt/profiles.yml").read_text())
+
     def test_changed_release_before_publish(self):
         pins.prepare()
         pins.materialize()

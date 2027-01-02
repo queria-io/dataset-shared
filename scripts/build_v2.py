@@ -24,6 +24,7 @@ Environment:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -141,6 +142,35 @@ def lock_dependencies(host):
     host.fdl(upstreams.install_command(binary()) if DETACHED else "lock")
 
 
+def migration_source(host, name):
+    """Validate the legacy host, but never restore a legacy parent into the new project."""
+    registered = os.environ.get("FDL_MIGRATE_ID")
+    expected = os.environ.get("FDL_MIGRATE_SHA256")
+    if registered is None and expected is None:
+        return None
+    if not DETACHED or not host.folder or not registered or not expected:
+        raise ValueError("Migration requires the new CLI, a local store, FDL_MIGRATE_ID and FDL_MIGRATE_SHA256")
+    from fdl import migration, versions
+    from fdl.store import Store
+
+    if manifests.dataset_id(json.loads(Path("datapackage.json").read_bytes())) != registered:
+        raise ValueError("Migration ID differs from the dataset declaration")
+    raw = host.read("datapackage.json")
+    if not raw or hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("Migration index SHA-256 mismatch")
+    listing = versions.parse_list(raw)
+    release_index.validate_history(listing)
+    store = Store.open(SOURCE, host.store)
+    listed = migration.verify(store, listing, {"name": name, "id": registered})
+    current = versions.Listed.latest(listed)
+    return current.verified(host.read(current.path))
+
+
+def attached(host):
+    profiles = Path(os.environ.get("DBT_PROFILES_DIR") or ".") / "profiles.yml"
+    return upstreams.attached(profiles, host.url)
+
+
 def start():
     pinned_inputs.guard_repository_lock()
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
@@ -152,10 +182,14 @@ def start():
     # Before the build, which reads the versions of now.
     if DETACHED or rdf_metadata.supported(binary()):
         package = rdf_metadata.convert(package, None)
-    candidates = upstreams.attached("profiles.yml", host.url)
+    candidates = attached(host)
     path = SOURCE / "datapackage.json"
     path.write_text(json.dumps(upstreams.for_cli(binary(), package, candidates, detached=DETACHED)))
     upstreams.pin(lambda: lock_dependencies(host), path, candidates, lock=True)
+    if migration_source(host, name) is not None:
+        build.start(WORKING, data=tables, published=host.data + "tables/", source=None)
+        print("rebuilding the full snapshot for an explicit local migration")
+        return
     entry, parent = publish_v2.restore_latest(SOURCE, name, host.read, detached=DETACHED)
     fetched = None
     if entry is not None:
@@ -349,8 +383,14 @@ def publish(message, since, meta_only):
     host = Host(name)
     parent = json.loads(PARENT.read_bytes()) if PARENT.exists() else None
 
+    legacy = migration_source(host, name)
+    if legacy is not None and (parent or meta_only):
+        raise ValueError("Migration requires a fresh full snapshot")
+
     def check_base():
-        entry = publish_v2.latest_entry(name, host.read, detached=DETACHED, writing=True)
+        if legacy is not None:
+            return  # host migrate checks the exact index digest under the write lock.
+        entry = publish_v2.latest_entry(name, host.read, detached=DETACHED, writing=True, base=SOURCE)
         if (entry or {}).get("fdl:commit") != (parent or {}).get("fdl:commit"):
             raise RuntimeError("Published versions changed during build")
 
@@ -362,7 +402,14 @@ def publish(message, since, meta_only):
         names = [r["name"] for r in tables_of(parent)]
     else:
         tables = build.freeze(WORKING, SOURCE / "metadata.db", published=host.data + "tables/")
-        move_mixed(host, tables)
+        if legacy is not None:
+            missing = {table["name"] for table in tables_of(legacy)} - set(tables)
+            if missing:
+                raise ValueError(f"Incomplete migration snapshot, missing tables: {sorted(missing)}")
+            if any(not (SOURCE / "tables" / path).is_file() for files in tables.values() for path in files):
+                raise ValueError("Migration requires local files for every table")
+        else:
+            move_mixed(host, tables)
         names = list(tables)
 
     copy_sources(SOURCE)
@@ -375,8 +422,8 @@ def publish(message, since, meta_only):
         manifest = complete(json.loads(Path(dbt).read_bytes()), published)
         others = upstreams.pinned(SOURCE)
         # A vocabulary pin does not imply a database connection or a table read.
-        attached = upstreams.attached("profiles.yml", host.url)
-        others = {name: url for name, url in others.items() if name in attached}
+        aliases = attached(host)
+        others = {name: url for name, url in others.items() if name in aliases}
         upstreams.add_reads(manifest, others)
         used = upstreams.declare(manifest, others)
         python = python_models(manifest)
@@ -401,9 +448,19 @@ def publish(message, since, meta_only):
 
     if (pinned_inputs.folder() / "selection.json").is_file():
         pinned_inputs.check_lock(SOURCE, materialized=True)
-    host.fdl("commit", *(["--profile"] if DETACHED else []), "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
+    # --to makes the CLI load the latest remote snapshot as a parent. A migration
+    # starts a complete, independent snapshot from local files instead.
+    destination = [] if legacy is not None else ["--to", HOST]
+    host.fdl("commit", *(["--profile"] if DETACHED else []), *destination, "-m", message,
+             *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
-    check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read, host.url, declared=given)
+    check(SOURCE / ".fdl/commits" / commit, legacy or parent, meta_only, python, host.read, host.url, declared=given)
+    if legacy is not None:
+        args = ("host", "migrate", "--to", HOST, "--id", os.environ["FDL_MIGRATE_ID"],
+                "--index-sha256", os.environ["FDL_MIGRATE_SHA256"])
+        host.fdl(*args)
+        host.fdl(*args, "--yes")
+        return
     check_base()
     host.fdl("push", "--to", HOST, commit)
     check_base()

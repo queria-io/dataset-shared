@@ -55,6 +55,15 @@ stop_if_superseded() {
 }
 
 unset FDL_DBT_PREPARED FDL_DBT_PENDING
+if [[ -n "${FDL_MIGRATE_ID+x}${FDL_MIGRATE_SHA256+x}" ]]; then
+    if [[ -z "${FDL_V2_STORE:-}" || -z "${FDL_MIGRATE_ID:-}" || ! "${FDL_MIGRATE_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Specify a local FDL_V2_STORE, FDL_MIGRATE_ID and FDL_MIGRATE_SHA256 together" >&2
+        exit 2
+    fi
+    "$FDL_V2" host migrate --help >/dev/null
+    # Migration needs all tables, even when ordinary runs would skip dbt.
+    unset FDL_DBT_STATE_DIR FDL_INPUT_KEY FDL_INPUT_STATE FDL_SELECT
+fi
 if [[ -n "${FDL_DBT_STATE_DIR:-}" && "${FDL_DBT_PREPARE:-}" == 1 && "$#" == 2 &&
       "$1" == python && "$2" == main.py ]]; then
     pending_dir="$(mktemp -d)"
@@ -75,6 +84,16 @@ detached="$("$build_python" -I -c 'from fdl import fetch; print(hasattr(fetch, "
 if [[ -z "${FDL_V2_STORE:-}" && "$detached" == True ]]; then
     echo "This CLI requires an isolated local FDL_V2_STORE. Remote publishing is disabled." >&2
     exit 2
+fi
+if [[ "${FDL_ICEBERG_INPUTS:-}" == all ]]; then
+    if [[ "$detached" != True || ! -f scripts/inputs.json ]]; then
+        echo "FDL_ICEBERG_INPUTS=all requires the new CLI and scripts/inputs.json" >&2
+        exit 2
+    fi
+elif [[ "$detached" == True ]]; then
+    export FDL_ICEBERG_INPUTS=1
+else
+    unset FDL_ICEBERG_INPUTS
 fi
 version="$("$FDL_V2" --version)"
 stop_if_superseded building
@@ -102,9 +121,12 @@ if [[ -f scripts/inputs.json ]]; then
 fi
 v2 start
 if [[ -f .fdl/input-catalogs/selection.json ]]; then
-    python3 -S "$here/pinned_inputs.py" materialize
+    "$build_python" -Es "$here/pinned_inputs.py" materialize
     export UPSTREAM_CATALOGS="$PWD/.fdl/input-catalogs"
     export FDL_INPUT_MANIFESTS="$UPSTREAM_CATALOGS"
+    if [[ -f "$UPSTREAM_CATALOGS/dbt/profiles.yml" ]]; then
+        export DBT_PROFILES_DIR="$UPSTREAM_CATALOGS/dbt"
+    fi
 fi
 export FDL_WORKING="$PWD/.fdl/work.sqlite"
 export FDL_DATA_PATH="$FDL_SOURCE/tables/"
@@ -178,7 +200,7 @@ commit_message() {
 
 # A push that changed only the description or .github/ since the last build publishes the
 # new description on the data of the latest version (scripts/built_from.py).
-if [ ! -f .fdl/input-catalogs/selection.json ] && [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
+if [ -z "${FDL_MIGRATE_ID:-}" ] && [ ! -f .fdl/input-catalogs/selection.json ] && [ -z "${FDL_DBT_PREPARED:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ] && [ -n "$(shared built_from.py check-v2 .fdl/parent.json)" ]; then
     echo "only the description or .github/ changed since the last build: not running the build"
     rm -f target/manifest.json
     if { [ ! -f dbt_project.yml ] || { uv run dbt deps --quiet && uv run dbt parse --quiet; }; } &&

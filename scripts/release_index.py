@@ -34,6 +34,8 @@ def check_status(entry):
             raise ValueError(f"Invalid {key} timestamp")
         datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
     if "fdl:withdrawn" in entry:
+        if "fdl:expired" in entry:
+            raise ValueError("A release cannot be both withdrawn and expired")
         reason = entry["fdl:withdrawn"]
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("Invalid withdrawal")

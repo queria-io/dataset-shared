@@ -94,12 +94,23 @@ def ducklake_input(name, raw, pin=None):
 
 
 def verify_iceberg(name, item, deadline):
-    if os.getenv("FDL_ICEBERG_INPUTS") != "1":
+    if os.getenv("FDL_ICEBERG_INPUTS") not in ("1", "all"):
         raise ValueError(f"{name}@{item['commit']} requires a pinned Iceberg input")
     # Only a public, fixed REST endpoint. Disallow redirects via Iceberg configuration.
     config = json.loads(fetch(name, f"rest/{item['commit']}/v1/config", deadline, 1 << 20))
     if not isinstance(config, dict) or config.get("defaults", {}) != {} or config.get("overrides", {}) != {}:
         raise ValueError("unexpected Iceberg REST config")
+
+
+def build_input(name, raw, pin, version=None):
+    item = choose(name, raw, pin, version=version)
+    if os.getenv("FDL_ICEBERG_INPUTS") == "all" and not item.get("iceberg"):
+        # For rehearsals against an old release, require an advertised catalog.
+        row = next(row for row in json.loads(raw)["resources"] if row["fdl:commit"] == item["commit"])
+        if row.get("fdl:catalog") != f"catalog/{item['commit']}/":
+            raise ValueError(f"{name} does not advertise a fixed Iceberg catalog")
+        item["iceberg"] = True
+    return item
 
 
 def resolve(deadline):
@@ -108,13 +119,13 @@ def resolve(deadline):
         version = None if requested == "*" else requested
         raw = fetch(name, "datapackage.json", deadline, 2**20)
         if raw is None:
-            if version:
-                raise ValueError("an exact version requires a public version index")
+            if version or os.getenv("FDL_ICEBERG_INPUTS") == "all":
+                raise ValueError("a fixed input requires a public version index")
             # Only Overture Maps still lacks a public version index.
             from declared_inputs import upstream_commit
             return {"commit": upstream_commit("queria/" + name, deadline)}
         pin = os.getenv("FDL_STAGE_E_STAT") if name == "e_stat" and os.getenv("FDL_V2_STORE") else None
-        selected = choose(name, raw, pin, version=version)
+        selected = build_input(name, raw, pin, version=version)
         if selected.get("iceberg"):
             verify_iceberg(name, selected, deadline)
         return selected
@@ -140,6 +151,8 @@ def prepare():
     deps = declarations()
     expected = os.getenv("FDL_SELECTED_INPUTS")
     if not deps:
+        if os.getenv("FDL_ICEBERG_INPUTS") == "all":
+            raise ValueError("Declare Iceberg inputs in dependencies")
         if expected and json.loads(expected):
             raise ValueError("dependencies removed since preflight")
         from declared_inputs import sources, verify_upstreams
@@ -278,7 +291,12 @@ def write_profile(iceberg):
 
 def verify_current(name, item, deadline):
     raw = fetch(name, "datapackage.json", deadline, 2**20)
-    if raw is None or choose(name, raw, item["commit"]) != item:
+    current = build_input(name, raw, item["commit"]) if raw is not None else {}
+    # A legacy header may lack an ID. The checked lock supplies it and
+    # materialize checks it against the hash-verified descriptor.
+    if "id" not in current and "id" in item:
+        current["id"] = item["id"]
+    if current != item:
         raise ValueError(f"pinned release changed for {name}")
     verify_iceberg(name, item, deadline)
 

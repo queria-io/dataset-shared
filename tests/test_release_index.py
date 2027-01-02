@@ -71,6 +71,9 @@ class HistoryTest(unittest.TestCase):
             pinned_inputs.choose("demo", json.dumps(history), expired["fdl:commit"])
 
     def test_invalid_identity_or_status_cannot_revive_a_version(self):
+        conflict = self.old | {"fdl:withdrawn": "removed", "fdl:expired": "2027-01-01T00:00:00Z"}
+        with self.assertRaisesRegex(ValueError, "both withdrawn and expired"):
+            release_index.validate_history(self.listing | {"resources": [conflict, self.current]})
         for value in ("", "demo", None, 11):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 release_index.validate_history(self.listing | {"id": value})

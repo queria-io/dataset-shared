@@ -82,6 +82,11 @@ if [ ! -f tabledoc.yml ] && [ -f datapackage.json ]; then
     exit "$status"
 fi
 
+if [[ -n "${FDL_MIGRATE_ID+x}${FDL_MIGRATE_SHA256+x}" ]]; then
+    echo "Migration requires a native datapackage.json build without tabledoc.yml" >&2
+    exit 2
+fi
+
 # Only v1 builds need the legacy Python CLI and tabledoc.
 FDL_CLI_VERSION="$(python3 "$(dirname "$0")/fdl_versions.py" --build-cli)"
 TABLEDOC_VERSION=0.26.0
