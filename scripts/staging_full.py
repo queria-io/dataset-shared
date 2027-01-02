@@ -115,10 +115,14 @@ def build(binary, root, store, name, expected=None, *, metadata=False, inputs=No
     start = time.monotonic()
     limits = {"queria-io/dataset-area-stats": 2400, "queria-io/dataset-gov-documents": 3900}
     timeout = limits.get(os.getenv("GITHUB_REPOSITORY"), 600)
+    if os.getenv("GITHUB_REPOSITORY") == "queria-io/dataset-gov-documents":
+        env["FDL_REPLAY_DATASET"] = "queria/gov_documents"
     result = subprocess.run(["bash", "scripts/build.sh"], cwd=root, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     print(result.stdout, flush=True)
     result.check_returncode()
+    if env.get("FDL_REPLAY_DATASET") and not metadata and expected != set():
+        require("FDL scan budget: 8192 MiB per connection" in result.stdout, "Missing publication scan limit")
     if expected is not None:
         actual = re.findall(r"START sql table model (\S+)", result.stdout)
         require(sorted(actual) == sorted(expected), "Unexpected materializations")
@@ -146,6 +150,11 @@ def snapshot(store, package, name, identity, parent):
             "Unexpected version or parent")
     tables = {qualified(t["name"]): t for t in doc["resources"] if manifests.is_table(t)}
     require(tables.keys() == TABLES[package], "Unexpected table set")
+    if package == "gov_documents":
+        index = tables["search.page_bigrams"]
+        pk = index.get("schema", {}).get("primaryKey") or index.get("primary_key")
+        require(pk == ["page_id", "gram"] and not index.get("fdl:unchecked"),
+                "Expected a checked (page_id, gram) primary key")
     base = DATA + name + "/"
     files = {}
     for table, resource in tables.items():

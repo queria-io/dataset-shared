@@ -110,8 +110,13 @@ class Host:
         # What these read is public and on other hosts, so they need no credentials.
         if self.dataset and args[0] not in ("lock", "pin", "install"):
             env |= self.settings
-        if self.dataset and args[0] == "commit" and "--meta-only" not in args:
-            env |= publish_v2.scan_settings(SOURCE, initial=not PARENT.exists())
+        # Replays use a disposable dataset name and no remote credentials.
+        scan_dataset = self.dataset or os.environ.get("FDL_REPLAY_DATASET")
+        if scan_dataset and args[0] == "commit" and "--meta-only" not in args:
+            env |= publish_v2.scan_settings(
+                SOURCE, initial=bool(self.dataset and not PARENT.exists()), dataset=scan_dataset
+            )
+            print(f"FDL scan budget: {env['FDL_SCAN_MEMORY_MIB']} MiB per connection", flush=True)
         subprocess.run([binary(), *args], cwd=SOURCE, env=env, check=True)
 
     def secrets(self):

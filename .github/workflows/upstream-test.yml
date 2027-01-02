@@ -21,7 +21,7 @@ jobs:
             sha: 4a08addd42801e734d29b9a8624db6ae30ac3209
             timeout: 85
           - repository: dataset-gov-documents
-            sha: 7965c9d5228d56fb44fe8262580220c537023df6
+            sha: 6000127add4ed75bb71c14637fc3559becddf741
             timeout: 145
           - repository: deflator
             sha: 453531aef2a5adc67128f30758985bc6829e1ecf

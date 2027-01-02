@@ -491,11 +491,13 @@ def aws(folder, dataset, auth):
     }
 
 
-def scan_settings(root, *, initial):
+def scan_settings(root, *, initial, dataset=None):
     """Budget DuckDB buffers and stage a complete remote scan only when it fits."""
     import duckdb
 
-    env = {"FDL_SCAN_MEMORY_MIB": "3072"}
+    # Checking (page_id, gram) across 650M+ rows exceeded the normal 3 GiB budget.
+    budget = 8192 if dataset == "queria/gov_documents" else 3072
+    env = {"FDL_SCAN_MEMORY_MIB": str(budget)}
     catalog = root / "metadata.db"
     if not initial or not catalog.is_file():
         return env
