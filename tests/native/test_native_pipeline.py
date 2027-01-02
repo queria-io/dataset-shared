@@ -155,6 +155,7 @@ with duckdb.connect() as db:
         for _ in range(2):
             run = apply(head)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertEqual(self.entry_catalog(head), [(i,) for i in range(3)])
         first = json.loads(index.read_bytes())["resources"]
         manifest = json.loads((self.store / first[-1]["path"]).read_bytes())
         self.assertIn("metrics", [r["name"] for r in manifest["resources"]])
@@ -184,6 +185,12 @@ with duckdb.connect() as db:
         run = self.build(5, FDL_MIGRATED_ID=identifier, FDL_MIGRATION_SHA256=hashlib.sha256(index.read_bytes()).hexdigest())
         self.assertNotEqual(run.returncode, 0)
         self.assertEqual(files(), current)
+
+    def entry_catalog(self, commit):
+        """The rows that a reader gets from the catalog of the version, attached without options."""
+        with duckdb.connect() as db:
+            db.execute(f"ATTACH 'ducklake:{self.store}/commits/{commit}/metadata.db' AS entry (READ_ONLY)")
+            return db.execute("SELECT i FROM entry.main.numbers ORDER BY i").fetchall()
 
     def test_untracked_input_in_repository_lock_stops_before_resolution(self):
         lock = self.dataset / "fdl-lock.json"
@@ -260,4 +267,24 @@ with duckdb.connect() as db:
                 else:
                     self.assertNotIn("fdl:parent", json.loads(read(entry["path"])))
                     self.assertEqual(json.loads(read(f"commits/{commit}/recovery.json"))["parent"], previous)
+            if (self.store / f"commits/{commit}/recovery.json").is_file():
+                entry_catalog = self.store / f"commits/{commit}/metadata.db"
+                self.assertEqual(self.entry_catalog(commit), actual)
+                if commit == previous:
+                    self.assertEqual(entry_catalog.stat().st_mtime_ns, written)
+                written = entry_catalog.stat().st_mtime_ns
             previous = commit
+        if (self.store / f"commits/{commit}/recovery.json").is_file():
+            # A new description alone shares the kept catalog, and has a catalog for readers too.
+            (self.dataset / "numbers.fdl.yml").write_text("table: main.numbers\ndescription: Numbers\n")
+            run = self.build(5)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            described = latest_entry("demo", read)["fdl:commit"]
+            self.assertNotEqual(described, commit)
+            self.assertEqual(self.entry_catalog(described), actual)
+            # A catalog that is gone, as with versions published before, comes back with the next build.
+            (self.store / f"commits/{described}/metadata.db").unlink()
+            run = self.build(5)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertEqual(latest_entry("demo", read)["fdl:commit"], described)
+            self.assertEqual(self.entry_catalog(described), actual)

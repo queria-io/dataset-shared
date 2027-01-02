@@ -159,7 +159,7 @@ export FDL_DBT_MANIFEST=target/manifest.json
 
 コンパイル済み SQL も公開する場合は、変数の値などが含まれないか確認し、`FDL_DBT_SQL=1` を追加で export します。制約を取り込む場合は `FDL_DBT_IMPORT_CONSTRAINTS=1` を export します。環境変数で manifest を指定すると、両方とも既定で無効です。
 
-既定の CLI は 0.55.0 です。移行には 0.56.1 を使います。ローカルの検証では `FDL_V2_STORE` に専用フォルダを指定します。復元情報は `commits/<commit>/recovery.json` に保存されます。依存先の固定には、`install --help` が `--frozen` に対応していれば `install`、従来の CLI なら `lock` を使います。
+既定の CLI は 0.55.0 です。移行には 0.56.1 を使います。ローカルの検証では `FDL_V2_STORE` に専用フォルダを指定します。復元情報は `commits/<commit>/recovery.json` に保存されます。0.56 以降では、共通ビルドが公開のたびに `commits/<commit>/metadata.db` も保存します。データの場所を公開 URL にした DuckLake カタログで、データセットの `metadata.db` の URL から読めます。依存先の固定には、`install --help` が `--frozen` に対応していれば `install`、従来の CLI なら `lock` を使います。
 
 同じ URL で公開履歴を引き継ぐ場合、読み取り側は `fdl:version` を持つ旧形式の行をそのまま残し、末尾に `name` でバージョンを表す新形式の行が続く一覧を受け付けます。最初の新形式の行は、失効分を含む旧形式の最大メジャー番号に 1 を足し、マイナーとパッチを 0 にします。たとえば 1.2.1 までの一覧に 2.0.0 が続きます。以降は新形式の昇順に限ります。既存のコミットを指定した場合は元のパスとハッシュで照合します。`scripts/compare_v2.py` は、旧形式では `/rest/v1/config` が指すコミットも照合し、新形式では `/rest/<commit>` だけを使って表を検証します。失効処理中の旧行があれば移行を停止します。
 

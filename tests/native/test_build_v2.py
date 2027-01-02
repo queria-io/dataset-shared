@@ -1,5 +1,6 @@
 """Tests of build_v2.py: what it hands to fdl, and what stops a publish."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -8,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+
+import duckdb
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
@@ -432,6 +435,63 @@ class CommandsTest(Folder):
         self.assertEqual(self.commands, [("lock",), *self.END])
         self.assertEqual(json.loads((self.source / "fdl-lock.json").read_text()), noted)
         self.assertNotIn("fdl:dependencies", json.loads((self.source / "datapackage.json").read_text()))
+
+    def keep_catalog(self, content):
+        """Leave the kept catalog and its record as fdl commit does, before the publish."""
+        made = self.top / "kept.db"
+        with duckdb.connect(str(made)) as db:
+            db.execute("CREATE TABLE ducklake_metadata AS SELECT 'data_path' AS key, 'tables/' AS value, NULL::VARCHAR AS scope")
+        raw = made.read_bytes()
+        kept = self.source / f".fdl/commits/{self.COMMIT}.db"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(content or raw)
+        return {"commit": self.COMMIT, "catalog": {
+            "path": f"commits/{self.COMMIT}.db", "hash": "sha256:" + hashlib.sha256(raw).hexdigest()}}
+
+    def publish_to_queria(self, content=None):
+        """What happens to a registered dataset, in order."""
+        events = []
+        commit, init, upload = self.fdl, build_v2.Host.__init__, build_v2.Host.upload
+
+        def fdl(*args):
+            commit(*args)
+            events.append(args[0])
+            if args[0] == "commit":
+                record = self.keep_catalog(content)
+                (self.source / ".fdl/commits" / self.COMMIT / "recovery.json").write_text(json.dumps(record))
+
+        def registered(host, name):
+            init(host, name)
+            host.dataset = "queria/a"
+
+        def put(host, files):
+            events.extend(files)
+            upload(host, files)
+
+        with (
+            patch.object(self, "fdl", fdl),
+            patch.object(build_v2.Host, "__init__", registered),
+            patch.object(build_v2.Host, "upload", put),
+            patch.object(build_v2.publish_v2, "show", lambda *args: events.append("show")),
+        ):
+            try:
+                self.publish()
+            finally:
+                self.events = events
+
+    def test_the_entry_catalog_is_put_before_the_version_is_registered(self):
+        self.publish_to_queria()
+        key = f"commits/{self.COMMIT}/metadata.db"
+        self.assertEqual([e for e in self.events if e != "lock"], ["commit", "push", key, "publish", "show"])
+        store = self.top / "store"
+        with duckdb.connect(str(store / key), read_only=True) as db:
+            self.assertEqual(db.execute("SELECT value FROM ducklake_metadata").fetchall(), [(f"{store.resolve()}/tables/",)])
+
+    def test_a_changed_kept_catalog_stops_the_publish(self):
+        with self.assertRaisesRegex(RuntimeError, "missing or changed"):
+            self.publish_to_queria(b"changed")
+        self.assertNotIn("publish", self.events)
+        self.assertNotIn("show", self.events)
 
     def test_index_change_during_build_stops_before_upload(self):
         changed = {"fdl:commit": self.COMMIT}
