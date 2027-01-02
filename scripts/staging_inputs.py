@@ -210,6 +210,9 @@ def run(binary, root, source):
             version, files = full.snapshot(store, package, name, identity, parent)
             actual = duckdb.read_parquet(files[TARGET[package]]).count("*").fetchall()[0][0]
             require(actual > 0 and (replay_upstream or count is None or actual == count - 1), "Unexpected changed row count")
+            # Long builds can outlive the token used for preflight.
+            if package in ("area_stats", "gov_documents"):
+                token = exchange("token")["token"]
             if not parent:
                 row = api("/datasets", {"name": name, "owner": "queria", "visibility": "private"},
                           token, (201,))[1]["dataset"]

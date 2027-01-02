@@ -47,6 +47,7 @@ class PinTest(unittest.TestCase):
         self.read.side_effect = [self.manifest, b"db"]
         pins.materialize()
         self.assertEqual(self.read.call_args.args[1], f"commits/{A}.db")
+        self.assertEqual((pins.folder() / "e_stat/datapackage.json").read_bytes(), self.manifest)
         self.assertEqual((pins.folder() / "e_stat/metadata.db").read_bytes(), b"db")
 
     def test_race(self):

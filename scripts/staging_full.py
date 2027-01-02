@@ -19,6 +19,18 @@ import publish_v2
 from staging_check import DATA, api, checked_dataset, exchange, require, store_for
 
 TABLES = {
+    "area_stats": {
+        "buildings.residential_buildings_by_small_area",
+        "land_price.commercial_price_estimates_by_mesh_250m",
+        "land_price.price_by_small_area_annual",
+        "land_price.residential_trade_price_estimates_by_town"},
+    "gov_documents": {
+        "search.document_budget_projects",
+        "search.documents",
+        "search.page_bigrams",
+        "search.page_laws",
+        "search.page_statistics",
+        "search.pages"},
     "deflator": {"deflator.price_index", "deflator.series"},
     "area_classification": {"general.classes", "general.models", "general.small_areas"},
     "world_area_profile": {"profile.indicators_by_small_area", "profile.small_area_features"},
@@ -101,8 +113,10 @@ def build(binary, root, store, name, expected=None, *, metadata=False, inputs=No
     else:
         env["FDL_DBT_STATE_DIR"] = str(store.parent / "dbt-state")
     start = time.monotonic()
+    limits = {"queria-io/dataset-area-stats": 2400, "queria-io/dataset-gov-documents": 3900}
+    timeout = limits.get(os.getenv("GITHUB_REPOSITORY"), 600)
     result = subprocess.run(["bash", "scripts/build.sh"], cwd=root, env=env, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
     print(result.stdout, flush=True)
     result.check_returncode()
     if expected is not None:
