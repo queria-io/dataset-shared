@@ -325,10 +325,16 @@ class StoreTest(Folder):
             self.addCleanup(other.config.cleanup)
             os.environ["FDL_V2_STORE"] = str(self.top / "store")
             replay = build_v2.Host("gov_documents_inputs_123_1")
-            for host, expected in [(remote, "8192"), (replay, "8192"), (other, "3072")]:
+            for release, budget in [("0.55.0", "8192"), ("0.56.0", "8192"), ("0.56.1", "3072")]:
+                with patch.object(build_v2, "version", return_value=release):
+                    for host in (remote, replay):
+                        host.fdl("commit")
+                        self.assertEqual(run.call_args.kwargs["env"]["FDL_SCAN_MEMORY_MIB"], budget)
+            for host in (remote, replay, other):
                 host.fdl("commit")
                 env = run.call_args.kwargs["env"]
-                self.assertEqual(env["FDL_SCAN_MEMORY_MIB"], expected)
+                if host is other:
+                    self.assertEqual(env["FDL_SCAN_MEMORY_MIB"], "3072")
                 if host is replay:
                     self.assertNotIn("AWS_CONFIG_FILE", env)
                 for command in [("commit", "--meta-only"), ("lock",), ("push",)]:

@@ -122,7 +122,12 @@ def build(binary, root, store, name, expected=None, *, metadata=False, inputs=No
     print(result.stdout, flush=True)
     result.check_returncode()
     if env.get("FDL_REPLAY_DATASET") and not metadata and expected != set():
-        require("FDL scan budget: 8192 MiB per connection" in result.stdout, "Missing publication scan limit")
+        writer = subprocess.check_output(
+            [binary.parent / "python", "-I", "-c", "from importlib.metadata import version; print(version('fdl-cli'))"],
+            env=env, text=True,
+        ).strip()
+        budget = publish_v2.scan_budget(env["FDL_REPLAY_DATASET"], writer)
+        require(f"FDL scan budget: {budget} MiB per connection" in result.stdout, "Missing publication scan limit")
     if expected is not None:
         actual = re.findall(r"START sql table model (\S+)", result.stdout)
         require(sorted(actual) == sorted(expected), "Unexpected materializations")

@@ -25,8 +25,8 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(self.resolve(**env)["version"], "0.55.0")
         env["FDL_MIGRATED_ID"] = "01a2afc1-ca78-762b-bc7b-8c94ce12dc82"
         writer = self.resolve(**env)
-        self.assertEqual(writer["version"], "0.56.0")
-        self.assertEqual(writer["sha256"], self.policy["python_wheels"]["0.56.0"])
+        self.assertEqual(writer["version"], "0.56.1")
+        self.assertEqual(writer["sha256"], self.policy["python_wheels"]["0.56.1"])
         self.assertEqual(versions.resolve(self.policy, env, [self.root], staging=True)["version"], "0.55.0")
         self.policy.pop("migration")
         with self.assertRaisesRegex(ValueError, "migration wheel"):

@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 from functools import cache
+from importlib.metadata import version
 from pathlib import Path
 
 from fdl import build, fetch
@@ -122,7 +123,8 @@ class Host:
         scan_dataset = self.dataset or os.environ.get("FDL_REPLAY_DATASET")
         if scan_dataset and args[0] == "commit" and "--meta-only" not in args:
             env |= publish_v2.scan_settings(
-                SOURCE, initial=bool(self.dataset and not PARENT.exists()), dataset=scan_dataset
+                SOURCE, initial=bool(self.dataset and not PARENT.exists()),
+                dataset=scan_dataset, writer=version("fdl-cli"),
             )
             print(f"FDL scan budget: {env['FDL_SCAN_MEMORY_MIB']} MiB per connection", flush=True)
         subprocess.run([binary(), *args], cwd=SOURCE, env=env, check=True)
