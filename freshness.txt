@@ -23,6 +23,7 @@ council_minutes 10
 e_gov 10
 gleif 10
 companies_house 10
+iana 10
 kensakusystem 10
 kokkai 10
 poi 10
@@ -35,6 +36,7 @@ area_profile 40
 area_stats 40
 cao 40
 company_profile 40
+db_ip 40
 enecho 40
 foursquare 40
 geocoder 40
