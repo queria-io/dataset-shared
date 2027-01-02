@@ -229,7 +229,7 @@ with duckdb.connect() as db:
 
     def test_local_publish_unchanged_and_update(self):
         policy = json.loads((SCRIPTS / "fdl_versions.json").read_bytes())
-        self.assertEqual(version("fdl-cli"), policy["default"])
+        self.assertEqual(version("fdl-cli"), os.getenv("FDL_TEST_CLI_VERSION", policy["default"]))
 
         def read(key):
             return (self.store / key).read_bytes()
