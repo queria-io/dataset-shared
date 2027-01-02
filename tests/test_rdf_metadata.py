@@ -80,6 +80,17 @@ class MetadataTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Missing definitions"):
             check_entities.check({"resources": [self.table]}, self.source)
 
+    def test_dimension_only_moves_for_detached_builds(self):
+        field = {"name": "kind", "dimension": "categorical"}
+        tables = [{"table": "main.pages", "columns": [field]}]
+        rdf_metadata.convert({}, tables)
+        self.assertIn("dimension", field)
+        rdf_metadata.convert({}, tables, detached=True)
+        self.assertEqual(field, {"name": "kind", "queria:dimension": "categorical"})
+        field["dimension"] = "continuous"
+        with self.assertRaisesRegex(ValueError, "Conflicting dimension"):
+            rdf_metadata.convert({}, tables, detached=True)
+
     def test_relations_need_real_code_columns(self):
         link = {"subject": "law_id", "property": "example", "object": "country"}
         path = self.root / "more.fdl.yml"

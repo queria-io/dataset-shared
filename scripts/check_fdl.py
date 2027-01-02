@@ -71,7 +71,9 @@ def problems(root: Path, schema_of) -> list[str]:
                     project_settings.dbt_input(source)
                 package = upstreams.combined_dependencies(project_settings.descriptor(source))
                 if "rdfType" in schemas["table"].get("$defs", {}).get("column", {}).get("properties", {}):
-                    package = rdf_metadata.convert(package, [d for _, k, d in documents if k == "table"])
+                    columns = schemas["table"]["$defs"]["column"]["properties"]
+                    package = rdf_metadata.convert(package, [d for _, k, d in documents if k == "table"],
+                                                   detached="dimension" not in columns)
                 for _, category, record in documents[1:]:
                     if "hidden" not in schemas[category].get("properties", {}):
                         rdf_metadata.move_hidden(record)

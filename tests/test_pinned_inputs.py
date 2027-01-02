@@ -41,6 +41,19 @@ class PinTest(unittest.TestCase):
         self.entry = self.selected["e_stat"] | {"id": A, "url": pins.BASE + "e_stat/"}
         Path("fdl-lock.json").write_text(json.dumps({"dependencies": {"e_stat": self.entry}}))
 
+    def test_public_sql_keeps_the_selected_commit_and_legacy_path(self):
+        root = pins.folder()
+        for path in (f"commits/{B}.json", f"datapackage-{B}.json"):
+            item = self.selected["e_stat"] | {"path": path}
+            sql = f"select * from read_json('{root}/e_stat/datapackage.json')"
+            self.assertEqual(pins.published_sql(sql, {"e_stat": item}),
+                             f"select * from read_json('{pins.BASE}e_stat/{path}')")
+        for changed in ({}, {"e_stat": item | {"path": f"commits/{A}.json"}}):
+            with self.assertRaises(ValueError):
+                pins.published_sql(sql, changed)
+        with self.assertRaisesRegex(ValueError, "local input"):
+            pins.published_sql(sql.replace("datapackage.json", "metadata.db"), self.selected)
+
     def test_lock_and_reused_catalog(self):
         self.prepare()
         project = pins.for_build(self.package)

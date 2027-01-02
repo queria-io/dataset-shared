@@ -281,7 +281,7 @@ def tables_of(manifest):
     return [r for r in manifest["resources"] if manifests.is_table(r)]
 
 
-def local_metadata(root, names, options, manifest):
+def local_metadata(root, names, options, manifest, *, selected=None):
     """Write Queria annotations separately from source descriptions and CLI settings."""
     import fdl_files
 
@@ -299,7 +299,7 @@ def local_metadata(root, names, options, manifest):
             continue
         node = nodes[key]
         if options.get("sql") is True and node.get("language") != "python" and node.get("compiled_code"):
-            metadata[table]["queria:sql"] = node["compiled_code"].strip()
+            metadata[table]["queria:sql"] = pinned_inputs.published_sql(node["compiled_code"].strip(), selected or {})
         seen, inputs = {key}, set()
         pending = list(node.get("depends_on", {}).get("nodes", []))
         while pending:
@@ -453,8 +453,11 @@ def publish(message, since, meta_only):
     if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS) or given.get("dependencies"):
         # Without the datasets that the build turned out not to read.
         lock_dependencies(host)
+    selected = {}
+    if (pinned_inputs.folder() / "selection.json").is_file():
+        selected = pinned_inputs.check_lock(SOURCE, materialized=True)
     if DETACHED:
-        local_metadata(SOURCE, names, options or {}, manifest if options else {})
+        local_metadata(SOURCE, names, options or {}, manifest if options else {}, selected=selected)
     else:
         hide_internal(SOURCE, names)
     assets = Path(os.environ.get("FDL_ASSETS") or "data/assets")
@@ -462,8 +465,6 @@ def publish(message, since, meta_only):
         (SOURCE / "data").mkdir(exist_ok=True)
         (SOURCE / "data/assets").symlink_to(assets.resolve())
 
-    if (pinned_inputs.folder() / "selection.json").is_file():
-        pinned_inputs.check_lock(SOURCE, materialized=True)
     # --to makes the CLI load the latest remote snapshot as a parent. A migration
     # starts a complete, independent snapshot from local files instead.
     destination = [] if legacy is not None else ["--to", HOST]
