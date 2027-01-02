@@ -531,6 +531,7 @@ jobs:
           FDL_V2: ${{ vars.FDL_V2 }}
           PLACES_FDL_V2: ${{ vars.PLACES_FDL_V2 }}
           FDL_V2_READERS: ${{ vars.FDL_V2_READERS }}
+          FDL_MIGRATED_ID: ${{ vars.FDL_MIGRATED_ID }}
           FDL_V2_VERSION: ${{ vars.FDL_V2_VERSION }}
           FDL_V2_SHA256: ${{ vars.FDL_V2_SHA256 }}
         run: python3 "$SCRIPTS/fdl_versions.py"

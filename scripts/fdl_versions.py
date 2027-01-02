@@ -60,6 +60,10 @@ def resolve(policy, env, directories, staging=False):
         version = policy.get("staging_versions", {}).get(repo, policy["staging_check"])
     else:
         version = version_for(repo, policy)
+    if not staging and env.get("FDL_MIGRATED_ID"):
+        version = policy.get("migration")
+        if version not in policy.get("python_wheels", {}):
+            raise ValueError("Missing migration wheel")
     wheel = version in policy.get("python_wheels", {})
     digest = policy["python_wheels" if wheel else "linux_x86_64"][version]
     # Legacy repository settings must never silently select another executable.
