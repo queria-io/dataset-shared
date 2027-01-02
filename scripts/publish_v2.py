@@ -170,9 +170,59 @@ def storage(auth):
     return read, fetch, media
 
 
-def latest_entry(name, read, *, detached=False, writing=False):
+BASE_INDEX = ".fdl/base-index.sha256"
+
+
+def verify_migration(read, raw, listing):
+    """Use the writer's release ledger, not only the public projection, to resume a migration."""
+    try:
+        from fdl import migration, releases, versions
+        from fdl.errors import FdlError
+        from fdl.store import Object
+    except ImportError as error:
+        raise ValueError("Cannot write mixed history without migration support") from error
+
+    class ReadOnlyStore:
+        def read(self, key):
+            data = read(key)
+            return Object(data) if data is not None else None
+
+        def exists(self, key):
+            return read(key) is not None
+
+    store = ReadOnlyStore()
+    try:
+        versions.reservation(store, listing["id"], listing["name"])
+        # current() checks the legacy checkpoint, predecessors, expiration markers
+        # and any release already reserved beyond the public list.
+        current = releases.current(store)
+        if current is None or current.bytes != raw:
+            raise ValueError("Published versions changed during verification")
+        old = migration.original(json.loads(read(migration.KEY)))
+        if old.get("id", listing["id"]) != listing["id"]:
+            raise ValueError("Legacy dataset ID mismatch")
+        for version in versions.Listed.read(listing):
+            if not version.is_active():
+                continue
+            data = read(version.path)
+            if data is None:
+                raise ValueError(f"Missing published manifest {version.path}")
+            version.verified(data)
+    except (KeyError, FdlError) as error:
+        raise ValueError(f"Cannot write mixed history: {error}") from error
+
+
+def latest_entry(name, read, *, detached=False, writing=False, base=None):
     """The version with the highest number, which readers get. None before the first one."""
     raw = read("datapackage.json")
+    if writing and detached and base is not None:
+        marker = base / BASE_INDEX
+        if marker.exists() and (raw is None or marker.read_text().strip() != hashlib.sha256(raw).hexdigest()):
+            raise RuntimeError("Published versions changed during build")
+    return index_entry(name, read, raw, detached=detached, writing=writing, base=base)
+
+
+def index_entry(name, read, raw, *, detached, writing, base=None):
     if raw is None:
         return None
     listing = json.loads(raw)
@@ -180,8 +230,12 @@ def latest_entry(name, read, *, detached=False, writing=False):
         raise ValueError(f"Expected published versions of {name}")
     mixed = release_index.validate_history(listing)
     if writing and mixed:
-        raise ValueError("Cannot write mixed history until the writer supports migration")
-    if writing and detached and "fdl:version" in listing["resources"][0]:
+        if not detached:
+            raise ValueError("Cannot write mixed history with a legacy writer")
+        if base is not None and not (base / BASE_INDEX).is_file():
+            raise ValueError("Missing base version index checksum")
+        verify_migration(read, raw, listing)
+    elif writing and detached and "fdl:version" in listing["resources"][0]:
         raise ValueError("Cannot write legacy history without an explicit migration")
     if detached:
         from fdl.versions import Listed
@@ -220,23 +274,38 @@ def restore_latest(root, name, read, *, detached=False):
     again if there is nothing to commit.
 
     Returns its entry in the list and its manifest, both None before the first version."""
-    entry = latest_entry(name, read, detached=detached, writing=True)
+    index = read("datapackage.json")
+    entry = index_entry(name, read, index, detached=detached, writing=True)
     if entry is None:
         return None, None
     manifest, raw = read_manifest(name, entry, read)
     commit = manifest["fdl:commit"]
     folder = root / ".fdl/commits" / commit
-    folder.mkdir(parents=True)
-    # FDL checks byte identity before loading the published Iceberg catalog.
-    # Do not reserialize the manifest or create a partial local catalog.
-    (folder / "datapackage.json").write_bytes(raw)
+    mixed = detached and release_index.validate_history(json.loads(index))
+    if mixed:
+        package = json.loads((root / "datapackage.json").read_bytes())
+        if package.get("id") != manifest.get("id"):
+            raise ValueError("The local dataset ID differs from the migrated history")
+    # Validate the recovery record before leaving any local parent behind.
     if detached:
         from fdl import fetch
         recovery = read(fetch.recovery_key(commit))
         if recovery is None:
             raise ValueError("Missing writer recovery record")
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            (Path(tmp) / "recovery.json").write_bytes(recovery)
+            restored = json.loads(raw)
+            fetch.attach_local(Path(tmp), restored)
+            if mixed and "fdl:ducklakeCatalog" not in restored:
+                raise ValueError("Missing DuckLake catalog in writer recovery record")
+    # FDL checks byte identity before loading the published Iceberg catalog.
+    # Do not reserialize the manifest or create a partial local catalog.
+    folder.mkdir(parents=True)
+    (folder / "datapackage.json").write_bytes(raw)
+    if detached:
         (folder / "recovery.json").write_bytes(recovery)
-        fetch.attach_local(folder, json.loads(raw))
+    if mixed:
+        (root / BASE_INDEX).write_text(hashlib.sha256(index).hexdigest() + "\n")
     (root / ".fdl/HEAD").write_text(commit + "\n")
     return entry, manifest
 
