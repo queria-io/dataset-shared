@@ -53,7 +53,10 @@ def setup(remote: str | None, token_for: Callable[[str], str | None]) -> list[st
 
 def _token(remote: str) -> str | None:
     if os.environ.get("FDL_NATIVE_BUILD") == "1":
-        import queria_token
+        if __package__:  # Dataset pipelines import shared.scripts.fdl_read.
+            from . import queria_token
+        else:  # dbt loads fdl_read from its module_paths.
+            import queria_token
 
         if not re.fullmatch(r"https://data\.queria\.io/datasets/[a-z0-9_-]+/[a-z0-9_-]+/", remote):
             return None
