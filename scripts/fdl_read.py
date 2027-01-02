@@ -3,8 +3,9 @@
 An incremental model reads what is published already (``{{ this }}``). The
 working catalog that ``fdl clone`` made points at those files over HTTP
 (``https://data.queria.io/datasets/...``), and a private dataset answers 404
-to a read without a token. This plugin gives DuckDB the repository's token as
-an HTTP secret scoped to the repository, each time dbt opens a connection and
+to a read without a token. Some tables of the owner's other datasets are also
+served only to a reader who names itself. This plugin gives DuckDB the
+repository's token as an HTTP secret scoped to the owner's datasets, each time dbt opens a connection and
 again when each model or test starts. DuckDB does not ask for a new token on a
 401, and a token from GitHub Actions lasts an hour (see queria_token.py), so a
 build longer than that needs the secret replaced as it goes.
@@ -33,6 +34,7 @@ import re
 import time
 import weakref
 from typing import Callable
+from urllib.parse import urlsplit
 
 from dbt.adapters.duckdb.plugins import BasePlugin
 
@@ -41,14 +43,28 @@ def _quoted(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def scope(remote: str) -> str:
+    """What the token is sent to: the datasets of the repository's owner
+    (``https://host/datasets/<owner>/``), so that the build also reads the owner's
+    other datasets as the owner. A remote of another shape is the scope itself."""
+    parsed = urlsplit(remote)
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) == 3 and parts[0] == "datasets":
+        return f"{parsed.scheme}://{parsed.netloc}/datasets/{parts[1]}/"
+    return remote
+
+
 def setup(remote: str | None, token_for: Callable[[str], str | None]) -> list[str]:
-    """The statements that let DuckDB read the repository ``remote``."""
+    """The statements that let DuckDB read the repository ``remote`` and the other
+    datasets of its owner."""
     if not remote or not remote.startswith("https://"):
         return []
     token = token_for(remote)
     if not token:
         return []
-    return [f"CREATE OR REPLACE SECRET fdl_read (TYPE http, BEARER_TOKEN {_quoted(token)}, SCOPE {_quoted(remote)})"]
+    return [
+        f"CREATE OR REPLACE SECRET fdl_read (TYPE http, BEARER_TOKEN {_quoted(token)}, SCOPE {_quoted(scope(remote))})"
+    ]
 
 
 def _token(remote: str) -> str | None:

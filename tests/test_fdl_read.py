@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import fdl_read  # noqa: E402
 
 REMOTE = "https://data.queria.io/datasets/queria/gijiroku/"
+OWNER = "https://data.queria.io/datasets/queria/"
 BUILD = {"FDL_WORKING": "/build/.fdl/work.sqlite", "FDL_REMOTE": REMOTE}
 
 
@@ -27,7 +28,13 @@ class SetupTest(unittest.TestCase):
         for statement in statements:
             con.execute(statement)
         found = con.execute("SELECT type, scope FROM duckdb_secrets() WHERE name = 'fdl_read'").fetchall()
-        self.assertEqual(found, [("http", [REMOTE])])
+        self.assertEqual(found, [("http", [OWNER])])
+
+    def test_scope_is_the_owner_of_a_queria_dataset(self):
+        self.assertEqual(fdl_read.scope(REMOTE), OWNER)
+        self.assertEqual(fdl_read.scope(REMOTE.rstrip("/")), OWNER)
+        for other in ("https://example.com/data/", "https://data.queria.io/datasets/queria/"):
+            self.assertEqual(fdl_read.scope(other), other)
 
     def test_nothing_without_remote_or_token(self):
         self.assertEqual(fdl_read.setup(None, lambda remote: "token"), [])
