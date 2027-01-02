@@ -40,6 +40,7 @@ import check_description
 import check_entities
 import rdf_metadata
 import manifests
+import release_index
 import project_settings
 import publish_v2
 import queria_token
@@ -106,7 +107,7 @@ class Host:
         if os.environ.get("FDL_AUTHOR"):
             env["FDL_AUTHOR_NAME"] = os.environ["FDL_AUTHOR"]
         # What these read is public and on other hosts, so they need no credentials.
-        if self.dataset and args[0] not in ("lock", "pin"):
+        if self.dataset and args[0] not in ("lock", "pin", "install"):
             env |= self.settings
         if self.dataset and args[0] == "commit" and "--meta-only" not in args:
             env |= publish_v2.scan_settings(SOURCE, initial=not PARENT.exists())
@@ -136,6 +137,10 @@ def write_package(host):
     return project_settings.write(SOURCE, binary(), package, host.url, host.store, dbt, detached=DETACHED), dbt
 
 
+def lock_dependencies(host):
+    host.fdl(upstreams.install_command(binary()) if DETACHED else "lock")
+
+
 def start():
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     host = Host(name)
@@ -149,7 +154,7 @@ def start():
     candidates = upstreams.attached("profiles.yml", host.url)
     path = SOURCE / "datapackage.json"
     path.write_text(json.dumps(upstreams.for_cli(binary(), package, candidates, detached=DETACHED)))
-    upstreams.pin(lambda: host.fdl("lock"), path, candidates, lock=True)
+    upstreams.pin(lambda: lock_dependencies(host), path, candidates, lock=True)
     entry, parent = publish_v2.restore_latest(SOURCE, name, host.read, detached=DETACHED)
     fetched = None
     if entry is not None:
@@ -161,7 +166,7 @@ def start():
         return
     fetched.unlink()
     PARENT.write_text(json.dumps(parent))
-    print(f"starting from {manifests.version_number(entry)}")
+    print(f"starting from {release_index.version_number(entry)}")
 
 
 def copy_sources(root):
@@ -339,8 +344,16 @@ def check(folder, parent, meta_only, python=frozenset(), read=None, base=None, *
 
 
 def publish(message, since, meta_only):
-    host = Host(json.loads(Path("datapackage.json").read_bytes())["name"])
+    name = json.loads(Path("datapackage.json").read_bytes())["name"]
+    host = Host(name)
     parent = json.loads(PARENT.read_bytes()) if PARENT.exists() else None
+
+    def check_base():
+        entry = publish_v2.latest_entry(name, host.read, detached=DETACHED, writing=True)
+        if (entry or {}).get("fdl:commit") != (parent or {}).get("fdl:commit"):
+            raise RuntimeError("Published versions changed during build")
+
+    check_base()
     if not meta_only and same_rows(host, since):
         print("the tables hold the same rows as the latest version: keeping its data files")
         meta_only = True
@@ -375,7 +388,7 @@ def publish(message, since, meta_only):
     manifests.name_schemas(SOURCE)
     if (SOURCE / upstreams.LOCK).is_file() or given.get(upstreams.DEFINITIONS) or given.get("dependencies"):
         # Without the datasets that the build turned out not to read.
-        host.fdl("lock")
+        lock_dependencies(host)
     if DETACHED:
         local_metadata(SOURCE, names, options or {}, manifest if options else {})
     else:
@@ -390,7 +403,9 @@ def publish(message, since, meta_only):
     host.fdl("commit", *(["--profile"] if DETACHED else []), "--to", HOST, "-m", message, *(["--meta-only"] if meta_only else []))
     commit = (SOURCE / ".fdl/HEAD").read_text().strip()
     check(SOURCE / ".fdl/commits" / commit, parent, meta_only, python, host.read, host.url, declared=given)
+    check_base()
     host.fdl("push", "--to", HOST, commit)
+    check_base()
     host.fdl("publish", "--to", HOST, commit)
     if host.dataset:
         publish_v2.show(host.dataset, commit)

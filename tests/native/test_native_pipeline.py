@@ -88,6 +88,24 @@ with duckdb.connect() as db:
         self.assertEqual(index.read_bytes(), before)
         self.assertEqual(list(self.store.iterdir()), [index])
 
+    def test_dependency_lock_uses_the_selected_wheel(self):
+        from fdl import fetch
+        if not hasattr(fetch, "recovery_key"):
+            return
+        run = self.build(3)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        dependency = latest_entry("demo", lambda key: (self.store / key).read_bytes())
+        package = {"name": "consumer", "id": "01912345-6789-7890-aaaa-0123456789cd",
+                   "dependencies": {"demo": {"url": self.env["FDL_REMOTE"], "version": "*"}}}
+        (self.dataset / "datapackage.json").write_text(json.dumps(package))
+        target = self.store.parent / "consumer"
+        run = self.build(4, FDL_V2_STORE=str(target), FDL_REMOTE=target.as_uri() + "/")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        entry = latest_entry("consumer", lambda key: (target / key).read_bytes())
+        pin, = json.loads((target / entry["path"]).read_bytes())["dependencies"]
+        self.assertEqual(pin["commit"], dependency["fdl:commit"])
+        self.assertEqual(pin["hash"], dependency["hash"])
+
     def test_migrated_listing_preserves_id_and_visibility(self):
         package = self.dataset / "datapackage.json"
         original = json.loads(package.read_bytes())

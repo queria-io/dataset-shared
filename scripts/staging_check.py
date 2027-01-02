@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import UUID, uuid5
 
 import manifests
+import upstreams
 import publish_v2
 import queria_token
 from r2_preflight import measure
@@ -189,7 +190,8 @@ def release(binary, source, run, store, settings, read, current, *, step):
                 writer.writerow(["dataset", "language", "run"])
                 writer.writerow([name, language, run])
         types = ["--type", "item=string", "--type", "label=string"] if rows else []
-        fdl("table", "add", "staging_check.csv", *types)
+        add = ("add",) if upstreams.install_command(binary) == "install" else ("table", "add")
+        fdl(*add, "staging_check.csv", *types)
         fdl("host", "add", store, "--name", "remote", "--url", DATA + name + "/")
         fdl("commit", "--to", "remote", "-m", MARKER + run)
         commit = str(UUID((root / ".fdl/HEAD").read_text().strip()))

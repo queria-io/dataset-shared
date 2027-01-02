@@ -5,6 +5,11 @@ import re
 from urllib.request import Request, urlopen
 from uuid import UUID
 
+if __package__:
+    from .release_index import inactive, number, validate_history
+else:
+    from release_index import inactive, number, validate_history
+
 
 def catalogs(name, *, token=None, read=None):
     """Yield pinned catalog and data URLs in descending release order."""
@@ -24,13 +29,11 @@ def catalogs(name, *, token=None, read=None):
     if listing["name"] != name:
         raise ValueError("Unexpected dataset")
 
-    def number(entry):
-        version = entry["fdl:version"] if "fdl:version" in entry else entry["name"]
-        return tuple(map(int, version.split(".")))
+    validate_history(listing)
 
     entries = sorted(listing["resources"], key=number, reverse=True)
     for entry in entries:
-        if entry.get("fdl:withdrawn") or entry.get("fdl:expired"):
+        if inactive(entry):
             continue
         commit = str(UUID(entry["fdl:commit"]))
         if entry["path"] not in (f"commits/{commit}.json", f"datapackage-{commit}.json"):
@@ -41,7 +44,9 @@ def catalogs(name, *, token=None, read=None):
         manifest = json.loads(raw)
         if manifest["name"] != name or manifest["fdl:commit"] != commit:
             raise ValueError("Unexpected published version")
-        if "fdl:ducklakeCatalog" not in manifest:
+        if listing.get("id") and manifest.get("id", manifest.get("fdl:id")) != listing["id"]:
+            raise ValueError("Dataset ID mismatch")
+        if "fdl:version" not in entry or "fdl:ducklakeCatalog" not in manifest:
             raise ValueError(f"{name}@{commit} requires a pinned Iceberg input")
         catalog = manifest["fdl:ducklakeCatalog"]
         if catalog["path"] != f"commits/{commit}.db" or catalog["dataPath"] != base + "tables/":

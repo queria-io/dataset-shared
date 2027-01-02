@@ -298,15 +298,15 @@ class StoreTest(Folder):
             patch.object(build_v2.subprocess, "run") as run,
         ):
             host = build_v2.Host("a")
-            for command in ("lock", "pin", "commit", "push"):
+            for command in ("lock", "pin", "install", "commit", "push"):
                 host.fdl(command)
             config = Path(host.settings["AWS_CONFIG_FILE"]).read_text()
         self.assertIn('"credentials" "queria/a"', config)
-        lock, pin, *others = [c.kwargs["env"] for c in run.call_args_list]
+        lock, pin, install, *others = [c.kwargs["env"] for c in run.call_args_list]
         self.assertEqual(others[0]["FDL_SCAN_MEMORY_MIB"], "3072")
-        for env in (lock, pin, others[1]):
+        for env in (lock, pin, install, others[1]):
             self.assertNotIn("FDL_SCAN_MEMORY_MIB", env)
-        for env in (lock, pin):
+        for env in (lock, pin, install):
             self.assertFalse({"FDL_TOKEN", "AWS_CONFIG_FILE"} & env.keys())
         for env in others:
             self.assertEqual(env["FDL_TOKEN"], "login")
@@ -377,6 +377,22 @@ class CommandsTest(Folder):
         self.assertEqual(self.commands, [("lock",), *self.END])
         self.assertEqual(json.loads((self.source / "fdl-lock.json").read_text()), noted)
         self.assertNotIn("fdl:dependencies", json.loads((self.source / "datapackage.json").read_text()))
+
+    def test_index_change_during_build_stops_before_upload(self):
+        changed = {"fdl:commit": self.COMMIT}
+        for reads in ([changed], [None, changed], [None, None, changed]):
+            self.commands.clear()
+            with self.subTest(reads=reads), patch.object(build_v2.publish_v2, "latest_entry", side_effect=reads):
+                with self.assertRaisesRegex(RuntimeError, "changed during build"):
+                    self.publish()
+                self.assertNotIn("publish", [args[0] for args in self.commands])
+                if len(reads) < 3:
+                    self.assertNotIn("push", [args[0] for args in self.commands])
+            for path in (self.source / ".fdl/HEAD", self.source / ".fdl/commits" / self.COMMIT / "datapackage.json"):
+                path.unlink(missing_ok=True)
+            folder = self.source / ".fdl/commits" / self.COMMIT
+            if folder.exists():
+                folder.rmdir()
 
     def test_fetch_parent_catalog(self):
         with (

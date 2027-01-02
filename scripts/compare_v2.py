@@ -21,7 +21,8 @@ from uuid import UUID
 
 import duckdb
 
-from manifests import dataset_id, is_table, paths, version_number
+from manifests import dataset_id, is_table, paths
+from release_index import inactive, number, validate_history, version_number
 from published_files import data_files, qualified
 
 ROOT = "https://data.queria.io/datasets/queria"
@@ -132,19 +133,14 @@ def v1(root):
 
 def latest_manifest(root, read):
     listing = json.loads(read(f"{root}/datapackage.json"))
-    active = [r for r in listing["resources"] if "fdl:expired" not in r and "fdl:withdrawn" not in r]
+    validate_history(listing)
+    active = [r for r in listing["resources"] if not inactive(r)]
     if not active:
         raise ValueError("No active version")
 
-    def number(entry):
-        version = version_number(entry)
-        if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
-            raise ValueError("Unsupported version")
-        return tuple(map(int, version.split(".")))
-
     latest = max(active, key=number)
     commit = str(UUID(latest["fdl:commit"]))
-    if latest["path"] not in paths(commit):
+    if latest["path"] not in (paths(commit) if "fdl:version" in latest else paths(commit)[:1]):
         raise ValueError("Unexpected commit path")
     raw = read(f"{root}/{latest['path']}")
     if latest.get("hash") != "sha256:" + hashlib.sha256(raw).hexdigest():

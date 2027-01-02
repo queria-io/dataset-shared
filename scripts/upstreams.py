@@ -59,6 +59,15 @@ def locks(binary):
 
 
 @cache
+def install_command(binary):
+    """A development CLI changed lock to install without changing the version."""
+    probe = subprocess.run([binary, "install", "--help"], capture_output=True, text=True)
+    if probe.returncode not in (0, 2):
+        probe.check_returncode()
+    return "install" if probe.returncode == 0 and "--frozen" in probe.stdout else "lock"
+
+
+@cache
 def unified(binary):
     """Feature detection for prerelease builds with unchanged version numbers."""
     if not project_settings.supports_config(binary, "listing"):

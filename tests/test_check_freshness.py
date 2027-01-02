@@ -43,6 +43,14 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(self.read(self.V2), 5)
         self.assertEqual(self.read(self.V1 | self.V2), 5)
 
+    def test_named_release_uses_published_time_and_skips_expired_versions(self):
+        versions = {"resources": [
+            {"created": "2026-12-03T00:00:00Z"},
+            {"fdl:published": "2026-12-07T00:00:00Z"},
+            {"fdl:published": "2026-12-08T00:00:00Z", "fdl:expired": "2026-12-09T00:00:00Z"},
+        ]}
+        self.assertEqual(self.read({"datapackage.json": json.dumps(versions).encode()}), 7)
+
     def test_withdrawn_versions_do_not_count(self):
         listed = json.loads(self.V2["datapackage.json"])["resources"]
         for withdrawn in ({}, {"created": "2026-12-09T00:00:00Z"}):

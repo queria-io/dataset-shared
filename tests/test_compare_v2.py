@@ -24,8 +24,8 @@ class LatestManifestTest(unittest.TestCase):
         path = compare_v2.paths(self.commit)[old]
         active = {"fdl:commit": self.commit, "path": path, "fdl:version": "1.10.0",
                   "hash": "sha256:" + hashlib.sha256(raw).hexdigest()}
-        entries = [{"fdl:version": "2.0.0", "fdl:expired": "2026-01-01"},
-                   {"fdl:version": "3.0.0", "fdl:withdrawn": True}]
+        entries = [{"fdl:version": "2.0.0", "fdl:expired": "2026-01-01T00:00:00Z"},
+                   {"fdl:version": "3.0.0", "fdl:withdrawn": "cancelled"}]
         if not inactive:
             entries.extend([{"fdl:version": "1.9.0"}, active])
         if named:

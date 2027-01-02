@@ -57,6 +57,7 @@ class PublishTest(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "datapackage.json").write_text('{"name":"shop"}')
         self.enterContext(patch.object(publish_v2.upstreams, "locks", return_value=False))
+        self.enterContext(patch.object(publish_v2.upstreams, "install_command", return_value="lock"))
         self.enterContext(patch.object(publish_v2.upstreams, "unified", return_value=False))
         self.enterContext(patch.object(publish_v2.project_settings, "supports_config", return_value=True))
         self.raw = json.dumps({"name": "shop", "fdl:id": DATASET_ID, "fdl:commit": PARENT}).encode()
@@ -343,7 +344,7 @@ class PublishTest(unittest.TestCase):
             "    return keys | {'session_token': until.isoformat(), 'expires_at': until.isoformat()}\n"
         )
         scripts = Path(publish_v2.__file__).parent
-        for name in ("publish_v2.py", "project_settings.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py", "rdf_metadata.py"):
+        for name in ("publish_v2.py", "project_settings.py", "describe_v2.py", "manifests.py", "upstreams.py", "published_snapshot.py", "check_entities.py", "rdf_metadata.py", "release_index.py"):
             (self.root / name).write_bytes((scripts / name).read_bytes())
         folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="a b")))
         with patch.object(publish_v2, "__file__", str(self.root / "publish_v2.py")):

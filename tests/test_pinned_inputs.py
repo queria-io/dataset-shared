@@ -28,7 +28,7 @@ class PinTest(unittest.TestCase):
                      "hash": pins.digest(self.manifest)}
         self.index = json.dumps({"name": "e_stat", "resources": [
             self.item, self.item | {"fdl:version": "1.9.0", "fdl:commit": A, "path": f"commits/{A}.json"},
-            self.item | {"fdl:version": "2.0.0", "fdl:withdrawn": True}]}).encode()
+            self.item | {"fdl:version": "2.0.0", "fdl:withdrawn": "cancelled"}]}).encode()
         self.read = self.enterContext(patch.object(pins, "fetch", return_value=self.index))
         self.selected = pins.resolve(1)
         self.assertEqual(self.selected["e_stat"]["version"], "1.11.0")

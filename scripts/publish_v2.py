@@ -28,6 +28,7 @@ import describe_v2
 import check_entities
 import rdf_metadata
 import manifests
+import release_index
 import project_settings
 import queria_token
 import upstreams
@@ -169,7 +170,7 @@ def storage(auth):
     return read, fetch, media
 
 
-def latest_entry(name, read, *, detached=False):
+def latest_entry(name, read, *, detached=False, writing=False):
     """The version with the highest number, which readers get. None before the first one."""
     raw = read("datapackage.json")
     if raw is None:
@@ -177,12 +178,19 @@ def latest_entry(name, read, *, detached=False):
     listing = json.loads(raw)
     if listing["name"] != name or not listing["resources"]:
         raise ValueError(f"Expected published versions of {name}")
+    mixed = release_index.validate_history(listing)
+    if writing and mixed:
+        raise ValueError("Cannot write mixed history until the writer supports migration")
     if detached:
         from fdl.versions import Listed
         Listed.read(listing)
-    entry = max(listing["resources"], key=lambda r: tuple(map(int, manifests.version_number(r).split("."))))
+    entry = max(listing["resources"], key=release_index.number)
+    if writing and not detached and "fdl:version" not in entry:
+        raise ValueError("The selected writer cannot resume a named version index")
     if entry.get("fdl:withdrawn"):
         raise ValueError("The latest version is withdrawn")
+    if entry.get("fdl:expiring"):
+        raise ValueError("The latest version is expiring")
     if entry.get("fdl:expired"):
         raise ValueError("The latest version is expired")
     return entry
@@ -191,7 +199,8 @@ def latest_entry(name, read, *, detached=False):
 def read_manifest(name, entry, read):
     """Read and verify the manifest against its published index entry."""
     commit = str(UUID(entry["fdl:commit"]))
-    if entry["path"] not in manifests.paths(commit):
+    allowed = manifests.paths(commit)
+    if entry["path"] not in (allowed if "fdl:version" in entry else allowed[:1]):
         raise ValueError("Unexpected commit path")
     raw = read(entry["path"])
     if raw is None:
@@ -209,11 +218,9 @@ def restore_latest(root, name, read, *, detached=False):
     again if there is nothing to commit.
 
     Returns its entry in the list and its manifest, both None before the first version."""
-    entry = latest_entry(name, read, detached=detached)
+    entry = latest_entry(name, read, detached=detached, writing=True)
     if entry is None:
         return None, None
-    if not detached and "fdl:version" not in entry:
-        raise ValueError("The selected writer cannot resume a named version index")
     manifest, raw = read_manifest(name, entry, read)
     commit = manifest["fdl:commit"]
     folder = root / ".fdl/commits" / commit
@@ -467,7 +474,7 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     elif "dependencies" in config:
         raise ValueError("This dataset requires an FDL CLI with unified dependencies")
     if used or config.get(upstreams.DEFINITIONS) or config.get("dependencies"):
-        note = [binary, "lock" if lock else "pin"]
+        note = [binary, upstreams.install_command(binary) if lock else "pin"]
         upstreams.pin(lambda: subprocess.run(note, cwd=root, env=plain, check=True), package, used, lock)
         if used := {k: v for k, v in used.items() if k in upstreams.pinned(root)}:
             dbt.write_text(json.dumps(manifest))
@@ -502,7 +509,7 @@ def publish(root, binary, remote, dataset, name, version, store, parent, documen
     # The first ones can have expired by now.
     read, *_ = storage(credentials(dataset))
     current_v1(remote, version)
-    if latest_entry(name, read) != parent:
+    if latest_entry(name, read, writing=True) != parent:
         raise RuntimeError("The v2 versions changed during push")
     # Also run on an unchanged HEAD to repair an interrupted REST config update.
     fdl("publish", "--to", "remote", commit)

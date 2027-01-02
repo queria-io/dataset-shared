@@ -131,6 +131,17 @@ class UpstreamsTest(unittest.TestCase):
         with patch.object(upstreams.project_settings, "supports_config", return_value=False):
             self.assertFalse(upstreams.unified("alpha"))
 
+    def test_install_is_detected_by_frozen_support(self):
+        for binary, code, help_text, expected in (
+            ("legacy", 2, "", "lock"), ("other", 0, "install", "lock"),
+            ("current", 0, "install --frozen", "install"),
+        ):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], code, help_text)):
+                self.assertEqual(upstreams.install_command(binary), expected)
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                upstreams.install_command("broken")
+
     def test_the_alphas_have_no_lock(self):
         for version, lock in (("2.0.0-alpha.8", False), ("2.0.0-alpha.10", True), ("2.0.0-rc.1", True), ("2.1.0", True)):
             path = self.root / version

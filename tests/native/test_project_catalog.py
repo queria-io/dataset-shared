@@ -31,7 +31,7 @@ class CatalogTests(unittest.TestCase):
             raw = json.dumps({"name": "example", "fdl:commit": commit, "fdl:ducklakeCatalog": catalog}).encode()
             files[path] = raw
             entries.append({"fdl:version": f"1.0.{i}", "fdl:commit": commit, "path": path,
-                            "fdl:expired": i == 3, "hash": "sha256:" + hashlib.sha256(raw).hexdigest()})
+                            **({"fdl:expired": "2027-01-01T00:00:00Z"} if i == 3 else {}), "hash": "sha256:" + hashlib.sha256(raw).hexdigest()})
             expected.append((base + catalog["path"], catalog["dataPath"]))
         files["datapackage.json"] = json.dumps({"name": "example", "resources": entries}).encode()
         self.assertEqual(list(catalogs("example", read=files.get)), [expected[1], expected[0]])

@@ -21,11 +21,6 @@ def name_schemas(root):
             path.write_text(new)
 
 
-def version_number(entry):
-    """Legacy entries used fdl:version. A new index uses the resource name."""
-    return entry["fdl:version"] if "fdl:version" in entry else entry["name"]
-
-
 def dataset_id(manifest):
     if "id" in manifest:
         if "fdl:id" in manifest and manifest["fdl:id"] != manifest["id"]:
