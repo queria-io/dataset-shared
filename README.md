@@ -1064,7 +1064,12 @@ annotations:
 - `chart`: `trend`・`rank`・`map`・`breakdown`・`none`。先頭が既定
 - 割合のように 2 つの集計から作る指標は、`agg` を書かず `expr` に式を書く（`sum(a) / sum(b)`）
 
-`scripts/metric_values.py` が定義を読む。
+`scripts/metric_values.py` は、表示指定のある指標だけを処理する。
+Ossie では `datapackage.json` の `resources` に登録したローカルの `.ossie.yaml`、`.ossie.yml`、`.ossie.json` または `application/vnd.ossie+json` を読む。
+`*.fdl.yml` または `*.fdl.md` の `table` と `annotations.queria.metrics` の名前を、モデルの `source.identifier`（スキーマ名と表名）と指標名に対応させる。
+例えば `sum(src_revenue)` のフィールドが `"revenue"` を指す場合、実列に対して `sum(revenue)` を計算する。
+対応するのは単一列の sum、max、min、count、avg、median。表示対象の定義が重複した場合や、未対応の式はエラーになる。
+従来の表内の `metrics` も読み取れる。同じ指標はどちらか片方だけに定義する。
 
 ```bash
 uv run --with pyyaml python shared/scripts/metric_values.py check .   # 定義の検査。問題があれば 1 行ずつ出して失敗する

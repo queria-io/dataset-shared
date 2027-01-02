@@ -3,6 +3,7 @@
 実行: python -m unittest discover -s tests
 """
 
+import json
 import sys
 import tempfile
 import unittest
@@ -42,6 +43,62 @@ def repo(table: str) -> Path:
     path.parent.mkdir(parents=True)
     path.write_text(table)
     return root
+
+
+class OssieTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = root = Path(tmp.name)
+        (root / "dbt_project.yml").write_text("name: stats")
+        (root / "models").mkdir()
+        table = TABLE.split("metrics:", 1)[0] + "annotations:" + TABLE.split("annotations:")[1]
+        table = table.replace("        where: \"kind = 'a'\"\n", "")
+        (root / "models/note.fdl.md").write_text("---\ntable: labor.rates\n" + table + "---\nGuide")
+        self.field = {"name": "src_rate", "expression": {"sql": '"value"'}}
+        self.metric = {"name": "rate", "expression": {"sql": "AVG(src_rate)"}}
+        self.dataset = {
+            "name": "labor__rates",
+            "source": {"kind": "table", "identifier": ["labor", "rates"]},
+            "fields": [self.field],
+            "metrics": [self.metric],
+        }
+
+    def read(self, path="example.ossie.yml", **options):
+        resource = {"name": "model", "path": path, **options}
+        (self.root / "datapackage.json").write_text(json.dumps({"resources": [resource]}))
+        if ".." not in path:
+            model = {"version": "0.3.0.dev0", "name": "stats", "datasets": [self.dataset]}
+            (self.root / path).write_text(json.dumps(model))
+        [number] = metric_values.numbers(self.root)
+        return number
+
+    def test_resolves_table_and_field(self):
+        for number in (self.read(), self.read("model", mediatype="application/vnd.ossie+json")):
+            self.assertEqual(metric_values.problems(number), [])
+            self.assertIn("avg(value)", metric_values.latest(number))
+            self.assertIn("FROM stats.labor.rates", metric_values.latest(number))
+
+    def test_other_source_cannot_supply_same_name(self):
+        self.dataset["source"]["identifier"][0] = "other"
+        self.assertIsNone(self.read()["metric"])
+
+    def test_ambiguous(self):
+        self.dataset["metrics"].append(self.metric)
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            self.read()
+
+    def test_no_arbitrary_sql(self):
+        self.field["expression"]["sql"] = "value + 1"
+        with self.assertRaisesRegex(ValueError, "declared column"):
+            self.read()
+        self.metric["expression"]["sql"] = "sum(src_rate) FROM other"
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            self.read()
+
+    def test_rejects_escape(self):
+        with self.assertRaisesRegex(ValueError, "local Ossie"):
+            self.read("../other.ossie.yaml")
 
 
 class MetricValuesTest(unittest.TestCase):
