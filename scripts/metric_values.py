@@ -1,13 +1,12 @@
 """The numbers a dataset declares in its table description files: check them, print
 their SQL, or run it.
 
-A number is a metric of a table (`metrics:` in the table's tabledoc file, which holds
-the expression) plus how to show it, written under `annotations.queria.metrics` with
+A number is a metric of a table (from an Ossie resource or the table file) plus how to show it, written under `annotations.queria.metrics` with
 the metric's name as the key:
 
     metrics:
       - name: unemployment_rate
-    expr: "avg(value) filter (where indicator_code = '08' and frequency = '月次')"
+        expr: "avg(value) filter (where indicator_code = '08' and frequency = '月次')"
     annotations:
       queria:
         metrics:
@@ -59,12 +58,18 @@ area), so a table with many columns does not grow into every combination.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
+
+if __package__:
+    from . import fdl_files
+else:
+    import fdl_files
 
 CHARTS = ("trend", "rank", "map", "breakdown", "none")
 LAYERS = ("mart_",)
@@ -86,7 +91,7 @@ AGGREGATES = {
 def table_name(path: Path, dataset: str) -> str:
     """`<dataset>.<schema>.<table>` of a table file under models/<schema>/<layer>/."""
     schema = path.parts[path.parts.index("models") + 1]
-    stem = path.name.removesuffix(".tabledoc.yml").removesuffix(".fdl.yml")
+    stem = path.name.removesuffix(".tabledoc.yml").removesuffix(".fdl.yml").removesuffix(".fdl.md")
     for prefix in (*LAYERS, f"{schema}_", f"{dataset}_"):
         stem = stem.removeprefix(prefix)
     return f"{dataset}.{schema}.{stem}"
@@ -108,23 +113,84 @@ def parts(by: dict) -> list[str]:
     return list(dict.fromkeys([by["column"], by["label"]]))
 
 
+def ossie_metrics(repo: Path) -> dict:
+    """Index local model metrics by physical table. Resolve only the ones used for display."""
+    if not (repo / "datapackage.json").is_file():
+        return {}
+    index = {}
+    for resource in fdl_files.package(repo).get("resources", []):
+        path = resource.get("path")
+        if not isinstance(path, str):
+            continue
+        media = (resource.get("mediatype") or "").split(";")[0].strip().lower()
+        if media != "application/vnd.ossie+json" and not path.lower().endswith((".ossie.yaml", ".ossie.yml", ".ossie.json")):
+            continue
+        file = (repo / path).resolve()
+        if Path(path).is_absolute() or ".." in Path(path).parts or not file.is_relative_to(repo.resolve()):
+            raise ValueError(f"Expected a local Ossie resource: {path}")
+        is_json = media == "application/vnd.ossie+json" or file.suffix.lower() == ".json"
+        model = json.loads(file.read_text()) if is_json else fdl_files.parse(file)
+        for dataset in model["datasets"]:
+            source = dataset["source"]
+            parts = source.get("identifier", [])
+            if source.get("kind") != "table" or not isinstance(parts, list) or len(parts) != 2:
+                continue
+            for metric in dataset.get("metrics", []):
+                key = (".".join(parts), metric["name"])
+                index.setdefault(key, []).append((dataset, metric))
+    return index
+
+
+def display_metric(index: dict, table: str, name: str, record: dict) -> dict | None:
+    """Only translate plain column aggregates. Never splice model SQL into a query."""
+    matches = index.get((table, name), [])
+    local = [m for m in record.get("metrics") or [] if m["name"] == name]
+    if len(matches) + len(local) > 1:
+        raise ValueError(f"Ambiguous metric: {table}.{name}")
+    if not matches:
+        return local[0] if local else None
+    dataset, metric = matches[0]
+    sql = metric["expression"]["sql"].strip()
+    match = re.fullmatch(r"(sum|max|min|count|avg|median)\s*\(\s*([a-z_]\w*)\s*\)", sql, re.I | re.ASCII)
+    if not match or dataset.get("filters") or metric.get("filters"):
+        raise ValueError(f"Unsupported Ossie expression: {table}.{name}")
+    agg, field = match.groups()
+    fields = [f for f in dataset["fields"] if f["name"] == field]
+    if len(fields) != 1:
+        raise ValueError(f"Expected one Ossie field: {table}.{field}")
+    column = fields[0]["expression"]["sql"].strip()
+    if re.fullmatch(r'"[A-Za-z_]\w*"', column, re.ASCII):
+        column = column[1:-1]
+    if not re.fullmatch(r"[A-Za-z_]\w*", column, re.ASCII) or column not in {c["name"] for c in record["columns"]}:
+        raise ValueError(f"Expected a declared column: {table}.{field}")
+    return {"name": name, "agg": "average" if agg.lower() == "avg" else agg.lower(), "expr": column}
+
+
 def numbers(repo: Path) -> list[dict]:
-    """Every number the repository's table files declare."""
+    """Display annotations choose which metrics get a chart."""
     dataset = yaml.safe_load((repo / "dbt_project.yml").read_text())["name"]
-    files = sorted([*repo.glob("models/**/*.tabledoc.yml"), *repo.glob("models/**/*.fdl.yml")])
-    records = [(path, yaml.safe_load(path.read_text()) or {}) for path in files]
-    return [
-        {
-            "table": table_name(path.relative_to(repo), dataset),
-            "file": str(path.relative_to(repo)),
-            "name": name,
-            "metric": next((m for m in record.get("metrics") or [] if m.get("name") == name), None),
-            "columns": [column["name"] for column in record.get("columns") or []],
-            "shown": shown or {},
-        }
-        for path, record in records
-        for name, shown in ((record.get("annotations") or {}).get("queria", {}).get("metrics") or {}).items()
-    ]
+    index = ossie_metrics(repo)
+    result = []
+    patterns = ("*.tabledoc.yml", "*.fdl.yml", "*.fdl.md")
+    for path in sorted(p for pattern in patterns for p in (repo / "models").rglob(pattern)):
+        record = (yaml.safe_load(path.read_text()) or {}) if path.name.endswith(".tabledoc.yml") else fdl_files.parse(path)
+        shown = (record.get("annotations") or {}).get("queria", {}).get("metrics") or {}
+        if not shown:
+            continue
+        table = None if path.name.endswith(".tabledoc.yml") else record.get("table")
+        table = table or table_name(path.relative_to(repo), dataset).split(".", 1)[1]
+        if not re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", table, re.ASCII):
+            raise ValueError(f"Invalid table: {table}")
+        for name, options in shown.items():
+            result.append({
+                "table": f"{dataset}.{table}",
+                "file": str(path.relative_to(repo)),
+                "name": name,
+                "metric": display_metric(index, table, name, record),
+                "columns": [column["name"] for column in record.get("columns") or []],
+                "shown": options or {},
+            })
+    return result
 
 
 def problems(number: dict) -> list[str]:
