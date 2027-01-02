@@ -173,24 +173,30 @@ def storage(auth):
 BASE_INDEX = ".fdl/base-index.sha256"
 
 
+class ReadOnlyStore:
+    """Expose only the two object operations used by the FDL history checks."""
+
+    def __init__(self, read):
+        self.get = read
+
+    def read(self, key):
+        from fdl.store import Object
+        data = self.get(key)
+        return Object(data) if data is not None else None
+
+    def exists(self, key):
+        return self.get(key) is not None
+
+
 def verify_migration(read, raw, listing):
     """Use the writer's release ledger, not only the public projection, to resume a migration."""
     try:
         from fdl import migration, releases, versions
         from fdl.errors import FdlError
-        from fdl.store import Object
     except ImportError as error:
         raise ValueError("Cannot write mixed history without migration support") from error
 
-    class ReadOnlyStore:
-        def read(self, key):
-            data = read(key)
-            return Object(data) if data is not None else None
-
-        def exists(self, key):
-            return read(key) is not None
-
-    store = ReadOnlyStore()
+    store = ReadOnlyStore(read)
     try:
         versions.reservation(store, listing["id"], listing["name"])
         # current() checks the legacy checkpoint, predecessors, expiration markers

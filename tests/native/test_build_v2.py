@@ -23,6 +23,28 @@ def manifest(*resources, **more):
 
 
 class NativeBuildTest(unittest.TestCase):
+    def test_registered_remote_binds_name_and_reuses_scoped_credentials(self):
+        api = build_v2.publish_v2
+        with (patch.dict(os.environ, {"FDL_MIGRATED_ID": "expected"}, clear=True),
+              patch.object(api, "credentials") as credentials, patch.object(api, "storage") as storage,
+              patch.object(api, "aws", return_value={})):
+            with patch.dict(os.environ, {"FDL_REMOTE": "https://data.queria.io/datasets/queria/other/"}):
+                with self.assertRaisesRegex(ValueError, "target differs"):
+                    build_v2.Host("demo")
+            credentials.assert_not_called()
+            credentials.return_value = {"store": "s3://example/demo/", "fdl_id": "wrong"}
+            with self.assertRaisesRegex(ValueError, "ID differs"):
+                build_v2.Host("demo")
+            credentials.reset_mock()
+            credentials.return_value["fdl_id"] = "expected"
+            storage.return_value = ({"one": b"1"}.get, None, None)
+            host = build_v2.Host("demo")
+            self.addCleanup(host.config.cleanup)
+            self.assertEqual(host.read("one"), b"1")
+            self.assertIsNone(host.read("absent"))
+            credentials.assert_called_once_with("queria/demo")
+
+
     def test_build_and_reader_share_the_wheel_environment(self):
         with patch.object(build_v2, "build") as api:
             with patch.object(build_v2, "PARENT") as parent:

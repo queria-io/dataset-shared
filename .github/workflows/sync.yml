@@ -535,6 +535,7 @@ jobs:
       - name: Check inputs before setup
         id: preflight
         if: >-
+          !vars.FDL_MIGRATED_ID &&
           (steps.declaration.outputs.enabled == 'true' || vars.FDL_DBT_SELECTIVE == 'true') &&
           steps.version.outputs.artifact == 'wheel' &&
           steps.version.outputs.enabled == 'true' && !inputs.city_steps && !inputs.directory &&
@@ -723,6 +724,7 @@ jobs:
           FDL_INPUT_EXTERNAL: ${{ steps.preflight.outputs.external }}
           FDL_DBT_FINGERPRINT: ${{ steps.preflight.outputs.fingerprint }}
           FDL_V2: ${{ steps.fdl-v2.outputs.path }}
+          FDL_MIGRATED_ID: ${{ vars.FDL_MIGRATED_ID }}
           FDL_V2_READERS: ${{ steps.version.outputs.readers }}
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}
           REINFOLIB_API_KEY: ${{ secrets.REINFOLIB_API_KEY }}
