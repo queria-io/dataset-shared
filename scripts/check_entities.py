@@ -183,6 +183,17 @@ def check(candidate, *required):
         details = [name + ": " + ", ".join(keys) for name, keys in grouped.items()]
         raise RuntimeError(f"Missing definitions for {len(grouped)} entities:\n" + "\n".join(details))
 
+    # Local code-to-label tables have no vocabulary name to track in fields().
+    def local_registers(package):
+        for table in package.get("resources", []):
+            ref = table.get("queria:register")
+            if ref and "label" in ref:
+                yield table["name"], ref["column"], ref["label"]
+
+    expected = {r for source in required if source for r in local_registers(source)}
+    if removed := expected.difference(local_registers(candidate)):
+        raise RuntimeError(f"Missing table registers: {sorted(removed)}")
+
     assigned = identifiers(candidate)
     lost = sorted({
         f"{table}.{column} ({name})"

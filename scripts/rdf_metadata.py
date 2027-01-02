@@ -140,12 +140,21 @@ def validate(package):
             ref = table["queria:register"]
             if not isinstance(ref, dict) or "column" not in ref or ref.keys() - {"column", "label"}:
                 raise ValueError(f"Invalid register on {table['name']}")
-            if "label" in ref and ref["label"] not in columns:
+            if "label" in ref and (not isinstance(ref["label"], str) or ref["label"] not in columns):
                 raise ValueError(f"Unknown register label on {table['name']}")
-            name = identifier(ref["column"])
-            if name in seen:
-                raise ValueError(f"Duplicate register for {name}")
-            seen.add(name)
+            key = ref["column"]
+            if not isinstance(key, str) or key not in columns:
+                raise ValueError(f"Missing identifier column {table['name']}.{key}")
+            # A table-local value label need not define or refer to a vocabulary class.
+            # Registers moved from a legacy entity still require that entity in convert().
+            if term(columns[key]) is None:
+                if "label" not in ref or columns[key].get("fdl:form") == "name":
+                    raise ValueError(f"Missing identifier column {table['name']}.{key}")
+            else:
+                name = identifier(key)
+                if name in seen:
+                    raise ValueError(f"Duplicate register for {name}")
+                seen.add(name)
         relations = table.get("queria:relations", [])
         if not isinstance(relations, list):
             raise ValueError(f"Expected an array of relations on {table['name']}")

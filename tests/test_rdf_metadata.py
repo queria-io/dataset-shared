@@ -61,6 +61,25 @@ class MetadataTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "register label"):
             check_entities.check(manifest)
 
+    def test_local_label_registers_preserve_identity_without_vocabulary(self):
+        tables = [{"name": "main." + name, "queria:register": {"column": "id", "label": "title"},
+                   "schema": {"fields": [{"name": "id"}, {"name": "title"}]}}
+                  for name in ("cities5", "cities6", "prefectures")]
+        package = {"resources": tables}
+        self.assertEqual(rdf_metadata.validate(package), set())
+        check_entities.check(package, package)
+        check_entities.check_resolved(package)
+        with self.assertRaisesRegex(RuntimeError, "Missing table registers"):
+            check_entities.check({"resources": tables[:2]}, package)
+        for ref, error in [({"column": "id"}, "identifier"),
+                           ({"column": "other", "label": "title"}, "identifier"),
+                           ({"column": "id", "label": "other"}, "label")]:
+            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, error):
+                rdf_metadata.validate({"resources": [tables[0] | {"queria:register": ref}]})
+        self.field.pop("rdfType")
+        with self.assertRaisesRegex(RuntimeError, "Missing definitions"):
+            check_entities.check({"resources": [self.table]}, self.source)
+
     def test_relations_need_real_code_columns(self):
         link = {"subject": "law_id", "property": "example", "object": "country"}
         path = self.root / "more.fdl.yml"
