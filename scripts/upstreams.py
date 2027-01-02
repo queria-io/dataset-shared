@@ -45,7 +45,10 @@ def attached(profiles, own):
         outputs = profile.get("outputs") if isinstance(profile, dict) else None
         for target in (outputs or {}).values():
             for attach in target.get("attach") or []:
-                url = DATASET.search(rendered(str(attach.get("path"))))
+                location = attach.get("path")
+                if attach.get("type") == "iceberg":
+                    location = (attach.get("options") or {}).get("URI")
+                url = DATASET.search(rendered(str(location)))
                 if url and url[0] != own and attach.get("alias"):
                     found[attach["alias"]] = url[0]
     return found

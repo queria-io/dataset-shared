@@ -10,10 +10,13 @@ import subprocess
 import time
 from uuid import UUID
 
-from manifests import dataset_id
+from manifests import dataset_id, is_table
 from release_index import inactive, number, validate_history, version_number
 
 BASE = "https://data.queria.io/datasets/queria/"
+
+
+EXACT = r"=?(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 
 
 def declarations(root=Path(".")):
@@ -28,8 +31,9 @@ def declarations(root=Path(".")):
     if not isinstance(deps, dict) or len(deps) > 16:
         raise ValueError("expected up to 16 dependencies")
     for alias, spec in deps.items():
-        if not re.fullmatch(r"[a-z_][a-z0-9_]{0,99}", alias) or spec != f"queria/{alias}@*":
-            raise ValueError("fast inputs require public queria/NAME@* with the same alias")
+        if (not re.fullmatch(r"[a-z_][a-z0-9_]{0,99}", alias) or not isinstance(spec, str)
+                or not re.fullmatch(rf"queria/{alias}@(?:\*|{EXACT})", spec)):
+            raise ValueError("fast inputs require public queria/NAME@* or an exact version with the same alias")
     return deps
 
 
@@ -50,7 +54,7 @@ def fetch(name, key, deadline, limit, *, legacy=False):
     return raw[:-3]
 
 
-def choose(name, raw, pin=None):
+def choose(name, raw, pin=None, *, version=None):
     package = json.loads(raw)
     if package["name"] != name:
         raise ValueError("wrong package")
@@ -61,7 +65,11 @@ def choose(name, raw, pin=None):
             continue
         if pin and pin != item["fdl:commit"]:
             continue
+        if version and version_number(item) != version:
+            continue
         active[number(item)] = item
+    if not active:
+        raise ValueError(f"no active release matching {name}")
     item = active[max(active)]
     commit = str(UUID(item["fdl:commit"]))
     allowed = {f"datapackage-{commit}.json"}
@@ -85,15 +93,31 @@ def ducklake_input(name, raw, pin=None):
     return item
 
 
+def verify_iceberg(name, item, deadline):
+    if os.getenv("FDL_ICEBERG_INPUTS") != "1":
+        raise ValueError(f"{name}@{item['commit']} requires a pinned Iceberg input")
+    # Only a public, fixed REST endpoint. Disallow redirects via Iceberg configuration.
+    config = json.loads(fetch(name, f"rest/{item['commit']}/v1/config", deadline, 1 << 20))
+    if not isinstance(config, dict) or config.get("defaults", {}) != {} or config.get("overrides", {}) != {}:
+        raise ValueError("unexpected Iceberg REST config")
+
+
 def resolve(deadline):
     def one(name):
+        requested = deps[name].split("@")[1].lstrip("=")
+        version = None if requested == "*" else requested
         raw = fetch(name, "datapackage.json", deadline, 2**20)
         if raw is None:
+            if version:
+                raise ValueError("an exact version requires a public version index")
             # Only Overture Maps still lacks a public version index.
             from declared_inputs import upstream_commit
             return {"commit": upstream_commit("queria/" + name, deadline)}
         pin = os.getenv("FDL_STAGE_E_STAT") if name == "e_stat" and os.getenv("FDL_V2_STORE") else None
-        return ducklake_input(name, raw, pin)
+        selected = choose(name, raw, pin, version=version)
+        if selected.get("iceberg"):
+            verify_iceberg(name, selected, deadline)
+        return selected
 
     deps = declarations()
     with ThreadPoolExecutor(4) as pool:
@@ -169,6 +193,10 @@ def bind_lock(path, selected, *, materialized=False, repository=False):
                     or (version == 2 and ("path" in entry or "catalog" in entry))
                     or any(entry.get(k) != item[k] for k in ("version", "commit", "hash", "id") if k in item)):
                 raise ValueError(f"lock mismatch for {name}")
+            if item.get("iceberg"):
+                expected = {"url": entry["url"], "version": "=" + item["version"]}
+                if version != 2 or (not repository and entry.get("requested") != expected):
+                    raise ValueError(f"Iceberg lock mismatch for {name}")
             # Earlier indexes omit the dataset ID. Bind the lock to the downloaded descriptor too.
             item["id"] = entry["id"]
             if materialized:
@@ -176,6 +204,8 @@ def bind_lock(path, selected, *, materialized=False, repository=False):
                 manifest = json.loads(raw)
                 if digest(raw) != item["hash"] or dataset_id(manifest) != item["id"]:
                     raise ValueError(f"materialized input mismatch for {name}")
+                if item.get("iceberg"):
+                    continue
                 if digest((folder() / name / "metadata.db").read_bytes()) != manifest["fdl:ducklakeCatalog"]["hash"]:
                     raise ValueError(f"materialized catalog mismatch for {name}")
     return selected
@@ -183,7 +213,74 @@ def bind_lock(path, selected, *, materialized=False, repository=False):
 
 def check_lock(source, *, materialized=False):
     selected = json.loads((folder() / "selection.json").read_bytes())
-    return bind_lock(source / "fdl-lock.json", selected, materialized=materialized)
+    bind_lock(source / "fdl-lock.json", selected, materialized=materialized)
+    if materialized:
+        iceberg = {k: v["commit"] for k, v in selected.items() if v.get("iceberg")}
+        if iceberg:
+            if (folder() / "dbt/profiles.yml").read_bytes() != dbt_profile(iceberg):
+                raise ValueError("Iceberg profile changed during build")
+            deadline = time.monotonic() + 30
+            with ThreadPoolExecutor(4) as pool:
+                list(pool.map(lambda name: verify_current(name, selected[name], deadline), iceberg))
+    return selected
+
+
+def dbt_profile(iceberg):
+    """Change only known public read-only DuckLake inputs in a private copy."""
+    import yaml
+    from upstreams import ENV_VAR
+
+    def public_root(match):
+        if match[2] == "UPSTREAM_CATALOGS" and match[4] in (None, BASE.rstrip("/")):
+            return BASE.rstrip("/")
+        return match[0]
+
+    profiles = yaml.safe_load(Path("profiles.yml").read_text())
+    used = set()
+    for profile in profiles.values():
+        if not isinstance(profile, dict):
+            continue
+        for output in (profile.get("outputs") or {}).values():
+            seen = set()
+            for attachment in output.get("attach") or []:
+                name = attachment.get("alias")
+                if name not in iceberg:
+                    continue
+                path = ENV_VAR.sub(public_root, attachment.get("path", ""))
+                if (name in seen or output.get("type") != "duckdb" or attachment.get("read_only") is not True
+                        or attachment.keys() - {"alias", "path", "is_ducklake", "read_only"}
+                        or path != f"ducklake:{BASE}{name}/metadata.db"):
+                    raise ValueError(f"expected a single public read-only DuckLake attachment for {name}")
+                attachment.clear()
+                attachment.update(
+                    alias=name, path="x", type="iceberg", read_only=True,
+                    options={"URI": f"{BASE}{name}/rest/{iceberg[name]}",
+                             "AUTHORIZATION_TYPE": "none", "ACCESS_DELEGATION_MODE": "none"},
+                )
+                seen.add(name)
+                used.add(name)
+            if seen:
+                extensions = output.setdefault("extensions", [])
+                for extension in ("httpfs", "iceberg"):
+                    if extension not in extensions:
+                        extensions.append(extension)
+    if used != iceberg.keys():
+        raise ValueError("missing read-only Iceberg input attachment")
+    return yaml.safe_dump(profiles, allow_unicode=True, sort_keys=False).encode()
+
+
+def write_profile(iceberg):
+    profile = dbt_profile(iceberg)
+    directory = folder() / "dbt"
+    directory.mkdir(mode=0o700)
+    (directory / "profiles.yml").write_bytes(profile)
+
+
+def verify_current(name, item, deadline):
+    raw = fetch(name, "datapackage.json", deadline, 2**20)
+    if raw is None or choose(name, raw, item["commit"]) != item:
+        raise ValueError(f"pinned release changed for {name}")
+    verify_iceberg(name, item, deadline)
 
 
 def materialize():
@@ -201,6 +298,8 @@ def materialize():
             if not sep or re.findall(rb"(?im)^fdl-version: *([^\r\n]+)", headers) != [commit.encode()]:
                 raise ValueError("legacy catalog commit mismatch")
         else:
+            if item.get("iceberg"):
+                verify_current(name, item, deadline)
             manifest = fetch(name, item["path"], deadline, 32 << 20)
             doc = json.loads(manifest)
             if digest(manifest) != item["hash"] or doc["name"] != name or doc["fdl:commit"] != commit:
@@ -208,7 +307,15 @@ def materialize():
             # A writer recovery record is outside the manifest hash. Never use it as a public input.
             if dataset_id(doc) != item["id"]:
                 raise ValueError("manifest ID mismatch")
-            if item.get("iceberg") or "fdl:ducklakeCatalog" not in doc:
+            if item.get("iceberg"):
+                if not any(is_table(resource) for resource in doc.get("resources", [])):
+                    raise ValueError(f"missing Iceberg tables for {name}")
+                dest = folder() / name
+                dest.mkdir()
+                (dest / "datapackage.json").write_bytes(manifest)
+                print(f"Verified Iceberg input {name} {commit}", flush=True)
+                return
+            if "fdl:ducklakeCatalog" not in doc:
                 raise ValueError(f"{name}@{commit} requires a pinned Iceberg input, not a DuckLake catalog")
             catalog = doc["fdl:ducklakeCatalog"]
             path = catalog["path"]
@@ -229,6 +336,9 @@ def materialize():
 
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(download, selected))
+    iceberg = {k: v["commit"] for k, v in selected.items() if v.get("iceberg")}
+    if iceberg:
+        write_profile(iceberg)
 
 
 if __name__ == "__main__":
