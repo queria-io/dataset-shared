@@ -172,6 +172,33 @@ class StoreTest(Folder):
         self.assertEqual([p.name for p in (self.source / "tables").iterdir()], ["new"])
         self.assertEqual(sorted(p.name for p in (self.top / "store/tables").iterdir()), ["added", "deletes"])
 
+    def test_index_scan_budget_in_production_and_local_replay(self):
+        auth = {"store": "s3://test/prefix/", "region": "auto", "endpoint": "https://example.invalid"}
+        with (
+            patch.dict(os.environ, {"FDL_TOKEN": "login", "FDL_REPLAY_DATASET": "queria/gov_documents"}, clear=True),
+            patch.object(build_v2.publish_v2, "credentials", return_value=auth),
+            patch.object(build_v2, "binary", return_value="fdl"),
+            patch.object(build_v2.subprocess, "run") as run,
+        ):
+            remote = build_v2.Host("gov_documents")
+            other = build_v2.Host("other")
+            self.addCleanup(remote.config.cleanup)
+            self.addCleanup(other.config.cleanup)
+            os.environ["FDL_V2_STORE"] = str(self.top / "store")
+            replay = build_v2.Host("gov_documents_inputs_123_1")
+            for host, expected in [(remote, "8192"), (replay, "8192"), (other, "3072")]:
+                host.fdl("commit")
+                env = run.call_args.kwargs["env"]
+                self.assertEqual(env["FDL_SCAN_MEMORY_MIB"], expected)
+                if host is replay:
+                    self.assertNotIn("AWS_CONFIG_FILE", env)
+                for command in [("commit", "--meta-only"), ("lock",), ("push",)]:
+                    host.fdl(*command)
+                    self.assertNotIn("FDL_SCAN_MEMORY_MIB", run.call_args.kwargs["env"])
+            del os.environ["FDL_REPLAY_DATASET"]
+            replay.fdl("commit")
+            self.assertNotIn("FDL_SCAN_MEMORY_MIB", run.call_args.kwargs["env"])
+
     def test_fdl_gets_credentials_by_itself_except_to_pin(self):
         auth = {"store": "s3://test/prefix/", "region": "auto", "endpoint": "https://example.invalid"}
         with (
