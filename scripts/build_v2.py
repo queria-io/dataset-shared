@@ -36,6 +36,7 @@ from functools import cache
 from importlib.metadata import version
 from pathlib import Path
 
+import duckdb
 from fdl import build, fetch
 
 import check_description
@@ -408,6 +409,38 @@ def check(folder, parent, meta_only, python=frozenset(), read=None, base=None, *
         sys.exit("\n".join([*(f"::error::{line}" for line in lost), check_description.HELP]))
 
 
+def put_entry_catalog(host, commit):
+    """Put the DuckLake catalog that Queria serves as metadata.db for this version.
+
+    The catalog kept for the next build has relative data paths, so readers cannot attach it.
+    This copy reads the tables from the published URL. Queria serves only a copy that is older
+    than the registration of the version, so put it before publish_v2.show and never replace it.
+    """
+    record = SOURCE / ".fdl/commits" / commit / "recovery.json"
+    key = f"commits/{commit}/metadata.db"
+    if not record.is_file() or host.read(key) is not None:
+        return
+    kept = json.loads(record.read_bytes()).get("catalog")
+    if kept is None:
+        return
+    # A version that changes the description alone shares the catalog of an earlier commit.
+    local = SOURCE / ".fdl" / kept["path"]
+    content = local.read_bytes() if local.is_file() else host.read(kept["path"])
+    if content is None or "sha256:" + hashlib.sha256(content).hexdigest() != kept["hash"]:
+        raise RuntimeError(f"The DuckLake catalog of {commit} is missing or changed")
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "metadata.db"
+        path.write_bytes(content)
+        with duckdb.connect(str(path)) as db:
+            changed = db.execute(
+                "UPDATE ducklake_metadata SET value = ? WHERE key = 'data_path' AND scope IS NULL",
+                [host.data + "tables/"],
+            ).fetchall()
+        if changed != [(1,)]:
+            raise RuntimeError("The DuckLake catalog has no data_path")
+        host.upload({key: path})
+
+
 def publish(message, since, meta_only):
     name = json.loads(Path("datapackage.json").read_bytes())["name"]
     host = Host(name)
@@ -493,6 +526,7 @@ def publish(message, since, meta_only):
         return
     check_base()
     host.fdl("push", "--to", HOST, commit)
+    put_entry_catalog(host, commit)
     check_base()
     host.fdl("publish", "--to", HOST, commit)
     if host.dataset:
@@ -519,6 +553,7 @@ def apply_migration(commit):
     latest = publish_v2.latest_entry(name, host.read, detached=True, writing=True, migrated_id=writer_id())
     if latest["fdl:commit"] != commit:
         raise RuntimeError("Migration commit is no longer the latest version")
+    put_entry_catalog(host, commit)
     if host.dataset:
         publish_v2.show(host.dataset, commit)
 
