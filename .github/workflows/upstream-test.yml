@@ -12,11 +12,17 @@ permissions:
 jobs:
   replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout || 45 }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          - repository: dataset-area-stats
+            sha: 4a08addd42801e734d29b9a8624db6ae30ac3209
+            timeout: 85
+          - repository: dataset-gov-documents
+            sha: 7965c9d5228d56fb44fe8262580220c537023df6
+            timeout: 145
           - repository: deflator
             sha: 453531aef2a5adc67128f30758985bc6829e1ecf
           - repository: dataset-area-classification

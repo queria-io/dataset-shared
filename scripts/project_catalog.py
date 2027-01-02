@@ -23,7 +23,12 @@ def catalogs(name, *, token=None, read=None):
     listing = json.loads(read("datapackage.json"))
     if listing["name"] != name:
         raise ValueError("Unexpected dataset")
-    entries = sorted(listing["resources"], key=lambda r: tuple(map(int, r["fdl:version"].split("."))), reverse=True)
+
+    def number(entry):
+        version = entry["fdl:version"] if "fdl:version" in entry else entry["name"]
+        return tuple(map(int, version.split(".")))
+
+    entries = sorted(listing["resources"], key=number, reverse=True)
     for entry in entries:
         if entry.get("fdl:withdrawn") or entry.get("fdl:expired"):
             continue
@@ -36,6 +41,8 @@ def catalogs(name, *, token=None, read=None):
         manifest = json.loads(raw)
         if manifest["name"] != name or manifest["fdl:commit"] != commit:
             raise ValueError("Unexpected published version")
+        if "fdl:ducklakeCatalog" not in manifest:
+            raise ValueError(f"{name}@{commit} requires a pinned Iceberg input")
         catalog = manifest["fdl:ducklakeCatalog"]
         if catalog["path"] != f"commits/{commit}.db" or catalog["dataPath"] != base + "tables/":
             raise ValueError("Unexpected catalog location")

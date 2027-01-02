@@ -210,6 +210,12 @@ class PublishTest(unittest.TestCase):
         asked.assert_called_once_with("queria/shop")
         return commit
 
+    def test_legacy_writer_stops_before_resuming_a_named_version(self):
+        self.entry["name"] = self.entry.pop("fdl:version")
+        with self.assertRaisesRegex(ValueError, "cannot resume"):
+            publish_v2.restore_latest(self.root, "shop", self.read)
+        self.assertFalse((self.root / ".fdl").exists())
+
     def test_a_dataset_without_v2_starts_a_new_history(self):
         self.assertEqual(publish_v2.restore_latest(self.root, "shop", lambda _key: None), (None, None))
         self.assertFalse((self.root / ".fdl").exists())

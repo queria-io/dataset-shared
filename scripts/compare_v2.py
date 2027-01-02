@@ -21,7 +21,7 @@ from uuid import UUID
 
 import duckdb
 
-from manifests import dataset_id, is_table, paths
+from manifests import dataset_id, is_table, paths, version_number
 from published_files import data_files, qualified
 
 ROOT = "https://data.queria.io/datasets/queria"
@@ -137,7 +137,7 @@ def latest_manifest(root, read):
         raise ValueError("No active version")
 
     def number(entry):
-        version = entry["fdl:version"]
+        version = version_number(entry)
         if not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
             raise ValueError("Unsupported version")
         return tuple(map(int, version.split(".")))
@@ -173,7 +173,7 @@ def v2(root):
     for name, table in found.items():
         files = data_files(resources[name], commit, root + "/", lambda path: get(f"{root}/{path}"))
         table["files"] = sorted((f["path"].rsplit("/", 1)[-1], f["bytes"]) for f in files)
-    return f"{latest['fdl:version']} {latest['fdl:commit']}", found
+    return f"{version_number(latest)} {latest['fdl:commit']}", found
 
 
 def differences(old, new):

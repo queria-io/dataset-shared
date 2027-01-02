@@ -6,6 +6,8 @@ from pathlib import Path
 from staging_check import require
 
 TARGETS = {
+    "gov_documents": "search.pages",
+    "area_stats": "land_price.price_by_small_area_annual",
     "deflator": "deflator.price_index",
     "area_classification": "general.small_areas",
     "world_area_profile": "profile.indicators_by_small_area",

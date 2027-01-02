@@ -9,6 +9,16 @@ from project_catalog import catalogs
 
 
 class CatalogTests(unittest.TestCase):
+    def test_does_not_read_writer_only_recovery_for_an_iceberg_input(self):
+        commit = "01912345-6789-7890-aaaa-012345678901"
+        path = f"datapackage-{commit}.json"
+        raw = json.dumps({"name": "example", "fdl:commit": commit}).encode()
+        item = {"name": "1.0.0", "fdl:commit": commit, "path": path,
+                "hash": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        files = {"datapackage.json": json.dumps({"name": "example", "resources": [item]}).encode(), path: raw}
+        with self.assertRaisesRegex(ValueError, "pinned Iceberg"):
+            next(catalogs("example", read=files.__getitem__))
+
     def test_old_and_new_paths_are_pinned_and_verified(self):
         base = "https://data.queria.io/datasets/queria/example/"
         entries = []

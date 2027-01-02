@@ -169,10 +169,6 @@ def storage(auth):
     return read, fetch, media
 
 
-def version_number(entry):
-    return entry["fdl:version"] if "fdl:version" in entry else entry["name"]
-
-
 def latest_entry(name, read, *, detached=False):
     """The version with the highest number, which readers get. None before the first one."""
     raw = read("datapackage.json")
@@ -184,7 +180,7 @@ def latest_entry(name, read, *, detached=False):
     if detached:
         from fdl.versions import Listed
         Listed.read(listing)
-    entry = max(listing["resources"], key=lambda r: tuple(map(int, version_number(r).split("."))))
+    entry = max(listing["resources"], key=lambda r: tuple(map(int, manifests.version_number(r).split("."))))
     if entry.get("fdl:withdrawn"):
         raise ValueError("The latest version is withdrawn")
     if entry.get("fdl:expired"):
@@ -216,6 +212,8 @@ def restore_latest(root, name, read, *, detached=False):
     entry = latest_entry(name, read, detached=detached)
     if entry is None:
         return None, None
+    if not detached and "fdl:version" not in entry:
+        raise ValueError("The selected writer cannot resume a named version index")
     manifest, raw = read_manifest(name, entry, read)
     commit = manifest["fdl:commit"]
     folder = root / ".fdl/commits" / commit
@@ -229,7 +227,7 @@ def restore_latest(root, name, read, *, detached=False):
         if recovery is None:
             raise ValueError("Missing writer recovery record")
         (folder / "recovery.json").write_bytes(recovery)
-        fetch.attach_local(folder, manifest.copy())
+        fetch.attach_local(folder, json.loads(raw))
     (root / ".fdl/HEAD").write_text(commit + "\n")
     return entry, manifest
 

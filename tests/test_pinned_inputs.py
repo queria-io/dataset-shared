@@ -47,7 +47,26 @@ class PinTest(unittest.TestCase):
         self.read.side_effect = [self.manifest, b"db"]
         pins.materialize()
         self.assertEqual(self.read.call_args.args[1], f"commits/{A}.db")
+        self.assertEqual((pins.folder() / "e_stat/datapackage.json").read_bytes(), self.manifest)
         self.assertEqual((pins.folder() / "e_stat/metadata.db").read_bytes(), b"db")
+
+    def test_named_versions_do_not_trust_unpinned_writer_records(self):
+        manifest = json.dumps({"name": "e_stat", "fdl:commit": B, "id": A}).encode()
+        entry = {"name": "1.11.0", "fdl:commit": B, "path": f"datapackage-{B}.json", "hash": pins.digest(manifest)}
+        index = {"name": "e_stat", "id": A, "resources": [entry]}
+        self.read.return_value = json.dumps(index).encode()
+        self.selected = pins.resolve(1)
+        self.assertEqual(self.selected["e_stat"]["version"], "1.11.0")
+        self.prepare()
+        self.read.reset_mock()
+        self.read.return_value = manifest
+        with self.assertRaisesRegex(ValueError, "pinned Iceberg"):
+            pins.materialize()
+        self.assertEqual(self.read.call_count, 1)
+        self.assertEqual(self.read.call_args.args[1], entry["path"])
+        index["resources"].append(self.item)
+        with self.assertRaisesRegex(ValueError, "mixed"):
+            pins.choose("e_stat", json.dumps(index))
 
     def test_race(self):
         os.environ["FDL_SELECTED_INPUTS"] = json.dumps({"e_stat": {"commit": A}})

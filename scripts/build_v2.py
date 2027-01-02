@@ -161,7 +161,7 @@ def start():
         return
     fetched.unlink()
     PARENT.write_text(json.dumps(parent))
-    print(f"starting from {publish_v2.version_number(entry)}")
+    print(f"starting from {manifests.version_number(entry)}")
 
 
 def copy_sources(root):

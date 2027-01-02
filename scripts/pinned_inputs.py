@@ -10,6 +10,8 @@ import subprocess
 import time
 from uuid import UUID
 
+from manifests import version_number
+
 BASE = "https://data.queria.io/datasets/queria/"
 
 
@@ -52,10 +54,12 @@ def choose(name, raw, pin=None):
     if package["name"] != name:
         raise ValueError("wrong package")
     active = {}
+    if len({"fdl:version" in item for item in package["resources"]}) > 1:
+        raise ValueError("mixed dependency index formats")
     for item in package["resources"]:
         if item.get("fdl:withdrawn") or item.get("fdl:expired"):
             continue
-        version = item["fdl:version"]
+        version = version_number(item)
         if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
             raise ValueError("unsupported dependency version")
         if pin and pin != item["fdl:commit"]:
@@ -66,11 +70,13 @@ def choose(name, raw, pin=None):
         active[key] = item
     item = active[max(active)]
     commit = str(UUID(item["fdl:commit"]))
-    if (commit != item["fdl:commit"] or item["path"] not in
-            (f"datapackage-{commit}.json", f"commits/{commit}.json")
+    allowed = {f"datapackage-{commit}.json"}
+    if "fdl:version" in item:
+        allowed.add(f"commits/{commit}.json")
+    if (commit != item["fdl:commit"] or item["path"] not in allowed
             or not re.fullmatch("sha256:[0-9a-f]{64}", item["hash"])):
         raise ValueError("invalid dependency entry")
-    return dict(version=item["fdl:version"], commit=commit, hash=item["hash"], path=item["path"])
+    return dict(version=version_number(item), commit=commit, hash=item["hash"], path=item["path"])
 
 
 def resolve(deadline):
@@ -153,6 +159,9 @@ def materialize():
             doc = json.loads(manifest)
             if digest(manifest) != item["hash"] or doc["name"] != name or doc["fdl:commit"] != commit:
                 raise ValueError("manifest mismatch")
+            # A writer recovery record is outside the manifest hash. Never use it as a public input.
+            if "fdl:ducklakeCatalog" not in doc:
+                raise ValueError(f"{name}@{commit} requires a pinned Iceberg input, not a DuckLake catalog")
             catalog = doc["fdl:ducklakeCatalog"]
             path = catalog["path"]
             if not re.fullmatch(r"commits/[a-f0-9-]{36}\.db", path):
@@ -162,6 +171,8 @@ def materialize():
                 raise ValueError("catalog mismatch")
         dest = folder() / name
         dest.mkdir()
+        if "version" in item:
+            (dest / "datapackage.json").write_bytes(manifest)
         (dest / "metadata.db").write_bytes(raw)
         print(f"Verified input {name} {commit} ({len(raw)} bytes)", flush=True)
 

@@ -19,7 +19,7 @@ class LatestManifestTest(unittest.TestCase):
         self.commit = "01912345-6789-7890-aaaa-0123456789ab"
         self.doc = {"name": "demo", "fdl:commit": self.commit, "resources": []}
 
-    def load(self, old=False, inactive=False, tamper=False):
+    def load(self, old=False, inactive=False, tamper=False, named=False):
         raw = json.dumps(self.doc | {"fdl:id" if old else "id": "abc"}).encode()
         path = compare_v2.paths(self.commit)[old]
         active = {"fdl:commit": self.commit, "path": path, "fdl:version": "1.10.0",
@@ -28,6 +28,10 @@ class LatestManifestTest(unittest.TestCase):
                    {"fdl:version": "3.0.0", "fdl:withdrawn": True}]
         if not inactive:
             entries.extend([{"fdl:version": "1.9.0"}, active])
+        if named:
+            entries = [entry for entry in entries if "fdl:withdrawn" not in entry]
+            for entry in entries:
+                entry["name"] = entry.pop("fdl:version")
         index = {"name": "demo", "resources": entries}
         if not old:
             index["id"] = "abc"
@@ -40,6 +44,9 @@ class LatestManifestTest(unittest.TestCase):
             self.assertEqual(self.load(old)[0]["fdl:version"], "1.10.0")
             with self.assertRaisesRegex(ValueError, "hash"):
                 self.load(old, tamper=True)
+
+    def test_named_resources(self):
+        self.assertEqual(self.load(named=True)[0]["name"], "1.10.0")
 
     def test_no_active_version(self):
         with self.assertRaisesRegex(ValueError, "No active"):
