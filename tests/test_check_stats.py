@@ -103,6 +103,14 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertEqual(len(unread), 1)
 
+    def test_the_token_is_set_before_a_file_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            con = catalog(Path(folder), RIGHT)
+            seen = []
+            check_stats.check(con, set(), f"{folder}/", seen.append)
+            check_stats.check(con, {f"{folder}/main/prices/a.parquet"}, f"{folder}/", seen.append)
+        self.assertEqual([type(each) for each in seen], [duckdb.DuckDBPyConnection])
+
 
 class TypeTest(unittest.TestCase):
     def test_types(self):

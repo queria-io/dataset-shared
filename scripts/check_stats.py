@@ -12,7 +12,8 @@ catalog's values are compared with the ones in the Parquet footer (the statistic
 its row groups), so no rows are read. Compared are the top-level columns of whole
 numbers, floating point numbers, decimals and dates. A column whose footer has a row
 group without statistics is not compared, and neither is a file that cannot be read
-(a warning is printed).
+(a warning is printed). Files the build uploaded while it was still running (ingest.py)
+are read from FDL_REMOTE with the token of fdl_read.py.
 
 Usage: python check_stats.py check <copy>
 <copy> is a copy of the catalog from before the build (check_shrink.py copy): the files it
@@ -26,6 +27,7 @@ import os
 import re
 import sqlite3
 import sys
+from collections.abc import Callable
 
 import duckdb
 
@@ -108,14 +110,23 @@ def paths(catalog: sqlite3.Connection, root: str) -> set[str]:
     return {path for _, _, path in catalog.execute(FILES, {"root": root})}
 
 
-def check(catalog: sqlite3.Connection, held: set[str], root: str) -> tuple[list[str], list[str]]:
-    """(the wrong columns, the files that could not be read) of the files not in ``held``."""
+def check(
+    catalog: sqlite3.Connection,
+    held: set[str],
+    root: str,
+    refresh: Callable[[duckdb.DuckDBPyConnection], None] = lambda _: None,
+) -> tuple[list[str], list[str]]:
+    """(the wrong columns, the files that could not be read) of the files not in ``held``.
+
+    ``refresh`` is called before each file, to keep the token of the connection valid.
+    """
     con = duckdb.connect()
     found, unread = [], []
     for file_id, table, path in catalog.execute(FILES, {"root": root}).fetchall():
         if path in held:
             continue
         columns = catalog.execute(COLUMNS, [file_id]).fetchall()
+        refresh(con)
         try:
             lines = wrong(con, path, columns)
         except duckdb.Error as error:
@@ -126,10 +137,12 @@ def check(catalog: sqlite3.Connection, held: set[str], root: str) -> tuple[list[
 
 
 def main(argv: list[str]) -> None:
+    from fdl_read import refresh
+
     before, catalog = (sqlite3.connect(f"file:{path}?mode=ro", uri=True) for path in (argv[1], os.environ["FDL_WORKING"]))
     root = os.environ["FDL_DATA_PATH"]
     root = root if root.endswith("/") else root + "/"
-    found, unread = check(catalog, paths(before, root), root)
+    found, unread = check(catalog, paths(before, root), root, refresh)
     for line in unread:
         print(f"::warning::statistics not compared: {line}")
     if found:
