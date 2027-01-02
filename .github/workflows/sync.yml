@@ -500,6 +500,27 @@ jobs:
             /scripts/fdl_versions.json
             /scripts/install-fdl.sh
             /scripts/fdl-requirements.txt
+      - name: Check per-directory migration settings
+        id: migrated
+        working-directory: ${{ inputs.working_directory || '.' }}
+        env:
+          DIRECTORIES: ${{ inputs.directory }}
+          FDL_MIGRATED_ID: ${{ vars.FDL_MIGRATED_ID }}
+          CITY_STEPS: ${{ inputs.city_steps }}
+        run: |
+          file="$GITHUB_WORKSPACE/.github/fdl-migrations.json"
+          if [[ -n "$FDL_MIGRATED_ID" && ( -n "$DIRECTORIES" || "$CITY_STEPS" == true ) ]]; then
+            echo "::error::Use a per-directory migration map for grouped builds"
+            exit 1
+          fi
+          if [[ -e "$file" || -L "$file" ]]; then
+            if [[ "$CITY_STEPS" == true || "$GITHUB_REF" != refs/heads/main ]]; then
+              echo "::error::Migrated targets require a regular main Sync"
+              exit 1
+            fi
+            python3 -S shared/scripts/migrated_targets.py
+            echo "configured=1" >> "$GITHUB_OUTPUT"
+          fi
       - name: Resolve FDL version
         id: version
         if: inputs.city_steps == false && github.ref == 'refs/heads/main'
@@ -535,7 +556,7 @@ jobs:
       - name: Check inputs before setup
         id: preflight
         if: >-
-          !vars.FDL_MIGRATED_ID &&
+          !vars.FDL_MIGRATED_ID && !steps.migrated.outputs.version &&
           (steps.declaration.outputs.enabled == 'true' || vars.FDL_DBT_SELECTIVE == 'true') &&
           steps.version.outputs.artifact == 'wheel' &&
           steps.version.outputs.enabled == 'true' && !inputs.city_steps && !inputs.directory &&
@@ -573,6 +594,17 @@ jobs:
           FDL_ARTIFACT: ${{ steps.version.outputs.artifact }}
           FDL_SHA256: ${{ steps.version.outputs.sha256 }}
         run: bash "$SCRIPTS/install-fdl.sh"
+
+      - name: Install writer for migrated targets
+        id: migration-cli
+        if: steps.migrated.outputs.version != ''
+        working-directory: ${{ inputs.working_directory || '.' }}
+        env:
+          FDL_MIGRATION_INSTALL: '1'
+          FDL_VERSION: ${{ steps.migrated.outputs.version }}
+          FDL_SHA256: ${{ steps.migrated.outputs.sha256 }}
+          FDL_ARTIFACT: wheel
+        run: bash shared/scripts/install-fdl.sh
 
       # Install can fail before any target starts. Keep the entire group visible.
       - name: Record planned targets
@@ -724,6 +756,8 @@ jobs:
           FDL_INPUT_EXTERNAL: ${{ steps.preflight.outputs.external }}
           FDL_DBT_FINGERPRINT: ${{ steps.preflight.outputs.fingerprint }}
           FDL_V2: ${{ steps.fdl-v2.outputs.path }}
+          FDL_MIGRATION_MAP: ${{ steps.migrated.outputs.configured }}
+          FDL_MIGRATION_CLI: ${{ steps.migration-cli.outputs.path }}
           FDL_MIGRATED_ID: ${{ vars.FDL_MIGRATED_ID }}
           FDL_V2_READERS: ${{ steps.version.outputs.readers }}
           ESTAT_API_KEY: ${{ secrets.ESTAT_API_KEY }}

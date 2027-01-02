@@ -164,8 +164,12 @@ with duckdb.connect() as db:
         self.assertNotEqual(self.build(4, FDL_MIGRATED_ID=identifier).returncode, 0)
         checkpoint.write_bytes(saved)
         self.assertIn("FDL_MIGRATED_ID", self.build(3).stderr)
+        root = self.dataset.parent
+        (root / ".github").mkdir()
+        (root / ".github/fdl-migrations.json").write_text(json.dumps({self.dataset.name: identifier}))
         for rows, expected in [(3, ["2.0.0"]), (5, ["2.0.0", "2.0.1"])]:
-            run = self.build(rows, FDL_MIGRATED_ID=identifier)
+            run = self.build(rows, GITHUB_WORKSPACE=str(root), FDL_MIGRATION_MAP="1", FDL_CREATE="public",
+                             FDL_V2=str(root / "unused-cli"), FDL_MIGRATION_CLI=self.env["FDL_V2"])
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             listing = json.loads(index.read_bytes())
             self.assertEqual(listing["id"], identifier)
