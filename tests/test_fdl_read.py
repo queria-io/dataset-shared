@@ -43,6 +43,17 @@ class SetupTest(unittest.TestCase):
                 self.assertIsNone(fdl_read._token(wrong))
             token.assert_called_once_with()
 
+    def test_dataset_pipeline_imports_the_sibling_token_module(self):
+        # Dataset pipelines import shared.scripts.fdl_read without putting
+        # shared/scripts on sys.path like dbt does.
+        from scripts import fdl_read as packaged
+
+        with unittest.mock.patch.dict("os.environ", {**BUILD, "FDL_NATIVE_BUILD": "1"}, clear=True), \
+             unittest.mock.patch.dict(sys.modules, {"queria_token": None}), \
+             unittest.mock.patch("scripts.queria_token.token", return_value="example") as token:
+            self.assertEqual(packaged.statements(), packaged.setup(REMOTE, lambda _: "example"))
+            token.assert_called_once_with()
+
     def test_statements_read_the_build(self):
         with unittest.mock.patch.object(fdl_read, "_token", lambda remote: "token"):
             with unittest.mock.patch.dict("os.environ", {}, clear=True):
